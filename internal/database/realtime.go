@@ -85,7 +85,8 @@ func (s *Service) AuthorizeRecordDeleteSnapshot(ctx context.Context, scope ident
 
 // AuthorizeLegacyDeleteResync permits only a generic recovery cue for a
 // pre-tombstone delete when current rules prove an unconditional collection
-// read. Row-dependent allows and resource-specific rules cannot authorize it.
+// read or an unconditional allow for the exact deleted resource. Row-dependent
+// decisions cannot authorize it without the historical record values.
 func (s *Service) AuthorizeLegacyDeleteResync(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string) error {
 	if !scope.Valid() || collectionID == "" || recordID == "" || !scope.HasPermission("record.read") {
 		return ErrDenied
@@ -138,6 +139,41 @@ func (s *Service) AuthorizeLegacyDeleteResync(ctx context.Context, scope identit
 		return ErrLegacyDeleteHidden
 	}
 	return nil
+}
+
+// LegacyDeleteNeedsSnapshotCue reports whether row-specific read policy can
+// make a pre-tombstone snapshot stale. It also verifies that the principal can
+// read the current authorized collection snapshot before a cue is permitted.
+func (s *Service) LegacyDeleteNeedsSnapshotCue(ctx context.Context, scope identity.ProjectScope, collectionID string) (bool, error) {
+	if !scope.Valid() || collectionID == "" || !scope.HasPermission("record.read") {
+		return false, ErrDenied
+	}
+	rules, err := s.policies.ListRules(ctx, scope, "record", "record.read", collectionID)
+	if err != nil {
+		if errors.Is(err, policy.ErrInvalidRules) {
+			return false, ErrDenied
+		}
+		return false, fmt.Errorf("%w: load legacy snapshot policy: %w", ErrUnavailable, err)
+	}
+	rowPolicy := false
+	for _, rule := range rules {
+		if rule.CollectionID != "" && rule.CollectionID != collectionID {
+			continue
+		}
+		fields := make(map[string]struct{})
+		collectPolicyRecordFields(rule.Condition, fields)
+		if rule.ResourceID != "" || len(fields) > 0 {
+			rowPolicy = true
+			break
+		}
+	}
+	if !rowPolicy {
+		return false, nil
+	}
+	if err := s.AuthorizeCollectionResync(ctx, scope, collectionID); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 func (s *Service) authorizeDeletedRecord(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string, data map[string]json.RawMessage, filter *policy.Expression) (bool, error) {

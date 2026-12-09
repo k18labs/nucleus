@@ -401,4 +401,84 @@ git hash-object internal/persistence/sqlite/migrations/0014_realtime_retention_w
 80f5e4e44b471a88d097d786416bda4964b94012
 ```
 
-Known limits: queued marker lookups retry transient failures three times with short backoff, then return the unresolved error. A retained pre-migration delete whose old row cannot be proven under unconditional collection-wide read policy is silently skipped and advances that subscription; the server cannot reconstruct policy inputs that were not persisted. For new deletes, tombstones retain only active read-policy operands, so a filter that depends on a different field receives an eventless resync cue after row authorization.
+Known limits: queued marker lookups retry transient failures three times with short backoff, then return the unresolved error. Legacy delete events without tombstones do not expose row-specific event metadata. Row-policy-dependent clients recover through the migration cutover cue when the pre-tombstone delete remains in the database at upgrade. For new deletes, tombstones retain only active read-policy operands, so a filter that depends on a different field receives an eventless resync cue after row authorization.
+
+## Independent re-review fix round 5
+
+### Findings and changes
+
+- Added additive migration 0017, preserving applied migrations 0014 and 0016. It records a project-scoped legacy-delete cutover at the highest retained outbox sequence containing a pre-tombstone `record.deleted` event. This gives replay a durable boundary without encoding which record was deleted.
+- For a row-policy-dependent subscription whose cursor is before that cutover, the hub verifies identity and current collection snapshot authorization, queues one generic eventless `resync_required` cue, and advances the internal replay cursor to the cutover only from the successful enqueue callback. The same recovery decision applies regardless of which row or principal produced the old delete. Unauthorized collections receive no cue; transient lookup errors block replay and retry.
+- Added a real populated schema-15 upgrade/reopen test using WebSocket clients: an owner and an unrelated row owner each receive the same eventless cue, their current authorized snapshots exclude the stale row and retain only their own rows, and a post-cutover cursor receives an ordinary subscribed response without another legacy cue.
+- Added the exact-resource unconditional allow authorization case. Removed the obsolete zero-argument write callback wrappers; all transports/tests receive and serialize the exact admitted `Message`.
+
+### Test-first evidence
+
+The migration regression was run against a populated schema-15 database before migration 0017 existed:
+
+```text
+go test ./internal/persistence/sqlite -run 'Test(PopulatedPreTombstoneUpgradeRecordsHighestLegacyDeleteBoundary|MigrateAppliesCoreSchemaAndIsIdempotent)$' -count=1
+--- FAIL: TestPopulatedPreTombstoneUpgradeRecordsHighestLegacyDeleteBoundary
+    migrations_test.go:278: SQL logic error: no such table: outbox_legacy_delete_cutover (1)
+FAIL
+FAIL github.com/k18labs/nucleus/internal/persistence/sqlite 0.108s
+```
+
+The replay regression was also run with the cutover handling disabled; the old cursor did not receive the required refresh cue:
+
+```text
+go test ./internal/realtime -run '^TestLegacyDeleteCutoverRefreshesOwnerSnapshotsWithoutRowActivity$' -count=1 -timeout=30s
+--- FAIL: TestLegacyDeleteCutoverRefreshesOwnerSnapshotsWithoutRowActivity
+    hub_test.go:1851: message timed out
+FAIL
+```
+
+After implementing migration 0017 and cutover-aware replay, the schema-upgrade/reopen WebSocket integration test passed:
+
+```text
+go test ./internal/persistence/sqlite -run '^TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket$' -count=1 -timeout=60s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 0.188s
+```
+
+### Final verification on round-5 working tree
+
+```text
+go test ./internal/database -run '^TestLegacyDeleteResyncRequiresUnconditionalReadAndNoKnownDeny$' -count=1
+ok   github.com/k18labs/nucleus/internal/database 0.078s
+
+go test ./internal/persistence/sqlite -run 'Test(PopulatedPreTombstoneUpgradeRecordsHighestLegacyDeleteBoundary|PopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket|MigrateAppliesCoreSchemaAndIsIdempotent)$' -count=1 -timeout=90s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 0.209s
+
+go test ./internal/realtime -run 'TestLegacyDelete(CutoverRefreshesOwnerSnapshotsWithoutRowActivity|WithoutTombstoneProducesSafeReplayCue|WithoutUnconditionalReadDoesNotCue)|TestQueuedMarkersRetryTransientCursorAndCollectionStorageFailures' -count=1 -timeout=60s
+ok   github.com/k18labs/nucleus/internal/realtime 0.405s
+
+go test ./internal/gateway/websocket ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core -count=1
+ok   github.com/k18labs/nucleus/internal/gateway/websocket 0.418s
+ok   github.com/k18labs/nucleus/internal/realtime 2.619s
+ok   github.com/k18labs/nucleus/internal/outbox 0.627s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 0.706s
+ok   github.com/k18labs/nucleus/internal/database 0.726s
+ok   github.com/k18labs/nucleus/internal/core 74.359s
+
+go test -race ./internal/gateway/websocket ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core -count=1
+ok   github.com/k18labs/nucleus/internal/gateway/websocket 2.127s
+ok   github.com/k18labs/nucleus/internal/realtime 24.508s
+ok   github.com/k18labs/nucleus/internal/outbox 7.959s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 7.712s
+ok   github.com/k18labs/nucleus/internal/database 8.706s
+ok   github.com/k18labs/nucleus/internal/core 90.270s
+
+go vet ./internal/gateway/websocket ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+(exit 0; no output)
+
+git diff --check
+(exit 0; LF-to-CRLF working-copy notices only)
+
+Migration 0014 compatibility:
+git rev-parse 1db099b:internal/persistence/sqlite/migrations/0014_realtime_retention_watermark.sql
+80f5e4e44b471a88d097d786416bda4964b94012
+git hash-object internal/persistence/sqlite/migrations/0014_realtime_retention_watermark.sql
+80f5e4e44b471a88d097d786416bda4964b94012
+```
+
+Round-5 known limits: the migration cutover records the highest retained legacy delete sequence. If retention has already removed that event before upgrade, no boundary can be inferred from the remaining outbox rows. Resync cues contain no event, sequence, collection, or resource identifiers; clients must refresh their currently authorized snapshot after receiving one.

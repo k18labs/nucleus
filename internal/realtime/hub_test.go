@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/k18labs/nucleus/internal/admin"
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/identity"
@@ -413,7 +414,7 @@ func TestQueuedMarkersRetryTransientCursorAndCollectionStorageFailures(t *testin
 					marker = readMessage(t, c)
 				}
 				wrote := false
-				written, err := c.WriteMessageIfCurrent(marker, func() error { wrote = true; return nil })
+				written, err := c.WriteAuthorizedMessageIfCurrentContext(context.Background(), marker, func(_ Message) error { wrote = true; return nil })
 				if err != nil || !written || !wrote {
 					t.Fatalf("transient %s failure prevented %s marker delivery: written=%v callback=%v err=%v", failure, name, written, wrote, err)
 				}
@@ -681,7 +682,7 @@ func TestRevocationInvalidatesQueuedResyncButOverflowAllowsExactTerminal(t *test
 	go func() {
 		defer close(writerDone)
 		for queuedFrame := range c3.Messages() {
-			_, _ = c3.WriteMessageIfCurrent(queuedFrame, func() error { peer <- queuedFrame; return nil })
+			_, _ = c3.WriteAuthorizedMessageIfCurrentContext(context.Background(), queuedFrame, func(admitted Message) error { peer <- admitted; return nil })
 		}
 	}()
 	c3.writeMu.Unlock()
@@ -765,7 +766,7 @@ func TestWriterAndRevocationHaveSingleLinearizationBoundary(t *testing.T) {
 	writeDone := make(chan struct{})
 	go func() {
 		defer close(writeDone)
-		written, err := c.WriteMessageIfCurrent(m, func() error {
+		written, err := c.WriteAuthorizedMessageIfCurrentContext(context.Background(), m, func(_ Message) error {
 			close(entered)
 			<-release
 			return nil
@@ -787,7 +788,7 @@ func TestWriterAndRevocationHaveSingleLinearizationBoundary(t *testing.T) {
 	}
 	close(release)
 	<-writeDone
-	if written, err := c.WriteMessageIfCurrent(m, func() error { return nil }); err != nil || written {
+	if written, err := c.WriteAuthorizedMessageIfCurrentContext(context.Background(), m, func(_ Message) error { return nil }); err != nil || written {
 		t.Fatalf("revoked frame passed writer boundary: written=%v err=%v", written, err)
 	}
 	if terminal := readMessage(t, c); terminal.Type != "error" {
@@ -816,7 +817,7 @@ func TestWriterRevokedBeforeAdmissionNeverStartsSocketWrite(t *testing.T) {
 	result := make(chan writeResult, 1)
 	go func() {
 		close(started)
-		written, err := c.WriteMessageIfCurrent(m, func() error { writeStarted <- struct{}{}; return nil })
+		written, err := c.WriteAuthorizedMessageIfCurrentContext(context.Background(), m, func(_ Message) error { writeStarted <- struct{}{}; return nil })
 		result <- writeResult{written: written, err: err}
 	}()
 	<-started
@@ -854,7 +855,7 @@ func TestWriterAdmissionWinsRevocationBeforeSocketCallback(t *testing.T) {
 	result := make(chan bool, 1)
 	callbackStarted := make(chan struct{}, 1)
 	go func() {
-		written, _ := c.WriteMessageIfCurrent(m, func() error { callbackStarted <- struct{}{}; result <- true; return nil })
+		written, _ := c.WriteAuthorizedMessageIfCurrentContext(context.Background(), m, func(_ Message) error { callbackStarted <- struct{}{}; result <- true; return nil })
 		if !written {
 			result <- false
 		}
@@ -904,7 +905,7 @@ func TestOverflowAdmissionAndRevocationRaceHasOneWinner(t *testing.T) {
 	called := false
 	result := make(chan bool, 1)
 	go func() {
-		ok, _ := c.WriteMessageIfCurrentContext(t.Context(), marker, func() error { called = true; return nil })
+		ok, _ := c.WriteAuthorizedMessageIfCurrentContext(t.Context(), marker, func(_ Message) error { called = true; return nil })
 		result <- ok
 	}()
 	<-entered
@@ -921,7 +922,7 @@ func TestOverflowAdmissionAndRevocationRaceHasOneWinner(t *testing.T) {
 	called2 := false
 	result2 := make(chan bool, 1)
 	go func() {
-		ok, _ := c2.WriteMessageIfCurrentContext(t.Context(), marker2, func() error { called2 = true; return nil })
+		ok, _ := c2.WriteAuthorizedMessageIfCurrentContext(t.Context(), marker2, func(_ Message) error { called2 = true; return nil })
 		result2 <- ok
 	}()
 	<-entered2
@@ -955,11 +956,9 @@ func TestOverflowMarkerUsesActualEventPolicyAndOwnerCollectionAccess(t *testing.
 	}
 	deniedMarker := Message{Type: "resync_required", SubscriptionID: deniedSub.id, RequestID: deniedSub.requestID, Generation: deniedSub.generation, EventID: deniedEvent.EventID, Sequence: deniedEvent.Sequence}
 	wrote, sanitized := false, false
-	if written, err := c.WriteMessageIfCurrent(deniedMarker, func() error {
+	if written, err := c.WriteAuthorizedMessageIfCurrentContext(context.Background(), deniedMarker, func(admitted Message) error {
 		wrote = true
-		c.mu.Lock()
-		sanitized = c.admittedFrame != nil && c.admittedFrame.Type == "resync_required" && c.admittedFrame.EventID == "" && c.admittedFrame.Sequence == 0
-		c.mu.Unlock()
+		sanitized = admitted.Type == "resync_required" && admitted.EventID == "" && admitted.Sequence == 0
 		return nil
 	}); err != nil || !written || !wrote || !sanitized {
 		t.Fatalf("actual-record denial did not fall back to eventless overflow marker: written=%v callback=%v sanitized=%v err=%v", written, wrote, sanitized, err)
@@ -992,7 +991,7 @@ func TestOverflowMarkerUsesActualEventPolicyAndOwnerCollectionAccess(t *testing.
 	h.hub.overflow(c2, ownerSub, outbox.Event{})
 	ownerMarker := Message{Type: "resync_required", SubscriptionID: ownerSub.id, RequestID: ownerSub.requestID, Generation: ownerSub.generation}
 	wroteOwner := false
-	if written, err := c2.WriteMessageIfCurrent(ownerMarker, func() error { wroteOwner = true; return nil }); err != nil || !written || !wroteOwner {
+	if written, err := c2.WriteAuthorizedMessageIfCurrentContext(context.Background(), ownerMarker, func(_ Message) error { wroteOwner = true; return nil }); err != nil || !written || !wroteOwner {
 		t.Fatalf("row-dependent owner rule suppressed collection resync: written=%v callback=%v err=%v", written, wroteOwner, err)
 	}
 	c2.Close()
@@ -1013,7 +1012,7 @@ func TestPausedWriterDoesNotBlockOtherConnectionsOrHubState(t *testing.T) {
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
-		_, _ = a.WriteMessageIfCurrent(ma, func() error { close(entered); <-release; return nil })
+		_, _ = a.WriteAuthorizedMessageIfCurrentContext(context.Background(), ma, func(_ Message) error { close(entered); <-release; return nil })
 	}()
 	<-entered
 	h.hub.overflow(a, sa, outbox.Event{EventID: "writer-a-overflow", Sequence: 9})
@@ -1036,7 +1035,7 @@ func TestPausedWriterDoesNotBlockOtherConnectionsOrHubState(t *testing.T) {
 	}
 	progress := make(chan error, 1)
 	go func() {
-		written, err := b.WriteMessageIfCurrent(bEvent, func() error { return nil })
+		written, err := b.WriteAuthorizedMessageIfCurrentContext(context.Background(), bEvent, func(_ Message) error { return nil })
 		if err == nil && !written {
 			err = errors.New("second connection frame was not written")
 		}
@@ -1313,11 +1312,9 @@ func TestQueuedEventBearingWatermarkRechecksCurrentPolicyBeforeWrite(t *testing.
 		t.Fatal(err)
 	}
 	wrote, sanitized := false, false
-	valid, err := c.WriteMessageIfCurrentContext(t.Context(), queued, func() error {
+	valid, err := c.WriteAuthorizedMessageIfCurrentContext(t.Context(), queued, func(admitted Message) error {
 		wrote = true
-		c.mu.Lock()
-		sanitized = c.admittedFrame != nil && c.admittedFrame.Type == "resync_required" && c.admittedFrame.EventID == "" && c.admittedFrame.Sequence == 0
-		c.mu.Unlock()
+		sanitized = admitted.Type == "resync_required" && admitted.EventID == "" && admitted.Sequence == 0
 		return nil
 	})
 	if err != nil || !valid || !wrote || !sanitized {
@@ -1495,7 +1492,7 @@ func TestRetentionOverflowKeepsAuthorizedEventlessMarker(t *testing.T) {
 		t.Fatalf("overflow replaced safe marker with project watermark: %+v", marker)
 	}
 	written := false
-	ok, err := c.WriteMessageIfCurrentContext(t.Context(), marker, func() error { written = true; return nil })
+	ok, err := c.WriteAuthorizedMessageIfCurrentContext(t.Context(), marker, func(_ Message) error { written = true; return nil })
 	if err != nil || !ok || !written {
 		t.Fatalf("authorized eventless overflow marker rejected: admitted=%v written=%v err=%v", ok, written, err)
 	}
@@ -1755,6 +1752,133 @@ func TestLegacyDeleteWithoutUnconditionalReadDoesNotCue(t *testing.T) {
 		t.Fatal("unavailable legacy row policy dropped the subscription")
 	}
 	c.Close()
+}
+
+func TestLegacyDeleteCutoverRefreshesOwnerSnapshotsWithoutRowActivity(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	ctx := t.Context()
+	adminService := admin.NewService(h.f.db, h.f.auth)
+	invitation, err := adminService.CreateInvitation(ctx, h.scope, "unrelated-owner@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.f.auth.CompleteInvitation(ctx, h.scope.ProjectID(), invitation.Token, ticketPassword); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminService.GrantRole(ctx, h.scope, identity.PrincipalUser, invitation.UserID, "application user"); err != nil {
+		t.Fatal(err)
+	}
+	credentials, err := h.f.auth.AuthenticateUser(ctx, h.scope.ProjectID(), "unrelated-owner@example.test", ticketPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal, err := h.f.auth.ValidateAccess(ctx, credentials.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherScope, err := h.f.auth.ResolveProjectScope(ctx, principal, h.scope.ProjectID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherTicket, err := h.hub.tickets.Issue(ctx, credentials.AccessToken, h.scope.ProjectID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherIdentity, err := h.hub.tickets.Consume(ctx, otherTicket.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collection, err := h.records.CreateCollection(ctx, h.scope, "legacy-owner-cutover", database.CollectionSchema{Fields: map[string]database.Field{
+		"owner": {Type: database.FieldTypeString, Required: true}, "label": {Type: database.FieldTypeString, Required: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(ctx, `INSERT INTO policies(project_id,id,collection_id,resource_type,action,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),?,'record','record.read','allow','{"op":"eq","field":"record.owner","compare_field":"principal.id"}',1,?)`, h.scope.ProjectID(), collection.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	ownerID := h.scope.Principal().ID()
+	otherOwnerID := otherScope.Principal().ID()
+	create := func(owner, label string) database.Record {
+		t.Helper()
+		record, createErr := h.records.CreateRecord(ctx, h.scope, collection.ID, map[string]json.RawMessage{
+			"owner": json.RawMessage(`"` + owner + `"`), "label": json.RawMessage(`"` + label + `"`),
+		})
+		if createErr != nil {
+			t.Fatal(createErr)
+		}
+		return record
+	}
+	deletedOwnerRow := create(ownerID, "deleted-before-tombstones")
+	_ = h.append(t, deletedOwnerRow, outbox.EventRecordCreated)
+	otherOwnerRow := create(otherOwnerID, "unrelated-owner-row")
+	otherCursor := h.append(t, otherOwnerRow, outbox.EventRecordCreated)
+	ownerAnchor := create(ownerID, "owner-anchor")
+	ownerCursor := h.append(t, ownerAnchor, outbox.EventRecordCreated)
+	if err := h.records.DeleteRecord(ctx, h.scope, collection.ID, deletedOwnerRow.ID, deletedOwnerRow.Version); err != nil {
+		t.Fatal(err)
+	}
+	deleteEvent := h.append(t, deletedOwnerRow, outbox.EventRecordDeleted)
+	if _, err := h.f.db.ExecContext(ctx, `DELETE FROM record_tombstones WHERE project_id=? AND collection_id=? AND record_id=?`, h.scope.ProjectID(), collection.ID, deletedOwnerRow.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(ctx, `INSERT INTO outbox_legacy_delete_cutover(project_id,sequence) VALUES(?,?)`, h.scope.ProjectID(), deleteEvent.Sequence); err != nil {
+		t.Fatal(err)
+	}
+
+	ownerClient := h.open(t)
+	otherClient, err := h.hub.Open(ctx, otherIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ownerClient.SubscribeCursorRequest(ctx, "cutover-owner", collection.ID, &ownerCursor.EventID, nil, "owner-request"); err != nil {
+		t.Fatal(err)
+	}
+	if err := otherClient.SubscribeCursorRequest(ctx, "cutover-other", collection.ID, &otherCursor.EventID, nil, "other-request"); err != nil {
+		t.Fatal(err)
+	}
+	if ownerAck, otherAck := readMessage(t, ownerClient), readMessage(t, otherClient); ownerAck.EventID != ownerCursor.EventID || otherAck.EventID != otherCursor.EventID {
+		t.Fatalf("valid pre-cutover cursors were not accepted: owner=%+v unrelated=%+v", ownerAck, otherAck)
+	}
+	if err := h.hub.poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for name, client := range map[string]*Connection{"row-owner": ownerClient, "unrelated-owner": otherClient} {
+		cue := readMessage(t, client)
+		if cue.Type != "resync_required" || cue.EventID != "" || cue.Sequence != 0 || cue.CollectionID != "" || cue.ResourceID != "" {
+			t.Fatalf("%s received row-specific legacy activity instead of a generic migration cue: %+v", name, cue)
+		}
+		client.mu.Lock()
+		after := client.subs["cutover-"+map[string]string{"row-owner": "owner", "unrelated-owner": "other"}[name]].after
+		client.mu.Unlock()
+		if after != deleteEvent.Sequence {
+			t.Fatalf("%s replay offset=%d, want cutover %d", name, after, deleteEvent.Sequence)
+		}
+	}
+	if err := h.hub.poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for name, client := range map[string]*Connection{"row-owner": ownerClient, "unrelated-owner": otherClient} {
+		select {
+		case message := <-client.Messages():
+			t.Fatalf("%s received a second legacy-cutover cue: %+v", name, message)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+
+	postCutover := create(ownerID, "post-cutover")
+	postEvent := h.append(t, postCutover, outbox.EventRecordCreated)
+	fresh := h.open(t)
+	if err := fresh.SubscribeCursorRequest(ctx, "fresh-after-cutover", collection.ID, &postEvent.EventID, nil, "fresh-request"); err != nil {
+		t.Fatal(err)
+	}
+	freshAck := readMessage(t, fresh)
+	if freshAck.Type != "subscribed" || freshAck.EventID != postEvent.EventID {
+		t.Fatalf("post-cutover cursor did not use ordinary replay semantics: %+v", freshAck)
+	}
+	ownerClient.Close()
+	otherClient.Close()
+	fresh.Close()
 }
 
 type pageBarrierOutbox struct {

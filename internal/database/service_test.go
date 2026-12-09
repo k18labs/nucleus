@@ -73,6 +73,13 @@ func TestLegacyDeleteResyncRequiresUnconditionalReadAndNoKnownDeny(t *testing.T)
 	if err := svc.AuthorizeLegacyDeleteResync(ctx, scope, c.ID, "deleted-row"); err != nil {
 		t.Fatalf("unconditional collection allow rejected: %v", err)
 	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM policies WHERE project_id=? AND action='record.read'`, scope.ProjectID()); err != nil {
+		t.Fatal(err)
+	}
+	addRule(t, db, scope, "record", "record.read", "deleted-row", "allow", always)
+	if err := svc.AuthorizeLegacyDeleteResync(ctx, scope, c.ID, "deleted-row"); err != nil {
+		t.Fatalf("exact-resource unconditional allow rejected: %v", err)
+	}
 	addRule(t, db, scope, "record", "record.read", "deleted-row", "deny", always)
 	if err := svc.AuthorizeLegacyDeleteResync(ctx, scope, c.ID, "deleted-row"); !errors.Is(err, ErrLegacyDeleteHidden) {
 		t.Fatalf("known row-specific deny authorized legacy resync: %v", err)

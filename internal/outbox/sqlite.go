@@ -192,6 +192,21 @@ func (r *sqliteRepository) PrunedThrough(ctx context.Context, scope identity.Pro
 	return sequence, nil
 }
 
+func (r *sqliteRepository) LegacyDeleteCutover(ctx context.Context, scope identity.ProjectScope) (int64, bool, error) {
+	if err := checkRead(scope); err != nil {
+		return 0, false, err
+	}
+	var sequence int64
+	err := r.db.QueryRowContext(ctx, `SELECT sequence FROM outbox_legacy_delete_cutover WHERE project_id=?`, scope.ProjectID()).Scan(&sequence)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("read project legacy delete cutover: %w", err)
+	}
+	return sequence, true, nil
+}
+
 func (r *sqliteRepository) Latest(ctx context.Context, scope identity.ProjectScope) (Event, bool, error) {
 	if err := checkRead(scope); err != nil {
 		return Event{}, false, err

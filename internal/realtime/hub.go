@@ -606,6 +606,51 @@ func (h *Hub) poll(ctx context.Context) error {
 			continue
 		}
 		blockedReplay := make(map[*subscription]bool)
+		legacyDeleteThrough, hasLegacyDeleteCutover, cutoverErr := h.events.LegacyDeleteCutover(ctx, serviceScope)
+		if cutoverErr != nil {
+			for _, item := range targets {
+				blockedReplay[item.sub] = true
+			}
+		} else if hasLegacyDeleteCutover {
+			for _, item := range targets {
+				c, s := item.conn, item.sub
+				c.mu.Lock()
+				live, after := c.subs[s.id] == s && !c.closed, s.after
+				c.mu.Unlock()
+				if !live || after >= legacyDeleteThrough {
+					continue
+				}
+				currentScope, scopeErr := h.currentScope(ctx, c.identitySnapshot())
+				if scopeErr != nil {
+					if errors.Is(scopeErr, ErrInvalidTicket) {
+						h.dropAsync(c)
+					} else {
+						blockedReplay[s] = true
+					}
+					continue
+				}
+				needsSnapshotCue, authErr := h.db.LegacyDeleteNeedsSnapshotCue(ctx, currentScope, s.collection)
+				if errors.Is(authErr, database.ErrDenied) || errors.Is(authErr, database.ErrNotFound) {
+					h.stopSubscription(c, s, outbox.Event{})
+					continue
+				}
+				if authErr != nil {
+					blockedReplay[s] = true
+					continue
+				}
+				if !needsSnapshotCue {
+					continue
+				}
+				marker := Message{Type: "resync_required", SubscriptionID: s.id}
+				queued, current := h.enqueueSubscription(c, s, marker, func() { s.after = legacyDeleteThrough })
+				if current {
+					blockedReplay[s] = true
+				}
+				if current && !queued {
+					h.overflowWithMarker(c, s, marker)
+				}
+			}
+		}
 		type replayPage struct {
 			floor  int64
 			after  int64
@@ -930,20 +975,8 @@ func (c *Connection) IsMessageCurrent(m Message) bool {
 	return false
 }
 
-// WriteMessageIfCurrent makes authorization validation and the socket write a
-// single connection-state operation. Revocation waits for a write already in
-// progress, and once revocation returns no queued frame can begin a write.
-func (c *Connection) WriteMessageIfCurrent(m Message, write func() error) (bool, error) {
-	return c.WriteMessageIfCurrentContext(context.Background(), m, write)
-}
-
-// WriteMessageIfCurrentContext revalidates identity and collection access
-// before sending overflow watermarks, which may have waited in the queue.
-func (c *Connection) WriteMessageIfCurrentContext(ctx context.Context, m Message, write func() error) (bool, error) {
-	return c.WriteAuthorizedMessageIfCurrentContext(ctx, m, func(Message) error { return write() })
-}
-
-// WriteAuthorizedMessageIfCurrentContext passes the exact message admitted
+// WriteAuthorizedMessageIfCurrentContext validates identity and collection
+// access as one connection-state operation, then passes the exact message admitted
 // after identity and policy revalidation to the transport writer. A queued
 // marker can be downgraded during validation, so transports must serialize the
 // callback argument rather than a value captured before authorization.

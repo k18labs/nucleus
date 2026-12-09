@@ -193,10 +193,10 @@ func TestMigrateAppliesCoreSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 16 {
-		t.Fatalf("migration count = %d, want 16", count)
+	if count != 17 {
+		t.Fatalf("migration count = %d, want 17", count)
 	}
-	for _, table := range []string{"outbox_sequence", "outbox", "record_tombstones"} {
+	for _, table := range []string{"outbox_sequence", "outbox", "record_tombstones", "outbox_legacy_delete_cutover"} {
 		var present int
 		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&present); err != nil || present != 1 {
 			t.Fatalf("migration 0013 table %s present=%d, err=%v", table, present, err)
@@ -240,6 +240,61 @@ func TestMigrateAppliesCoreSchemaAndIsIdempotent(t *testing.T) {
 			t.Errorf("bootstrap_tokens must not contain %q", forbidden)
 		}
 	}
+}
+
+func TestPopulatedPreTombstoneUpgradeRecordsHighestLegacyDeleteBoundary(t *testing.T) {
+	ctx := context.Background()
+	db := openDatabase(t)
+	if err := migrate(ctx, db, migrationFSThrough(t, 15)); err != nil {
+		t.Fatalf("migrate to pre-tombstone schema: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES('legacy-project','legacy-project','Legacy','active','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO collections(id,project_id,name,schema_json,schema_version,created_at) VALUES('legacy-collection','legacy-project','Legacy','{"fields":{}}',1,'2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO outbox_sequence(project_id,last_sequence,last_event_id) VALUES('legacy-project',3,'event-three')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []struct {
+		seq      int
+		id       string
+		typeName string
+	}{
+		{1, "event-one", "record.created"},
+		{2, "event-delete", "record.deleted"},
+		{3, "event-three", "record.created"},
+	} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES('legacy-project',?,?,?,?,?,1,?)`, event.seq, event.id, event.typeName, "legacy-collection", "row-"+event.id, "2026-12-09T00:00:00.000000000Z"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatalf("upgrade populated pre-tombstone schema: %v", err)
+	}
+	var boundary int64
+	if err := db.QueryRowContext(ctx, `SELECT sequence FROM outbox_legacy_delete_cutover WHERE project_id='legacy-project'`).Scan(&boundary); err != nil {
+		t.Fatal(err)
+	}
+	if boundary != 2 {
+		t.Fatalf("legacy delete boundary = %d, want highest pre-tombstone delete sequence 2", boundary)
+	}
+}
+
+func migrationFSThrough(t *testing.T, maxVersion int) fstest.MapFS {
+	t.Helper()
+	migrations, err := loadMigrations(migrationFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := make(fstest.MapFS)
+	for _, migration := range migrations {
+		if migration.version <= maxVersion {
+			fs["migrations/"+migration.name] = &fstest.MapFile{Data: append([]byte(nil), migration.contents...)}
+		}
+	}
+	return fs
 }
 
 func TestDatabaseMigrationEnforcesProjectCompositeKeys(t *testing.T) {
