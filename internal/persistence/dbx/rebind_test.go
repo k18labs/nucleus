@@ -7,6 +7,11 @@ func TestRebindPostgres(t *testing.T) {
 		name, query, want string
 	}{
 		{"parameters", "SELECT ?, ?, ?::text", "SELECT $1, $2, $3::text"},
+		{"parameter after keyword", "SELECT? AS value", "SELECT $1 AS value"},
+		{"parameter before keyword", "SELECT ?AS value", "SELECT $1 AS value"},
+		{"parameter between keywords", "SELECT?AS value", "SELECT $1 AS value"},
+		{"parameter before non-ASCII alias", "SELECT ?café", "SELECT $1 café"},
+		{"parameter next to punctuation", "SELECT(?,?::text)", "SELECT($1,$2::text)"},
 		{"quoted text", "SELECT '?''?', \"?\"\"?\", ?", "SELECT '?''?', \"?\"\"?\", $1"},
 		{"escape string", `SELECT E'\'?', e'\\?', 'ordinary\', ?`, `SELECT E'\'?', e'\\?', 'ordinary\', $1`},
 		{"escape string continuation", "SELECT E'first' -- ?\n 'second\\'?', ?", "SELECT E'first' -- ?\n 'second\\'?', $1"},

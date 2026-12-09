@@ -22,6 +22,7 @@ func rebind(dialect Dialect, query string) (string, error) {
 func rebindPostgres(query string) (string, error) {
 	var result strings.Builder
 	written, parameter := 0, 0
+	previousIdentifierEnd := -1
 
 	for i := 0; i < len(query); {
 		rest := query[i:]
@@ -36,9 +37,17 @@ func rebindPostgres(query string) (string, error) {
 			}
 			parameter++
 			result.WriteString(query[written:i])
+			// A dollar sign can extend a preceding unquoted identifier.
+			if previousIdentifierEnd == i {
+				result.WriteByte(' ')
+			}
 			result.WriteByte('$')
 			result.WriteString(strconv.Itoa(parameter))
 			written = i + 1
+			// An identifier immediately after a parameter is invalid in PostgreSQL.
+			if written < len(query) && isIdentifierStart(query[written]) {
+				result.WriteByte(' ')
+			}
 		case rest[0] == '\'' || rest[0] == '"':
 			length = quotedLength(rest, false)
 		case len(rest) > 1 && (rest[0] == 'e' || rest[0] == 'E') && rest[1] == '\'':
@@ -53,6 +62,7 @@ func rebindPostgres(query string) (string, error) {
 			for length < len(rest) && (isIdentifierStart(rest[length]) || isDigit(rest[length]) || rest[length] == '$') {
 				length++
 			}
+			previousIdentifierEnd = i + length
 		}
 		if length <= 0 {
 			return "", fmt.Errorf("unterminated SQL quote or comment at byte %d", i)
