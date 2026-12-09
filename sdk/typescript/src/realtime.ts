@@ -9,15 +9,22 @@ export interface RealtimeOptions extends CallOptions {
 export interface SubscribeOptions {
   subscriptionId: string;
   collectionId: string;
-  cursor?: string;
+  cursor?: RealtimeCursor;
   filter?: Filter;
 }
+/** A cursor bound to the project and collection where its event ID was received. */
+export interface RealtimeCursor {
+  projectId: string;
+  collectionId: string;
+  eventId: string;
+}
 export type RealtimeMessage =
-  | { type: "subscribed"; subscription_id: string; event_id: string; sequence: LosslessNumber }
+  | { type: "subscribed"; request_id?: string; subscription_id: string; event_id?: string; sequence?: LosslessNumber }
   | { type: "event"; event_type: string; request_id?: string; subscription_id: string; event_id: string; sequence: LosslessNumber; collection_id: string; resource_id: string; version: LosslessNumber }
   | { type: "pong"; request_id: string }
-  | { type: "resync_required"; subscription_id: string; event_id: string; sequence: number }
-  | { type: "error"; request_id?: string; code: string; message: string };
+  | { type: "resync_required"; request_id?: string; subscription_id: string; event_id?: string; sequence?: number }
+  | { type: "unsubscribed"; request_id?: string; subscription_id: string }
+  | { type: "error"; request_id?: string; subscription_id?: string; code: string; message: string };
 
 export interface RealtimeConnection extends AsyncIterable<RealtimeMessage> {
   subscribe(options: SubscribeOptions): void;
@@ -45,9 +52,12 @@ function isMessage(v: unknown): v is RealtimeMessage {
   switch (m.type) {
     case "subscribed":
     case "resync_required": {
-      const seq = int64(m.sequence, false);
-      if (!only("type", "subscription_id", "event_id", "sequence") || typeof m.subscription_id !== "string" || !validId(m.subscription_id) || typeof m.event_id !== "string" || (m.event_id && !validId(m.event_id)) || !seq) return false;
-      m.sequence = seq;
+      if (!only("type", "request_id", "subscription_id", "event_id", "sequence") || typeof m.subscription_id !== "string" || !validId(m.subscription_id) || (m.request_id !== undefined && (typeof m.request_id !== "string" || !validId(m.request_id))) || (m.event_id !== undefined && (typeof m.event_id !== "string" || (m.event_id !== "" && !validId(m.event_id))))) return false;
+      if (m.sequence !== undefined) {
+        const seq = int64(m.sequence, false);
+        if (!seq) return false;
+        m.sequence = seq;
+      }
       return true;
     }
     case "event": {
@@ -58,7 +68,8 @@ function isMessage(v: unknown): v is RealtimeMessage {
       return true;
     }
     case "pong": return only("type", "request_id") && validId(String(m.request_id ?? ""));
-    case "error": return only("type", "request_id", "code", "message") && typeof m.code === "string" && typeof m.message === "string" && (m.request_id === undefined || validId(String(m.request_id)));
+    case "unsubscribed": return only("type", "request_id", "subscription_id") && typeof m.subscription_id === "string" && validId(m.subscription_id) && (m.request_id === undefined || (typeof m.request_id === "string" && validId(m.request_id)));
+    case "error": return only("type", "request_id", "subscription_id", "code", "message") && typeof m.code === "string" && typeof m.message === "string" && (m.request_id === undefined || (typeof m.request_id === "string" && validId(m.request_id))) && (m.subscription_id === undefined || (typeof m.subscription_id === "string" && validId(m.subscription_id)));
     default: return false;
   }
 }
@@ -142,8 +153,9 @@ export function realtimeAPI(projectId: string, origin: string, call: Call) {
       const nextRequest = () => String(++request);
       const connection: RealtimeConnection = {
         subscribe(value) {
-          if (!validId(value.subscriptionId) || !validId(value.collectionId) || (value.cursor !== undefined && !validId(value.cursor))) throw new TypeError("Invalid realtime subscription ID or cursor.");
-          send({ type: "subscribe", request_id: nextRequest(), subscription_id: value.subscriptionId, collection_id: value.collectionId, ...(value.cursor ? { cursor: value.cursor } : {}), ...(value.filter ? { filter: value.filter } : {}) });
+          const cursor = value.cursor;
+          if (!validId(value.subscriptionId) || !validId(value.collectionId) || (cursor !== undefined && (typeof cursor !== "object" || cursor === null || Object.keys(cursor).some((key) => !["projectId", "collectionId", "eventId"].includes(key)) || cursor.projectId !== projectId || cursor.collectionId !== value.collectionId || typeof cursor.eventId !== "string" || cursor.eventId.length > 64))) throw new TypeError("Invalid realtime subscription ID or cursor scope.");
+          send({ type: "subscribe", request_id: nextRequest(), subscription_id: value.subscriptionId, collection_id: value.collectionId, ...(cursor !== undefined ? { cursor: cursor.eventId } : {}), ...(value.filter ? { filter: value.filter } : {}) });
         },
         unsubscribe(subscriptionId) {
           if (!validId(subscriptionId)) throw new TypeError("Invalid subscription ID.");

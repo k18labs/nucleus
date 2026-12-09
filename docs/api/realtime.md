@@ -43,13 +43,18 @@ that subscription. A stale, foreign, or expired cursor returns
 ## Server messages
 
 ```json
-{"type":"subscribed","subscription_id":"s1","event_id":"<snapshot-watermark>","sequence":12}
+{"type":"subscribed","request_id":"r1","subscription_id":"s1","event_id":"<snapshot-watermark>","sequence":12}
 {"type":"event","event_type":"record.created","subscription_id":"s1","event_id":"<opaque-id>","sequence":13,"collection_id":"<id>","resource_id":"<id>","version":2}
 {"type":"pong","request_id":"r3"}
-{"type":"resync_required","subscription_id":"s1","event_id":"<new-watermark>","sequence":20}
-{"type":"error","request_id":"r1","code":"invalid_message","message":"invalid message"}
+{"type":"unsubscribed","request_id":"r2","subscription_id":"s1"}
+{"type":"resync_required","request_id":"r1","subscription_id":"s1","event_id":"<new-watermark>","sequence":20}
+{"type":"error","request_id":"r1","subscription_id":"s1","code":"permission_denied","message":"subscription access changed"}
 ```
 
+`request_id` correlates a response with a client request when applicable.
+When no outbox watermark exists, `event_id` and `sequence` are omitted from
+`subscribed` or `resync_required`; clients may use an empty cursor to request
+that initial snapshot position. `subscription_id` is included on policy errors.
 After `subscribed` or `resync_required`, fetch an authorized REST snapshot at
 the reported watermark, then process later events. Delivery is at least once;
 deduplicate with `event_id`. Ordering is per project only. Payloads include
@@ -61,7 +66,7 @@ subscriptions. Slow consumers are disconnected after a bounded resync attempt.
 
 The browser and Node project clients expose `connectRealtime({ signal?, maxBufferedEvents? })`. Ticket issuance uses the same authenticated REST session as other project requests. The client offers the ticket only through `nucleus.auth.<ticket>` and negotiates `nucleus.v1`. In browsers, the WebSocket handshake includes the page's `Origin`; configure the server with that exact origin. Browser SDK clients must be served from the configured nucleus origin.
 
-The returned connection provides `subscribe`, `unsubscribe`, `ack`, `ping`, `close` and an async iterator. Its queue defaults to 128 messages and can be set from 1 to 4096. On overflow the SDK closes the connection with a resynchronization error. It deduplicates recently seen event IDs in a bounded cache. Delivery remains at least once; applications should deduplicate by `event_id` in their own durable state. For `subscribed` and `resync_required`, fetch an authorized REST snapshot at the supplied watermark before processing later events. The SDK does not automatically reconnect, replay subscriptions, or retry caller operations.
+The returned connection provides `subscribe`, `unsubscribe`, `ack`, `ping`, `close` and an async iterator. Its queue defaults to 128 messages and can be set from 1 to 4096. On overflow the SDK closes the connection with a resynchronization error. It deduplicates recently seen event IDs in a bounded cache. Delivery remains at least once; applications should deduplicate by `event_id` in their own durable state. For `subscribed` and `resync_required`, fetch an authorized REST snapshot at the supplied watermark before processing later events. Resume with a cursor object `{ projectId, collectionId, eventId }`; the SDK checks that the project and collection match the active client and subscription, then sends only `eventId` on the wire. An empty `eventId` is valid for the empty watermark. Unscoped raw strings are rejected. The SDK does not automatically reconnect, replay subscriptions, or retry caller operations.
 
 See the concise [TypeScript example](../../sdk/typescript/examples/realtime.ts) and [SDK guidance](../../sdk/typescript/README.md#realtime-events).
 

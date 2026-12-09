@@ -35,6 +35,8 @@ for await (const message of realtime) {
 
 The iterator retains at most 128 messages by default. Configure `maxBufferedEvents` from 1 through 4096; a full queue closes the connection with an error so the app can fetch a new snapshot and reconnect. Server event IDs and cursors are opaque and valid only for this client's project and the subscribed collection. `subscribe`, `unsubscribe`, `ack` and `ping` are sent once. The SDK does not reconnect or replay subscriptions; the application decides when to reconnect, requests fresh tickets, and re-establishes subscriptions. Closing the connection or aborting its signal closes the socket.
 
+When resuming, pass `cursor: { projectId, collectionId, eventId }` to `subscribe`. The SDK rejects cursors tagged for another project or collection and sends only the opaque `eventId` to the server. Use `eventId: ""` for an empty watermark; do not pass a bare event ID string.
+
 ## Node
 
 Pass a token provider to each client. Use a separate provider for each account, especially in a server handling requests for multiple people. The memory provider scopes each pair of credentials to an origin and project. A custom provider implements `read(scope)` and `write(scope, credentialsOrNull)`, storing each update atomically. Share one provider object among clients that use the same account in a process. A persistent store needs a single process owning each refresh family. Concurrent processes must have separate sessions.

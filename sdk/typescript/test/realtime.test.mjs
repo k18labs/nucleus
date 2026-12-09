@@ -71,7 +71,7 @@ test("connectRealtime gets a scoped ticket and offers only the protocol credenti
   assert.equal(socket.url, "wss://nucleus.example/v1/realtime");
   assert.deepEqual(socket.protocols, ["nucleus.v1", "nucleus.auth.ticket-secret"]);
   assert.equal(socket.protocol, "nucleus.v1");
-  connection.subscribe({ subscriptionId: "s", collectionId: "c", cursor: "event-1" });
+  connection.subscribe({ subscriptionId: "s", collectionId: "c", cursor: { projectId: "project one", collectionId: "c", eventId: "event-1" } });
   connection.unsubscribe("s");
   connection.ack("s", "event-1");
   connection.ping();
@@ -144,6 +144,52 @@ test("realtime events are deduplicated and resync is caller-visible", async (t) 
   assert.equal(values.length, 2);
   assert.equal(values[0].type, "event");
   assert.equal(values[1].type, "resync_required");
+  connection.close();
+});
+
+test("exact server response frames, optional watermarks, and policy errors remain readable", async (t) => {
+  const client = setup(t);
+  await client.login("a@example.test", "pw");
+  const connection = await client.connectRealtime({ maxBufferedEvents: 8 });
+  const socket = FakeSocket.instances[0];
+  socket.message({ type: "subscribed", request_id: "r1", subscription_id: "s1", event_id: "watermark", sequence: 12 });
+  socket.message({ type: "subscribed", request_id: "r2", subscription_id: "s2" });
+  socket.message({ type: "resync_required", request_id: "r3", subscription_id: "s3" });
+  socket.message({ type: "unsubscribed", request_id: "r4", subscription_id: "s4" });
+  socket.message({ type: "error", request_id: "r5", subscription_id: "s5", code: "permission_denied", message: "subscription access changed" });
+  socket.close();
+  const messages = [];
+  for await (const message of connection) messages.push(message);
+  assert.deepEqual(messages.map(({ type }) => type), ["subscribed", "subscribed", "resync_required", "unsubscribed", "error"]);
+  assert.equal(messages[1].event_id, undefined);
+  assert.equal(messages[2].sequence, undefined);
+  assert.equal(messages[4].subscription_id, "s5");
+  assert.equal(socket.readyState, FakeSocket.CLOSED);
+});
+
+test("realtime cursors require matching project and collection scopes", async (t) => {
+  const client = setup(t);
+  await client.login("a@example.test", "pw");
+  const connection = await client.connectRealtime();
+  const socket = FakeSocket.instances[0];
+  assert.throws(() => connection.subscribe({ subscriptionId: "s1", collectionId: "c1", cursor: "raw-event-id" }), /cursor/);
+  assert.throws(() => connection.subscribe({ subscriptionId: "s2", collectionId: "c1", cursor: { projectId: "other-project", collectionId: "c1", eventId: "event-id" } }), /cursor/);
+  assert.throws(() => connection.subscribe({ subscriptionId: "s3", collectionId: "c2", cursor: { projectId: "project one", collectionId: "c1", eventId: "event-id" } }), /cursor/);
+  assert.equal(socket.sent.length, 0);
+  connection.close();
+});
+
+test("same-scope and empty-watermark cursors serialize as wire event IDs", async (t) => {
+  const client = setup(t);
+  await client.login("a@example.test", "pw");
+  const connection = await client.connectRealtime();
+  const socket = FakeSocket.instances[0];
+  connection.subscribe({ subscriptionId: "s1", collectionId: "c1", cursor: { projectId: "project one", collectionId: "c1", eventId: "opaque-event" } });
+  connection.subscribe({ subscriptionId: "s2", collectionId: "c1", cursor: { projectId: "project one", collectionId: "c1", eventId: "" } });
+  assert.deepEqual(socket.sent, [
+    { type: "subscribe", request_id: "1", subscription_id: "s1", collection_id: "c1", cursor: "opaque-event" },
+    { type: "subscribe", request_id: "2", subscription_id: "s2", collection_id: "c1", cursor: "" },
+  ]);
   connection.close();
 });
 

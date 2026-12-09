@@ -5,6 +5,7 @@ import {
   type CollectionSchemaInput,
   type Filter,
   type ProjectClient,
+  type RealtimeCursor,
 } from "@k18labs/nucleus";
 import type { paths } from "@k18labs/nucleus/openapi";
 import {
@@ -40,7 +41,8 @@ async function example() {
   await database.createCollection("records", schema);
   await database.listRecords("c", { filter });
   const realtime = await client.connectRealtime({ maxBufferedEvents: 16 });
-  realtime.subscribe({ subscriptionId: "s", collectionId: "c" });
+  const cursor: RealtimeCursor = { projectId: "p", collectionId: "c", eventId: "" };
+  realtime.subscribe({ subscriptionId: "s", collectionId: "c", cursor });
   realtime.ack("s", "event-id");
   realtime.ping();
   realtime.close();
