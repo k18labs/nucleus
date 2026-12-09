@@ -80,6 +80,9 @@ type subscription struct {
 	after          int64
 	lastSent       int64
 	ack            int64
+	ackEventID     string
+	sent           map[string]int64
+	sentOrder      []string
 }
 
 func NewHub(a authHub, db *database.Service, events outbox.Repository, projectRepo projects.Repository, tickets *Tickets, cfg Config, logger *slog.Logger) (*Hub, error) {
@@ -127,12 +130,17 @@ func (h *Hub) currentScope(ctx context.Context, id ConnectionIdentity) (identity
 	return s, nil
 }
 func (c *Connection) Messages() <-chan Message { return c.messages }
-func validID(s string) bool                    { return len(s) > 0 && len(s) <= 128 }
+func (c *Connection) identitySnapshot() ConnectionIdentity {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.id
+}
+func validID(s string) bool { return len(s) > 0 && len(s) <= 128 }
 func (c *Connection) Subscribe(ctx context.Context, id, collection, cursor string, filter *policy.Expression) error {
 	if !validID(id) || !validID(collection) || len(cursor) > 64 {
 		return outbox.ErrInvalid
 	}
-	scope, err := c.hub.currentScope(ctx, c.id)
+	scope, err := c.hub.currentScope(ctx, c.identitySnapshot())
 	if err != nil {
 		return err
 	}
@@ -173,7 +181,7 @@ func (c *Connection) Subscribe(ctx context.Context, id, collection, cursor strin
 	if len(c.subs) >= c.hub.cfg.MaxSubscriptionsPerConnection {
 		return ErrTicketLimit
 	}
-	c.subs[id] = &subscription{id: id, collection: collection, filter: filter, after: after, lastSent: after, ack: after}
+	c.subs[id] = &subscription{id: id, collection: collection, filter: filter, after: after, lastSent: after, ack: after, sent: make(map[string]int64)}
 	select {
 	case c.messages <- watermark:
 		return nil
@@ -199,18 +207,37 @@ func (c *Connection) Ack(id, eventID string) error {
 	if s == nil {
 		return outbox.ErrNotFound
 	}
-	seq, err := c.hub.events.FindSequence(context.Background(), c.id.scope, eventID)
-	if err != nil {
-		return err
+	seq, delivered := s.sent[eventID]
+	if !delivered {
+		if eventID == s.ackEventID {
+			return nil
+		}
+		return outbox.ErrInvalid
 	}
-	if seq > s.lastSent || seq < s.ack {
+	if seq < s.ack || seq > s.lastSent {
 		return outbox.ErrInvalid
 	}
 	s.ack = seq
+	s.ackEventID = eventID
+	for id, sentSeq := range s.sent {
+		if sentSeq <= seq {
+			delete(s.sent, id)
+		}
+	}
+	kept := s.sentOrder[:0]
+	for _, sentID := range s.sentOrder {
+		if _, ok := s.sent[sentID]; ok {
+			kept = append(kept, sentID)
+		}
+	}
+	s.sentOrder = kept
 	return nil
 }
-func (c *Connection) Close() { c.hub.drop(c) }
+func (c *Connection) Close() { c.hub.closeConnection(c, false) }
 func (h *Hub) drop(c *Connection) {
+	h.closeConnection(c, true)
+}
+func (h *Hub) closeConnection(c *Connection, dropped bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	c.mu.Lock()
@@ -220,7 +247,9 @@ func (h *Hub) drop(c *Connection) {
 	}
 	c.closed = true
 	delete(h.conns, c)
-	h.drops++
+	if dropped {
+		h.drops++
+	}
 	close(c.messages)
 }
 func (h *Hub) Stats() Stats {
@@ -268,44 +297,59 @@ func (h *Hub) poll(ctx context.Context) error {
 		conns = append(conns, c)
 	}
 	h.mu.Unlock()
-	start := time.Now()
+	type target struct {
+		conn *Connection
+		sub  *subscription
+	}
+	byProject := make(map[string][]target)
 	for _, c := range conns {
 		c.mu.Lock()
-		subs := make([]*subscription, 0, len(c.subs))
 		for _, s := range c.subs {
-			subs = append(subs, s)
+			byProject[c.id.scope.ProjectID()] = append(byProject[c.id.scope.ProjectID()], target{c, s})
 		}
 		c.mu.Unlock()
-		if len(subs) == 0 {
+	}
+	var latestLag time.Duration
+	for projectID, targets := range byProject {
+		serviceScope, err := identity.NewServiceScope("realtime-poller", projectID)
+		if err != nil {
 			continue
 		}
-		scope := c.id.scope
-		minAfter := subs[0].after
-		for _, s := range subs[1:] {
-			if s.after < minAfter {
-				minAfter = s.after
+		minAfter := targets[0].sub.after
+		for _, t := range targets[1:] {
+			if t.sub.after < minAfter {
+				minAfter = t.sub.after
 			}
 		}
-		events, err := h.events.ListAfter(ctx, scope, minAfter, h.cfg.ReplayPageSize)
+		events, err := h.events.ListAfter(ctx, serviceScope, minAfter, h.cfg.ReplayPageSize)
 		if err != nil {
 			continue
 		}
 		for _, ev := range events {
-			scope, err := h.currentScope(ctx, c.id)
-			if err != nil {
-				h.drop(c)
-				break
+			lag := time.Since(ev.CreatedAt)
+			if lag < 0 {
+				lag = 0
 			}
-			c.mu.Lock()
-			c.id.scope = scope
-			c.mu.Unlock()
-			for _, s := range subs {
+			if lag > latestLag {
+				latestLag = lag
+			}
+			for _, t := range targets {
+				c, s := t.conn, t.sub
 				c.mu.Lock()
 				live := c.subs[s.id] == s && !c.closed
+				alreadyAdvanced := ev.Sequence <= s.after
 				c.mu.Unlock()
-				if !live || ev.Sequence <= s.after {
+				if !live || alreadyAdvanced {
 					continue
 				}
+				scope, err := h.currentScope(ctx, c.identitySnapshot())
+				if err != nil {
+					h.drop(c)
+					continue
+				}
+				c.mu.Lock()
+				c.id.scope = scope
+				c.mu.Unlock()
 				if ev.CollectionID == s.collection {
 					if ev.Type == outbox.EventRecordDeleted && s.filter != nil {
 						// A filter depends on the deleted row, so its match cannot be
@@ -315,7 +359,7 @@ func (h *Hub) poll(ctx context.Context) error {
 							c.mu.Lock()
 							select {
 							case c.messages <- m:
-								s.lastSent = ev.Sequence
+								h.markSentLocked(s, ev.EventID, ev.Sequence)
 							default:
 								c.mu.Unlock()
 								h.overflow(c, s.id, ev)
@@ -325,15 +369,12 @@ func (h *Hub) poll(ctx context.Context) error {
 						}
 					} else {
 						ok, e := h.db.AuthorizeRecordEvent(ctx, scope, ev.CollectionID, ev.ResourceID, string(ev.Type), s.filter)
-						if e != nil {
-							continue
-						}
-						if ok {
+						if e == nil && ok {
 							m := Message{Type: string(ev.Type), SubscriptionID: s.id, EventID: ev.EventID, Sequence: ev.Sequence, CollectionID: ev.CollectionID, ResourceID: ev.ResourceID, Version: ev.Version}
 							c.mu.Lock()
 							select {
 							case c.messages <- m:
-								s.lastSent = ev.Sequence
+								h.markSentLocked(s, ev.EventID, ev.Sequence)
 							default:
 								c.mu.Unlock()
 								h.overflow(c, s.id, ev)
@@ -352,9 +393,23 @@ func (h *Hub) poll(ctx context.Context) error {
 		}
 	}
 	h.mu.Lock()
-	h.pollLag = time.Since(start)
+	h.pollLag = latestLag
 	h.mu.Unlock()
 	return nil
+}
+func (h *Hub) markSentLocked(s *subscription, eventID string, sequence int64) {
+	if _, exists := s.sent[eventID]; !exists {
+		s.sentOrder = append(s.sentOrder, eventID)
+	}
+	s.sent[eventID] = sequence
+	s.lastSent = sequence
+	// ACK bookkeeping stays bounded even if a client never acknowledges.
+	// An ACK older than this retained window is rejected and the client can resync.
+	for len(s.sentOrder) > outbox.MaxPageSize {
+		oldest := s.sentOrder[0]
+		s.sentOrder = s.sentOrder[1:]
+		delete(s.sent, oldest)
+	}
 }
 func (h *Hub) overflow(c *Connection, id string, ev outbox.Event) {
 	c.mu.Lock()
@@ -377,7 +432,7 @@ func (h *Hub) checkIdentities(ctx context.Context) {
 	}
 	h.mu.Unlock()
 	for _, c := range cs {
-		scope, err := h.currentScope(ctx, c.id)
+		scope, err := h.currentScope(ctx, c.identitySnapshot())
 		if err != nil {
 			h.drop(c)
 		} else {
@@ -422,7 +477,7 @@ func (h *Hub) Close(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		default:
-			h.drop(c)
+			h.closeConnection(c, false)
 		}
 	}
 	return nil

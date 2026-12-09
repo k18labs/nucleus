@@ -20,3 +20,77 @@
 - No performance benchmark suite or measured throughput/latency data exists for this task, so no performance claim is made.
 - There is no separate configurable retention sweep interval; cleanup runs every `Retention/24` (with safe duration minimums inherited from config validation).
 - No new ADR or migration was needed. The outbox table and contracts from Tasks 1–2 were reused.
+
+## Round 1/5 review fixes
+
+- **ACK ownership and cumulative behavior:** each subscription tracks only event IDs actually queued to that subscription, with a bounded 1,000-cursor window. ACK rejects unknown, unseen, cross-collection, out-of-order, or evicted cursors; an ACK for a sent cursor advances cumulatively and releases older tracking entries. Repeating the current cumulative ACK is idempotent.
+- **Poll lag:** `Stats.PollLag` is now the age of the oldest outbox event processed in the latest poll, measured from its durable `created_at`; it is zero when the latest poll has no pending events.
+- **Project polling scale:** polling groups active subscriptions by project and reads one bounded `ReplayPageSize` page per active project per poll. The same ordered events are fanned out after per-connection identity and current-policy checks. `TestHubPollsOneBoundedProjectPageAndFansOutInOrder` verifies 12 connections on one project produce one outbox read per tick with page size one, stable event IDs, ordered delivery, and no duplicates.
+- **Close statistics:** explicit `Connection.Close` and `Hub.Close` now close gracefully without incrementing `DroppedConnections`; invalidated identities and backpressure drops remain counted.
+- **Behavior coverage:** added `internal/realtime/hub_test.go` covering ACKs, foreign/pruned cursor resync, current policy and membership revocation, filters, slow consumers, stats, project-scoped prune, page bounds, ordering, duplicate suppression, and graceful close. Existing focused policy and outbox coverage remains in `internal/database/service_test.go` and `internal/outbox/sqlite_test.go`.
+
+### Verification commands and output
+
+`go test ./internal/realtime -run 'TestHub' -count=1 -v`
+
+```text
+=== RUN   TestHubPollsOneBoundedProjectPageAndFansOutInOrder
+--- PASS: TestHubPollsOneBoundedProjectPageAndFansOutInOrder (0.04s)
+=== RUN   TestHubAckRequiresSentCursorAndIsCumulative
+--- PASS: TestHubAckRequiresSentCursorAndIsCumulative (0.03s)
+=== RUN   TestHubResyncsForForeignAndPrunedCursors
+--- PASS: TestHubResyncsForForeignAndPrunedCursors (0.03s)
+=== RUN   TestHubUsesCurrentPolicyFilterAndMembership
+--- PASS: TestHubUsesCurrentPolicyFilterAndMembership (0.03s)
+=== RUN   TestHubSlowConsumerGetsResyncAndCountsDrop
+--- PASS: TestHubSlowConsumerGetsResyncAndCountsDrop (0.02s)
+=== RUN   TestHubGracefulCloseDoesNotCountAsDrop
+--- PASS: TestHubGracefulCloseDoesNotCountAsDrop (0.02s)
+=== RUN   TestHubPruneEnumeratesProjectScopes
+--- PASS: TestHubPruneEnumeratesProjectScopes (0.03s)
+=== RUN   TestHubCursorLookupDoesNotLeakForeignProjectEvent
+--- PASS: TestHubCursorLookupDoesNotLeakForeignProjectEvent (0.02s)
+=== RUN   TestHubBoundsConnectionsAndClosesCleanly
+--- PASS: TestHubBoundsConnectionsAndClosesCleanly (0.02s)
+PASS
+ok  github.com/k18labs/nucleus/internal/realtime 0.314s
+```
+
+`go test ./internal/config ./internal/realtime ./internal/outbox ./internal/database ./internal/auth ./internal/projects`
+
+```text
+ok  github.com/k18labs/nucleus/internal/config (cached)
+ok  github.com/k18labs/nucleus/internal/realtime 0.502s
+ok  github.com/k18labs/nucleus/internal/outbox (cached)
+ok  github.com/k18labs/nucleus/internal/database (cached)
+ok  github.com/k18labs/nucleus/internal/auth (cached)
+ok  github.com/k18labs/nucleus/internal/projects (cached)
+```
+
+`go test -race ./internal/...`
+
+```text
+ok  github.com/k18labs/nucleus/internal/admin (cached)
+ok  github.com/k18labs/nucleus/internal/audit (cached)
+ok  github.com/k18labs/nucleus/internal/auth (cached)
+ok  github.com/k18labs/nucleus/internal/bootstrap (cached)
+ok  github.com/k18labs/nucleus/internal/config (cached)
+ok  github.com/k18labs/nucleus/internal/core (cached)
+ok  github.com/k18labs/nucleus/internal/database (cached)
+ok  github.com/k18labs/nucleus/internal/gateway (cached)
+ok  github.com/k18labs/nucleus/internal/gateway/grpc (cached)
+ok  github.com/k18labs/nucleus/internal/gateway/rest (cached)
+ok  github.com/k18labs/nucleus/internal/identity (cached)
+ok  github.com/k18labs/nucleus/internal/outbox (cached)
+ok  github.com/k18labs/nucleus/internal/persistence/sqlite (cached)
+ok  github.com/k18labs/nucleus/internal/policy (cached)
+ok  github.com/k18labs/nucleus/internal/projects (cached)
+ok  github.com/k18labs/nucleus/internal/realtime 4.904s
+?   github.com/k18labs/nucleus/internal/scalar [no test files]
+ok  github.com/k18labs/nucleus/internal/storage (cached)
+ok  github.com/k18labs/nucleus/internal/storage/local (cached)
+```
+
+`go vet ./internal/...` — exit 0, no diagnostics.
+
+`git diff --check` — exit 0, no whitespace errors. Git emitted only its existing LF-to-CRLF working-copy notices.
