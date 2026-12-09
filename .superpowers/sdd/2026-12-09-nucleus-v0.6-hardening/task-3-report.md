@@ -218,3 +218,35 @@ go vet ./internal/persistence/sqlite ./internal/realtime ./internal/database ./i
 git diff --check
 (exit 0; only LF-to-CRLF working-copy notices)
 ```
+
+## Review correction: migration-0020 discriminator and pong-aware WebSocket reads
+
+Independent review of migration 0020 found that rebuilding checkpoints on every source-15/17 database could move a healthy boundary if timestamps changed. Repair now requires the durable `schema16_epoch_at` marker written by superseded migration 0019; corrected schema-19 upgrades leave it unset. Regression coverage seeds the marker and includes a later-project checkpoint that the repair must remove. A paired corrected-upgrade test advances the outbox head after schema 19 and proves schema 20 preserves the original checkpoint.
+
+Independent socket review found that an unconditional read timeout disconnected healthy idle clients and that the initial negative tests could pass on their own client deadlines. The gateway now uses `Conn.Reader` to wait for data frames under the connection-scoped context. After a data header arrives, a timer bounds the entire message body (including fragments) to two minutes. Actual pong activity refreshes the idle liveness timer; three missed heartbeat intervals close the peer. Tests cover idle pongs followed by event delivery, missed-pong closure, an unfinished fragmented message that continues answering pings, and a denied row followed by a visible event on the same collection subscription.
+
+Focused acceptance tests:
+
+```text
+go test ./internal/gateway/websocket -run 'TestIdlePongs|TestWebSocketClosesPeer|TestWebSocketBoundsIncomplete|TestDeniedRow' -count=1 -timeout=30s
+ok   github.com/k18labs/nucleus/internal/gateway/websocket 1.128s
+```
+
+The final affected-package normal suite passed before the monotonic timestamp-only change; the final gateway normal and race suites passed after that change.
+Final verification for the reviewed source state:
+
+```text
+go test -race ./internal/persistence/sqlite ./internal/realtime ./internal/database ./internal/gateway/websocket -count=1
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 13.941s
+ok   github.com/k18labs/nucleus/internal/realtime 30.985s
+ok   github.com/k18labs/nucleus/internal/database 11.248s
+ok   github.com/k18labs/nucleus/internal/gateway/websocket 4.468s
+
+go vet ./internal/persistence/sqlite ./internal/realtime ./internal/database ./internal/gateway/websocket
+(exit 0; no output)
+
+git diff --check
+(exit 0; only LF-to-CRLF working-copy notices)
+```
+
+Independent review `.superpowers/sdd/2026-12-09-nucleus-v0.6-hardening/review-final-current.md`: **Yes, no open Critical or Important findings.** The review verified the schema-20 migration discriminator, the two migration regression paths, idle pongs, missed-pong closure, a pong-responsive unfinished message isolated from idle expiry, row-level event filtering, monotonic heartbeat accounting, and handler cleanup. The four wire tests passed three consecutive race-detector runs after the final heartbeat timestamp change.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -196,6 +197,138 @@ func TestOrdinaryPolicyDowngradeIsSerializedAsEventlessWebSocketFrame(t *testing
 	}
 	if pong := readWireJSON(t, conn); pong["type"] != "pong" || pong["request_id"] != "still-open" {
 		t.Fatalf("ordinary policy downgrade removed the legitimate connection: %v", pong)
+	}
+}
+
+func TestIdlePongsKeepWebSocketAliveAndDeliverEvents(t *testing.T) {
+	f := newWireFixture(t)
+	f.handler.pingEvery = 20 * time.Millisecond
+	f.handler.idleAfter = 75 * time.Millisecond
+	f.handler.messageAfter = 50 * time.Millisecond
+	conn := f.connect(t)
+	if err := conn.Write(t.Context(), ws.MessageText, []byte(`{"type":"subscribe","request_id":"idle-request","subscription_id":"idle-sub","collection_id":"`+f.collection.ID+`","cursor":""}`)); err != nil {
+		t.Fatal(err)
+	}
+	if frame := readWireJSON(t, conn); frame["type"] != "subscribed" {
+		t.Fatalf("subscription response=%v, want subscribed", frame)
+	}
+	frames := make(chan map[string]any, 8)
+	readErr := make(chan error, 1)
+	go func() {
+		for {
+			_, body, err := conn.Read(t.Context())
+			if err != nil {
+				readErr <- err
+				return
+			}
+			var frame map[string]any
+			if err := json.Unmarshal(body, &frame); err != nil {
+				readErr <- err
+				return
+			}
+			frames <- frame
+		}
+	}()
+	// Keep the client control-frame reader active across several server pings.
+	time.Sleep(5 * f.handler.idleAfter)
+	created, err := f.data.CreateRecord(t.Context(), f.scope, f.collection.ID, map[string]json.RawMessage{"label": json.RawMessage(`"after-idle"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case frame := <-frames:
+			if frame["type"] == "event" && frame["resource_id"] == created.ID {
+				return
+			}
+		case err := <-readErr:
+			t.Fatalf("connection did not survive idle pongs: %v", err)
+		case <-deadline.C:
+			t.Fatal("event was not delivered after multiple idle heartbeats")
+		}
+	}
+}
+
+func TestWebSocketClosesPeerThatMissesPongs(t *testing.T) {
+	f := newWireFixture(t)
+	f.handler.pingEvery = 15 * time.Millisecond
+	f.handler.idleAfter = 50 * time.Millisecond
+	conn := f.connect(t)
+	// Deliberately do not call Read: coder/websocket cannot process server
+	// pings or send pongs until the client runs its control-frame read loop.
+	time.Sleep(5 * f.handler.pingEvery)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, _, err := conn.Read(ctx); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("connection remained open after the peer missed multiple pongs")
+	}
+}
+
+func TestWebSocketBoundsIncompleteDataFrameRead(t *testing.T) {
+	f := newWireFixture(t)
+	f.handler.pingEvery = 15 * time.Millisecond
+	f.handler.idleAfter = 500 * time.Millisecond
+	f.handler.messageAfter = 75 * time.Millisecond
+	f.handler.limit = 2 << 20
+	conn := f.connect(t)
+	readerDone := make(chan error, 1)
+	go func() {
+		for {
+			if _, _, err := conn.Read(t.Context()); err != nil {
+				readerDone <- err
+				return
+			}
+		}
+	}()
+	writer, err := conn.Writer(t.Context(), ws.MessageText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := writer.Write(make([]byte, 1<<20)); err != nil || n != 1<<20 {
+		t.Fatalf("write incomplete message fragment: n=%d err=%v", n, err)
+	}
+	// Writer.Write flushes non-final fragments as its internal frame buffer
+	// fills. The client read loop answers server pings, isolating the absolute
+	// message-completion deadline from idle-heartbeat expiry.
+	select {
+	case err := <-readerDone:
+		if err == nil || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("server did not close the incomplete message: %v", err)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("server left the pong-responsive incomplete message open")
+	}
+	_ = writer.Close()
+}
+
+func TestDeniedRowIsOmittedWithoutEndingCollectionStream(t *testing.T) {
+	f := newWireFixture(t)
+	hidden, err := f.data.CreateRecord(t.Context(), f.scope, f.collection.ID, map[string]json.RawMessage{"label": json.RawMessage(`"hidden"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,resource_type,resource_id,action,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),'record',?,'record.read','deny','{"op":"true"}',1,?)`, f.projectID, hidden.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	conn := f.connect(t)
+	if err := conn.Write(t.Context(), ws.MessageText, []byte(`{"type":"subscribe","request_id":"rows-request","subscription_id":"rows-sub","collection_id":"`+f.collection.ID+`","cursor":""}`)); err != nil {
+		t.Fatal(err)
+	}
+	if frame := readWireJSON(t, conn); frame["type"] != "subscribed" {
+		t.Fatalf("subscription response=%v, want subscribed", frame)
+	}
+	visible, err := f.data.CreateRecord(t.Context(), f.scope, f.collection.ID, map[string]json.RawMessage{"label": json.RawMessage(`"visible"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := readWireJSON(t, conn)
+	if frame["type"] != "event" || frame["resource_id"] != visible.ID {
+		t.Fatalf("row-restricted stream frame=%v, want only visible row %s", frame, visible.ID)
+	}
+	if frame["resource_id"] == hidden.ID {
+		t.Fatalf("stream disclosed denied row %s", hidden.ID)
 	}
 }
 

@@ -280,6 +280,17 @@ func repairEstablishedReplayCheckpoints(ctx context.Context, tx *sql.Tx) error {
 	if sourceVersion == 0 || sourceVersion == 16 || sourceVersion > 17 {
 		return nil
 	}
+	// The superseded schema-19 migration stamped this column while rebuilding
+	// established checkpoints. The corrected schema-19 returns before writing
+	// it. Use that durable marker to avoid re-repairing pristine databases,
+	// where recomputing from timestamps could move a valid migration boundary.
+	var supersededEpoch sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT schema16_epoch_at FROM outbox_replay_checkpoint_context WHERE singleton=1`).Scan(&supersededEpoch); err != nil {
+		return fmt.Errorf("read superseded checkpoint repair marker: %w", err)
+	}
+	if !supersededEpoch.Valid {
+		return nil
+	}
 	var appliedAt string
 	if err := tx.QueryRowContext(ctx, `SELECT applied_at FROM schema_migrations WHERE version=18`).Scan(&appliedAt); err != nil {
 		return fmt.Errorf("read schema-18 checkpoint epoch: %w", err)

@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	ws "github.com/coder/websocket"
@@ -18,23 +20,24 @@ import (
 )
 
 const (
-	protocol     = "nucleus.v1"
-	authProtocol = "nucleus.auth."
-	// A read may be waiting for a complete data frame, so keep a finite bound.
-	// Ping/Pong is the shorter connection-liveness check; this deadline must
-	// allow several heartbeat intervals for a quiet but healthy peer.
-	readTimeout   = 2 * time.Minute
-	writeTimeout  = 10 * time.Second
-	pingInterval  = 25 * time.Second
-	maxIdentifier = 128
+	protocol       = "nucleus.v1"
+	authProtocol   = "nucleus.auth."
+	writeTimeout   = 10 * time.Second
+	pingInterval   = 25 * time.Second
+	idleTimeout    = 3 * pingInterval
+	messageTimeout = 2 * time.Minute
+	maxIdentifier  = 128
 )
 
 type Handler struct {
-	tickets *realtime.Tickets
-	hub     *realtime.Hub
-	origin  string
-	limit   int64
-	queue   int
+	tickets      *realtime.Tickets
+	hub          *realtime.Hub
+	origin       string
+	limit        int64
+	queue        int
+	pingEvery    time.Duration
+	idleAfter    time.Duration
+	messageAfter time.Duration
 
 	mu                    sync.Mutex
 	active                map[*ws.Conn]struct{}
@@ -47,7 +50,7 @@ func New(tickets *realtime.Tickets, hub *realtime.Hub, origin string, maxFrameBy
 	if tickets == nil || hub == nil || origin == "" || maxFrameBytes < 256 || queueEvents < 1 {
 		return nil, fmt.Errorf("create websocket handler: invalid dependency or configuration")
 	}
-	return &Handler{tickets: tickets, hub: hub, origin: origin, limit: int64(maxFrameBytes), queue: queueEvents, active: make(map[*ws.Conn]struct{})}, nil
+	return &Handler{tickets: tickets, hub: hub, origin: origin, limit: int64(maxFrameBytes), queue: queueEvents, pingEvery: pingInterval, idleAfter: idleTimeout, messageAfter: messageTimeout, active: make(map[*ws.Conn]struct{})}, nil
 }
 
 // SetBeforeHubWriteForTesting installs a narrow synchronization hook for
@@ -111,10 +114,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "websocket unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	var lastPong atomic.Pointer[time.Time]
+	lastPongAt := time.Now()
+	lastPong.Store(&lastPongAt)
 	conn, err := ws.Accept(w, r, &ws.AcceptOptions{
 		Subprotocols:       []string{protocol},
 		InsecureSkipVerify: true, // Origin was checked exactly above.
 		CompressionMode:    ws.CompressionDisabled,
+		OnPongReceived: func(context.Context, []byte) {
+			pongAt := time.Now()
+			lastPong.Store(&pongAt)
+		},
 	})
 	if err != nil {
 		connection.Close()
@@ -152,6 +162,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(writerDone)
 		h.writeLoop(ctx, conn, connection, out)
+	}()
+	go func() {
+		ticker := time.NewTicker(h.pingEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if time.Since(*lastPong.Load()) >= h.idleAfter {
+					cancel()
+					_ = conn.CloseNow()
+					return
+				}
+			}
+		}
 	}()
 	readDone := make(chan error, 1)
 	go func() { readDone <- h.readLoop(ctx, conn, connection, out) }()
@@ -197,9 +223,19 @@ type serverFrame struct {
 
 func (h *Handler) readLoop(ctx context.Context, conn *ws.Conn, c *realtime.Connection, out chan<- serverFrame) error {
 	for {
-		readCtx, cancel := context.WithTimeout(ctx, readTimeout)
-		kind, raw, err := conn.Read(readCtx)
-		cancel()
+		// coder/websocket closes the connection when a Read context is
+		// canceled. Keep one connection-scoped context; heartbeat expiry below
+		// bounds quiet or stalled reads without expiring responsive idle peers.
+		kind, reader, err := conn.Reader(ctx)
+		if err != nil {
+			return err
+		}
+		// Reader returns after a data-frame header. Bound completion of the
+		// entire (possibly fragmented) message from that point, while the
+		// connection-scoped read can still process pongs during idle waits.
+		messageTimer := time.AfterFunc(h.messageAfter, func() { _ = conn.CloseNow() })
+		raw, err := io.ReadAll(reader)
+		messageTimer.Stop()
 		if err != nil {
 			return err
 		}
@@ -349,7 +385,7 @@ func enqueue(ctx context.Context, out chan<- serverFrame, f serverFrame) error {
 }
 
 func (h *Handler) writeLoop(ctx context.Context, conn *ws.Conn, connection *realtime.Connection, out <-chan serverFrame) {
-	ticker := time.NewTicker(pingInterval)
+	ticker := time.NewTicker(h.pingEvery)
 	defer ticker.Stop()
 	for {
 		select {

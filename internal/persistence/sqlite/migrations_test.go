@@ -476,7 +476,13 @@ func TestSchema20RepairsCorruptedSchema19CheckpointsAndPreservesLaterReplay(t *t
 	}
 	// Simulate the superseded migration-19 behavior on a database that already
 	// applied schema 19, then reopen before the additive repair migration.
+	if _, err := db.ExecContext(ctx, `UPDATE outbox_replay_checkpoint_context SET schema16_epoch_at='2026-12-09T00:00:00.000000000Z' WHERE singleton=1`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.ExecContext(ctx, `UPDATE outbox_replay_checkpoints SET sequence=20 WHERE project_id='old'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO outbox_replay_checkpoints(project_id,sequence) VALUES('new',2)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -515,6 +521,39 @@ func TestSchema20RepairsCorruptedSchema19CheckpointsAndPreservesLaterReplay(t *t
 	}
 	if pageFloor != 0 || len(events) != 8 || events[0].Sequence != 13 || events[len(events)-1].Sequence != 20 {
 		t.Fatalf("post-checkpoint replay floor=%d events=%d first/last=%v, want sequences 13..20", pageFloor, len(events), sequences(events))
+	}
+}
+
+func TestSchema20PreservesCorrectedSchema19Checkpoints(t *testing.T) {
+	ctx := context.Background()
+	db := openDatabase(t)
+	if err := migrate(ctx, db, migrationFSThrough(t, 15)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES('project','project','Project','active','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO outbox_sequence(project_id,last_sequence,last_event_id) VALUES('project',5,'00000000-0000-4000-8000-000000000005')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(ctx, db, migrationFSThrough(t, 18)); err != nil {
+		t.Fatal(err)
+	}
+	var boundary int64
+	if err := db.QueryRowContext(ctx, `SELECT sequence FROM outbox_replay_checkpoints WHERE project_id='project'`).Scan(&boundary); err != nil || boundary != 5 {
+		t.Fatalf("schema-18 checkpoint=%d err=%v, want 5", boundary, err)
+	}
+	if err := migrate(ctx, db, migrationFSThrough(t, 19)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE outbox_sequence SET last_sequence=20,last_event_id='00000000-0000-4000-8000-000000000020' WHERE project_id='project'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(ctx, db, migrationFSThrough(t, 20)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT sequence FROM outbox_replay_checkpoints WHERE project_id='project'`).Scan(&boundary); err != nil || boundary != 5 {
+		t.Fatalf("corrected schema-19 checkpoint=%d err=%v, want preserved boundary 5", boundary, err)
 	}
 }
 
