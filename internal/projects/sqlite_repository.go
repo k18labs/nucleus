@@ -9,20 +9,26 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 const maxListLimit = 100
 
-type sqliteRepository struct {
+type sqlRepository struct {
 	db *dbx.DB
 }
 
-func NewSQLiteRepository(db *dbx.DB) Repository {
-	return &sqliteRepository{db: db}
+// NewRepository creates a project repository for the pool's dialect.
+func NewRepository(db *dbx.DB) Repository {
+	return &sqlRepository{db: db}
 }
 
-func (r *sqliteRepository) Create(ctx context.Context, name, slug string) (Project, error) {
+func NewSQLiteRepository(db *dbx.DB) Repository {
+	return NewRepository(db)
+}
+
+func (r *sqlRepository) Create(ctx context.Context, name, slug string) (Project, error) {
 	if r.db == nil {
 		return Project{}, fmt.Errorf("create project: database is nil")
 	}
@@ -31,6 +37,7 @@ func (r *sqliteRepository) Create(ctx context.Context, name, slug string) (Proje
 
 type projectWriter interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	Dialect() dbx.Dialect
 }
 
 func createRegularProject(ctx context.Context, writer projectWriter, name, slug string) (Project, error) {
@@ -52,8 +59,13 @@ func createProject(ctx context.Context, writer projectWriter, name, slug string)
 		return Project{}, fmt.Errorf("create project id: %w", err)
 	}
 	project := Project{ID: id, Name: name, Slug: slug, Status: StatusActive, CreatedAt: time.Now().UTC()}
+	var createdAt any = project.CreatedAt.Format(time.RFC3339Nano)
+	if writer.Dialect() == dbx.Postgres {
+		project.CreatedAt = project.CreatedAt.Truncate(time.Microsecond)
+		createdAt = project.CreatedAt
+	}
 	result, err := writer.ExecContext(ctx, `INSERT INTO projects(id, slug, name, status, created_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(slug) DO NOTHING`, project.ID, project.Slug, project.Name, project.Status, project.CreatedAt.Format(time.RFC3339Nano))
+		ON CONFLICT(slug) DO NOTHING`, project.ID, project.Slug, project.Name, project.Status, createdAt)
 	if err != nil {
 		return Project{}, fmt.Errorf("create project: %w", err)
 	}
@@ -67,15 +79,15 @@ func createProject(ctx context.Context, writer projectWriter, name, slug string)
 	return project, nil
 }
 
-func (r *sqliteRepository) Get(ctx context.Context, id string) (Project, error) {
+func (r *sqlRepository) Get(ctx context.Context, id string) (Project, error) {
 	if r.db == nil {
 		return Project{}, fmt.Errorf("get project: database is nil")
 	}
-	project, _, err := scanProject(r.db.QueryRowContext(ctx, `SELECT id, name, slug, status, created_at FROM projects WHERE id = ?`, id))
+	project, _, err := scanProject(r.db.QueryRowContext(ctx, `SELECT id, name, slug, status, created_at FROM projects WHERE id = ?`, projectIDParam(r.db.Dialect(), id)))
 	return project, err
 }
 
-func (r *sqliteRepository) List(ctx context.Context, limit int) ([]Project, error) {
+func (r *sqlRepository) List(ctx context.Context, limit int) ([]Project, error) {
 	if limit < 1 || limit > maxListLimit {
 		return nil, fmt.Errorf("list projects: limit must be between 1 and %d", maxListLimit)
 	}
@@ -85,7 +97,7 @@ func (r *sqliteRepository) List(ctx context.Context, limit int) ([]Project, erro
 
 // The query fetches at most limit rows for a plain list and one extra row
 // for a page. The extra row only indicates that a continuation is needed.
-func (r *sqliteRepository) list(ctx context.Context, limit int, query string, args ...any) (Page, error) {
+func (r *sqlRepository) list(ctx context.Context, limit int, query string, args ...any) (Page, error) {
 	if r.db == nil {
 		return Page{}, fmt.Errorf("list projects: database is nil")
 	}
@@ -120,16 +132,16 @@ type scanner interface {
 
 func scanProject(row scanner) (Project, string, error) {
 	var project Project
-	var createdAtKey string
-	if err := row.Scan(&project.ID, &project.Name, &project.Slug, &project.Status, &createdAtKey); err != nil {
+	createdAt := dbx.Timestamp{Layout: time.RFC3339Nano}
+	if err := row.Scan(&project.ID, &project.Name, &project.Slug, &project.Status, &createdAt); err != nil {
 		return Project{}, "", fmt.Errorf("read project: %w", err)
 	}
-	parsed, err := time.Parse(time.RFC3339Nano, createdAtKey)
+	parsed, err := time.Parse(time.RFC3339Nano, createdAt.String)
 	if err != nil {
 		return Project{}, "", fmt.Errorf("read project creation time: %w", err)
 	}
 	project.CreatedAt = parsed.UTC()
-	return project, createdAtKey, nil
+	return project, createdAt.String, nil
 }
 
 func validateName(name string) error {
@@ -170,11 +182,21 @@ func randomUUID() (string, error) {
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", value[0:4], value[4:6], value[6:8], value[8:10], value[10:16]), nil
 }
 
-func (r *sqliteRepository) ListIDs(ctx context.Context, afterID string, limit int) ([]string, error) {
+func (r *sqlRepository) ListIDs(ctx context.Context, afterID string, limit int) ([]string, error) {
 	if r.db == nil || limit < 1 || limit > maxListLimit {
 		return nil, ErrInvalidProject
 	}
-	rows, err := r.db.QueryContext(ctx, "SELECT id FROM projects WHERE id>? ORDER BY id LIMIT ?", afterID, limit)
+	query := "SELECT id FROM projects WHERE id > ? ORDER BY id LIMIT ?"
+	args := []any{afterID, limit}
+	if r.db.Dialect() == dbx.Postgres {
+		if afterID == "" {
+			query = "SELECT id FROM projects ORDER BY id LIMIT ?"
+			args = []any{limit}
+		} else if projectIDParam(dbx.Postgres, afterID) == nil {
+			query = `SELECT id FROM projects WHERE CAST(id AS text) COLLATE "C" > ? ORDER BY id LIMIT ?`
+		}
+	}
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -188,4 +210,13 @@ func (r *sqliteRepository) ListIDs(ctx context.Context, afterID string, limit in
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+func projectIDParam(dialect dbx.Dialect, value string) any {
+	if dialect == dbx.Postgres {
+		if id, err := uuid.Parse(value); err != nil || id.String() != value {
+			return nil
+		}
+	}
+	return value
 }

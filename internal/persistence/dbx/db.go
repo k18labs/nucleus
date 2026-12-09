@@ -27,12 +27,32 @@ func New(pool *sql.DB, dialect Dialect) *DB {
 	return &DB{queryMethods: queryMethods{source: pool, dialect: dialect}, pool: pool}
 }
 
+// Dialect reports the database engine used by shared SQL.
+func (db *DB) Dialect() Dialect { return db.dialect }
+
 func (db *DB) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) {
 	tx, err := db.pool.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
 	return &Tx{queryMethods: queryMethods{source: tx, dialect: db.dialect}, tx: tx}, nil
+}
+
+// BeginWriteTx obtains fresh PostgreSQL snapshots after waits for writer locks.
+func (db *DB) BeginWriteTx(ctx context.Context) (*Tx, error) {
+	if db.Dialect() == Postgres {
+		return db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	}
+	return db.BeginTx(ctx, nil)
+}
+
+// BeginReadTx uses one snapshot across reads on either engine.
+func (db *DB) BeginReadTx(ctx context.Context) (*Tx, error) {
+	opts := &sql.TxOptions{ReadOnly: true}
+	if db.Dialect() == Postgres {
+		opts.Isolation = sql.LevelRepeatableRead
+	}
+	return db.BeginTx(ctx, opts)
 }
 
 // Native executes SQL already written in the database's own dialect.
@@ -45,6 +65,9 @@ type Tx struct {
 	queryMethods
 	tx *sql.Tx
 }
+
+// Dialect reports the database engine used by the transaction.
+func (tx *Tx) Dialect() Dialect { return tx.dialect }
 
 func (tx *Tx) Commit() error   { return tx.tx.Commit() }
 func (tx *Tx) Rollback() error { return tx.tx.Rollback() }

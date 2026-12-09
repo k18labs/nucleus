@@ -218,7 +218,7 @@ func TestBaselineMembershipAndBootstrapConstraints(t *testing.T) {
 	const first = "00000000-0000-4000-8000-000000000001"
 	const second = "00000000-0000-4000-8000-000000000002"
 	const principal = "00000000-0000-4000-8000-000000000003"
-	const role = "00000000-0000-4000-8000-000000000004"
+	const role = "owner"
 	exec := func(query string, args ...any) {
 		t.Helper()
 		if _, err := db.ExecContext(ctx, query, args...); err != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/google/uuid"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
@@ -17,6 +18,12 @@ var ErrInvalidRules = errors.New("invalid stored policy rules")
 const StoredRuleColumns = `CASE WHEN effect IN ('allow','deny') THEN effect ELSE '' END,
 	CASE WHEN length(CAST(expression_json AS BLOB)) BETWEEN 1 AND ? THEN expression_json END,
 	CASE WHEN typeof(version)='integer' AND version>0 THEN version ELSE 0 END`
+
+// PostgresStoredRuleColumns projects the same values as StoredRuleColumns
+// using PostgreSQL's JSON and bigint types.
+const PostgresStoredRuleColumns = `CASE WHEN effect IN ('allow','deny') THEN effect ELSE '' END,
+	CASE WHEN octet_length(expression_json::text) BETWEEN 1 AND ? THEN expression_json::text END,
+	CASE WHEN version>0 THEN version ELSE 0 END`
 
 // DecodeStoredRule checks a persisted row before any resource selection or
 // schema binding. Callers can report ErrInvalidRules without exposing its
@@ -40,30 +47,50 @@ type Repository interface {
 	ListRules(ctx context.Context, scope identity.ProjectScope, resourceType, action, containerID string) ([]Rule, error)
 }
 
-type sqliteRepository struct{ db *dbx.DB }
+type repository struct{ db *dbx.DB }
 
-func NewSQLiteRepository(db *dbx.DB) Repository { return &sqliteRepository{db: db} }
+// NewRepository loads policies using the database's dialect.
+func NewRepository(db *dbx.DB) Repository { return &repository{db: db} }
 
-func (r *sqliteRepository) ListRules(ctx context.Context, scope identity.ProjectScope, resourceType, action, containerID string) ([]Rule, error) {
+// NewSQLiteRepository preserves the existing constructor for SQLite callers.
+func NewSQLiteRepository(db *dbx.DB) Repository { return NewRepository(db) }
+
+func (r *repository) ListRules(ctx context.Context, scope identity.ProjectScope, resourceType, action, containerID string) ([]Rule, error) {
 	if !scope.Valid() || resourceType == "" || action == "" {
 		return nil, errors.New("policy lookup requires a project scope, resource type and action")
 	}
-	// Keep an invalid row in the result so the entire rule set fails closed,
-	// while bounding the bytes SQLite returns to the application. Two keyed
-	// index seeks cover the legacy NULL scope and the requested collection.
-	query := `WITH scopes(id) AS (VALUES(NULL),(?))
-		SELECT coalesce(collection_id,''), coalesce(resource_id,''), ` + StoredRuleColumns + `
-		FROM scopes CROSS JOIN policies WHERE collection_id IS scopes.id
-		AND project_id=? AND resource_type=? AND action=? LIMIT ?`
-	args := []any{containerID, MaxPolicyBytes, scope.ProjectID(), resourceType, action, MaxRules + 1}
-	// Object policy sets belong exclusively to the selected bucket. Bound the
-	// lookup before loading rules so unrelated buckets never consume its budget.
-	if resourceType == "object" {
+	var query string
+	var args []any
+	postgres := r.db.Dialect() == dbx.Postgres
+	columns := StoredRuleColumns
+	if postgres {
+		columns = PostgresStoredRuleColumns
+	}
+	switch {
+	case resourceType == "object":
+		// Bound the lookup to the target so unrelated buckets never consume its budget.
 		if containerID == "" {
 			return nil, errors.New("object rules require a bucket ID")
 		}
-		query = `SELECT '', resource_id, ` + StoredRuleColumns + ` FROM policies WHERE project_id=? AND resource_type='object' AND action=? AND resource_id=? AND collection_id IS NULL LIMIT ?`
+		query = `SELECT '', resource_id, ` + columns + ` FROM policies WHERE project_id=? AND resource_type='object' AND action=? AND resource_id=? AND collection_id IS NULL LIMIT ?`
 		args = []any{MaxPolicyBytes, scope.ProjectID(), action, containerID, MaxRules + 1}
+	case postgres:
+		// A noncanonical collection identifier can only load legacy project rules.
+		collectionID := containerID
+		if id, err := uuid.Parse(collectionID); err != nil || id.String() != collectionID {
+			collectionID = ""
+		}
+		query = `SELECT coalesce(collection_id::text,''), coalesce(resource_id,''), ` + columns + `
+			FROM policies WHERE project_id=? AND resource_type=? AND action=?
+			AND (collection_id IS NULL OR collection_id = NULLIF(?, '')::uuid) LIMIT ?`
+		args = []any{MaxPolicyBytes, scope.ProjectID(), resourceType, action, collectionID, MaxRules + 1}
+	default:
+		// Two keyed index seeks cover the legacy NULL scope and the requested collection.
+		query = `WITH scopes(id) AS (VALUES(NULL),(?))
+		SELECT coalesce(collection_id,''), coalesce(resource_id,''), ` + columns + `
+		FROM scopes CROSS JOIN policies WHERE collection_id IS scopes.id
+		AND project_id=? AND resource_type=? AND action=? LIMIT ?`
+		args = []any{containerID, MaxPolicyBytes, scope.ProjectID(), resourceType, action, MaxRules + 1}
 	}
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {

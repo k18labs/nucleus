@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/identity"
@@ -20,6 +22,14 @@ var (
 	ErrStarterUnavailable  = errors.New("starter project unavailable for adoption")
 	ErrStarterSeedConflict = errors.New("starter project has incompatible seed metadata")
 )
+
+func validAdminID(dialect dbx.Dialect, value string) bool {
+	if dialect != dbx.Postgres {
+		return true
+	}
+	id, err := uuid.Parse(value)
+	return err == nil && id.String() == value
+}
 
 type Service struct {
 	db       *dbx.DB
@@ -40,7 +50,7 @@ func (s *Service) ForSession(actor auth.AuthenticatedPrincipal) SessionWrites {
 }
 
 func NewService(db *dbx.DB, login *auth.Service) *Service {
-	return &Service{db: db, projects: projects.NewSQLiteRepository(db), audit: audit.NewRepository(db), auth: login}
+	return &Service{db: db, projects: projects.NewRepository(db), audit: audit.NewRepository(db), auth: login}
 }
 
 // CreateProject gives the trusted caller's principal an owner membership.
@@ -53,7 +63,7 @@ func (w SessionWrites) CreateProject(ctx context.Context, scope identity.Platfor
 	if !scope.HasPermission(identity.PlatformPermissionProjectCreate) {
 		return projects.Project{}, ErrDenied
 	}
-	tx, err := w.service.db.BeginTx(ctx, nil)
+	tx, err := w.service.db.BeginWriteTx(ctx)
 	if err != nil {
 		return projects.Project{}, fmt.Errorf("begin project creation: %w", err)
 	}
@@ -101,7 +111,7 @@ func (w SessionWrites) AdoptStarter(ctx context.Context, scope identity.Platform
 	if !scope.HasPermission(identity.PlatformPermissionProjectAdopt) {
 		return projects.Project{}, ErrDenied
 	}
-	tx, err := w.service.db.BeginTx(ctx, nil)
+	tx, err := w.service.db.BeginWriteTx(ctx)
 	if err != nil {
 		return projects.Project{}, fmt.Errorf("begin starter adoption: %w", err)
 	}

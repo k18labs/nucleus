@@ -90,8 +90,8 @@ func AppendRecordTx(ctx context.Context, tx *dbx.Tx, scope identity.ProjectScope
 	var sequence int64
 	err = tx.QueryRowContext(ctx, `INSERT INTO outbox_sequence(project_id, last_sequence, last_event_id)
 		VALUES(?, 1, ?)
-		ON CONFLICT(project_id) DO UPDATE SET last_sequence=last_sequence+1, last_event_id=excluded.last_event_id
-		WHERE last_sequence < 9223372036854775807
+		ON CONFLICT(project_id) DO UPDATE SET last_sequence=outbox_sequence.last_sequence+1, last_event_id=excluded.last_event_id
+		WHERE outbox_sequence.last_sequence < 9223372036854775807
 		RETURNING last_sequence`, scope.ProjectID(), id.String()).Scan(&sequence)
 	if err != nil {
 		return fmt.Errorf("allocate project outbox sequence: %w", err)

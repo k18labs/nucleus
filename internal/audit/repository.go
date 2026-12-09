@@ -189,6 +189,7 @@ func validateProjectActor(ctx context.Context, tx *dbx.Tx, projectID string, act
 }
 
 type execContext interface {
+	Dialect() dbx.Dialect
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
@@ -204,6 +205,11 @@ func (r *Repository) append(ctx context.Context, executor execContext, projectID
 		return Event{}, fmt.Errorf("generate audit event id: %w", err)
 	}
 	created := time.Now().UTC()
+	var storedCreated any = created.Format(time.RFC3339Nano)
+	if executor.Dialect() == dbx.Postgres {
+		created = created.Truncate(time.Microsecond)
+		storedCreated = created
+	}
 	var storedProject any
 	if projectID != "" {
 		storedProject = projectID
@@ -213,7 +219,7 @@ func (r *Repository) append(ctx context.Context, executor execContext, projectID
 		actorType, actorID = actor.Type(), actor.ID()
 	}
 	_, err = executor.ExecContext(ctx, `INSERT INTO audit_events(id, project_id, actor_type, actor_id, action, target_type, target_id, outcome, request_id, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id.String(), storedProject, actorType, actorID, metadata.Action, metadata.TargetType, metadata.TargetID, metadata.Outcome, metadata.RequestID, created.Format(time.RFC3339Nano))
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id.String(), storedProject, actorType, actorID, metadata.Action, metadata.TargetType, metadata.TargetID, metadata.Outcome, metadata.RequestID, storedCreated)
 	if err != nil {
 		return Event{}, fmt.Errorf("append audit event: %w", err)
 	}
@@ -272,8 +278,19 @@ func (r *Repository) readPage(ctx context.Context, projectID string, after Posit
 		return nil, Position{}, fmt.Errorf("invalid audit page limit")
 	}
 	query := `SELECT id, project_id, actor_type, actor_id, action, target_type, target_id, outcome, request_id, created_at
- FROM audit_events WHERE project_id IS NULLIF(?, '')`
+ FROM audit_events WHERE `
 	args := []any{projectID}
+	postgres := r.db.Dialect() == dbx.Postgres
+	switch {
+	case !postgres:
+		query += "project_id IS NULLIF(?, '')"
+	case projectID == "":
+		// Separate NULL and project predicates can both seek the project/time index.
+		query += "project_id IS NULL"
+		args = nil
+	default:
+		query += "project_id = ?"
+	}
 	if after.ID != "" {
 		query += " AND (created_at,id) < (?,?)"
 		args = append(args, after.CreatedAtKey, after.ID)
@@ -315,6 +332,10 @@ func (r *Repository) readPage(ctx context.Context, projectID string, after Posit
 		event.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
 		if err != nil {
 			return nil, Position{}, fmt.Errorf("scan audit timestamp: %w", err)
+		}
+		if postgres {
+			event.CreatedAt = event.CreatedAt.UTC()
+			created = event.CreatedAt.Format(time.RFC3339Nano)
 		}
 		last = Position{created, event.ID}
 		events = append(events, event)

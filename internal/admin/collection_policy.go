@@ -85,7 +85,7 @@ func (s *Service) ListPolicies(ctx context.Context, scope identity.ProjectScope,
 	if err := checkPolicyTarget(scope, collectionID, action); err != nil {
 		return PolicySet{}, err
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.db.BeginReadTx(ctx)
 	if err != nil {
 		return PolicySet{}, err
 	}
@@ -100,9 +100,14 @@ func (s *Service) ListPolicies(ctx context.Context, scope identity.ProjectScope,
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return PolicySet{}, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT effect,
+	query := `SELECT effect,
 		CASE WHEN length(CAST(expression_json AS BLOB)) BETWEEN 1 AND ? THEN expression_json END,version
-		FROM policies WHERE project_id=? AND resource_type='record' AND collection_id=? AND action=? ORDER BY rowid LIMIT ?`, policy.MaxPolicyBytes, scope.ProjectID(), collectionID, action, policy.MaxRules+1)
+		FROM policies WHERE project_id=? AND resource_type='record' AND collection_id=? AND action=? ORDER BY rowid LIMIT ?`
+	if tx.Dialect() == dbx.Postgres {
+		query = `SELECT ` + policy.PostgresStoredRuleColumns + `
+			FROM policies WHERE project_id=? AND resource_type='record' AND collection_id=? AND action=? ORDER BY insertion_order LIMIT ?`
+	}
+	rows, err := tx.QueryContext(ctx, query, policy.MaxPolicyBytes, scope.ProjectID(), collectionID, action, policy.MaxRules+1)
 	if err != nil {
 		return PolicySet{}, err
 	}
@@ -136,7 +141,7 @@ func (s *Service) ListPolicies(ctx context.Context, scope identity.ProjectScope,
 func countLegacyRules(ctx context.Context, tx *dbx.Tx, projectID, action string) (int, error) {
 	var count int
 	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM policies
-		WHERE project_id=? AND resource_type='record' AND collection_id IS NULL AND action=? LIMIT ?)`, projectID, action, policy.MaxRules+1).Scan(&count)
+		WHERE project_id=? AND resource_type='record' AND collection_id IS NULL AND action=? LIMIT ?) AS legacy`, projectID, action, policy.MaxRules+1).Scan(&count)
 	return count, err
 }
 
@@ -144,13 +149,23 @@ func inheritedPolicies(ctx context.Context, tx *dbx.Tx, projectID, collectionID,
 	// Visibility is a projected flag, not a SQL filter: CRUD decodes every
 	// legacy row for this project/action before deciding which targets match.
 	remaining := policy.MaxRules - editableCount
-	rows, err := tx.QueryContext(ctx, `SELECT
+	query := `SELECT
 		CASE WHEN length(CAST(coalesce(p.resource_id,'') AS BLOB))<=? THEN coalesce(p.resource_id,'') END,
 		coalesce(p.resource_id,'')='' OR EXISTS (SELECT 1 FROM records r
 			WHERE r.project_id=p.project_id AND r.collection_id=? AND r.id=p.resource_id),
-		`+policy.StoredRuleColumns+`
+		` + policy.StoredRuleColumns + `
 		FROM policies p WHERE p.project_id=? AND p.resource_type='record' AND p.collection_id IS NULL AND p.action=?
-		ORDER BY p.rowid LIMIT ?`, maxInheritedTargetBytes, collectionID, policy.MaxPolicyBytes, projectID, action, remaining+1)
+		ORDER BY p.rowid LIMIT ?`
+	if tx.Dialect() == dbx.Postgres {
+		query = `SELECT
+			CASE WHEN octet_length(coalesce(p.resource_id,''))<=? THEN coalesce(p.resource_id,'') END,
+			coalesce(p.resource_id,'')='' OR EXISTS (SELECT 1 FROM records r
+				WHERE r.project_id=p.project_id AND r.collection_id=? AND r.id::text=p.resource_id),
+			` + policy.PostgresStoredRuleColumns + `
+			FROM policies p WHERE p.project_id=? AND p.resource_type='record' AND p.collection_id IS NULL AND p.action=?
+			ORDER BY p.insertion_order LIMIT ?`
+	}
+	rows, err := tx.QueryContext(ctx, query, maxInheritedTargetBytes, collectionID, policy.MaxPolicyBytes, projectID, action, remaining+1)
 	if err != nil {
 		return nil, err
 	}
@@ -213,18 +228,24 @@ func (s *Service) replacePolicy(ctx context.Context, scope identity.ProjectScope
 	if expectedVersion < 0 || expectedVersion == math.MaxInt64 || len(rules) > policy.MaxRules {
 		return PolicySet{}, fmt.Errorf("%w: invalid policy version or rule count", database.ErrInvalid)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginWriteTx(ctx)
 	if err != nil {
 		return PolicySet{}, err
 	}
 	defer tx.Rollback()
-	// The first statement takes the SQLite writer lock before reading the schema
-	// or version. Competing editors therefore observe the committed winner.
-	_, err = tx.ExecContext(ctx, `INSERT INTO collection_policy_versions(project_id,collection_id,action,version)
-		SELECT project_id,id,?,0 FROM collections WHERE project_id=? AND id=?
-		ON CONFLICT(project_id,collection_id,action) DO NOTHING`, action, scope.ProjectID(), collectionID)
-	if err != nil {
-		return PolicySet{}, err
+	// Reserve the writer before rechecking live authorization and the version.
+	if tx.Dialect() == dbx.Postgres {
+		if err := auth.LockProjectWritesTx(ctx, tx, scope.ProjectID()); err != nil {
+			return PolicySet{}, err
+		}
+	}
+	if validAdminID(tx.Dialect(), scope.ProjectID()) && validAdminID(tx.Dialect(), collectionID) {
+		_, err = tx.ExecContext(ctx, `INSERT INTO collection_policy_versions(project_id,collection_id,action,version)
+			SELECT project_id,id,?,0 FROM collections WHERE project_id=? AND id=?
+			ON CONFLICT(project_id,collection_id,action) DO NOTHING`, action, scope.ProjectID(), collectionID)
+		if err != nil {
+			return PolicySet{}, err
+		}
 	}
 	if actor != nil {
 		if err := s.auth.RequireRecentPasswordTx(ctx, tx, *actor); err != nil {
@@ -265,9 +286,14 @@ func (s *Service) replacePolicy(ctx context.Context, scope identity.ProjectScope
 		return PolicySet{}, err
 	}
 	created := time.Now().UTC().Format(time.RFC3339Nano)
+	insertRule := `INSERT INTO policies(project_id,collection_id,id,resource_type,action,effect,expression_json,version,created_at)
+		VALUES (?,?,lower(hex(randomblob(16))),'record',?,?,?,?,?)`
+	if tx.Dialect() == dbx.Postgres {
+		insertRule = `INSERT INTO policies(project_id,collection_id,id,resource_type,action,effect,expression_json,version,created_at)
+			VALUES (?,?,gen_random_uuid()::text,'record',?,?,?,?,?)`
+	}
 	for _, rule := range rules {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO policies(project_id,collection_id,id,resource_type,action,effect,expression_json,version,created_at)
-			VALUES (?,?,lower(hex(randomblob(16))),'record',?,?,?,?,?)`, scope.ProjectID(), collectionID, action, rule.Effect, string(rule.Expression), next, created); err != nil {
+		if _, err = tx.ExecContext(ctx, insertRule, scope.ProjectID(), collectionID, action, rule.Effect, string(rule.Expression), next, created); err != nil {
 			return PolicySet{}, err
 		}
 	}
@@ -292,7 +318,7 @@ func (s *Service) PreviewPolicy(ctx context.Context, scope identity.ProjectScope
 	if err := checkPolicyTarget(scope, collectionID, action); err != nil {
 		return false, err
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.db.BeginReadTx(ctx)
 	if err != nil {
 		return false, err
 	}

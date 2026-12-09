@@ -14,8 +14,13 @@ import (
 
 const platformPasswordProofLifetime = 5 * time.Minute
 
-type platformSessionReader interface {
+type authQueryRower interface {
 	QueryRowContext(context.Context, string, ...any) *dbx.Row
+}
+
+type platformSessionReader interface {
+	authQueryRower
+	Dialect() dbx.Dialect
 }
 
 // ResolvePlatformScope checks the live operator session and reads the
@@ -33,8 +38,8 @@ func (s *Service) resolvePlatformScope(ctx context.Context, reader platformSessi
 		return identity.PlatformScope{}, ErrInvalidCredentials
 	}
 	var role identity.PlatformRole
-	var expiry string
-	var proof sql.NullString
+	expiry := dbx.Timestamp{Layout: authTimeLayout}
+	proof := dbx.Timestamp{Layout: authTimeLayout}
 	err := reader.QueryRowContext(ctx, `SELECT o.platform_role, s.access_expires_at, s.password_verified_at
 		FROM sessions AS s JOIN operators AS o ON o.id = s.principal_id
 		WHERE s.id = ? AND s.access_hash = ? AND s.principal_id = ?
@@ -47,7 +52,7 @@ func (s *Service) resolvePlatformScope(ctx context.Context, reader platformSessi
 		return identity.PlatformScope{}, fmt.Errorf("read platform session and role: %w", err)
 	}
 	now := s.now().UTC()
-	expires, err := time.Parse(authTimeLayout, expiry)
+	expires, err := time.Parse(authTimeLayout, expiry.String)
 	if err != nil || !expires.After(now) {
 		return identity.PlatformScope{}, ErrInvalidCredentials
 	}
@@ -107,7 +112,7 @@ func (s *Service) AddOperator(ctx context.Context, authenticated AuthenticatedPr
 	if err != nil {
 		return identity.Principal{}, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginWriteTx(ctx)
 	if err != nil {
 		return identity.Principal{}, fmt.Errorf("begin operator creation: %w", err)
 	}
@@ -132,6 +137,9 @@ func (s *Service) AddOperator(ctx context.Context, authenticated AuthenticatedPr
 }
 
 func lockOperatorWrites(ctx context.Context, tx *dbx.Tx) error {
+	if tx.Dialect() == dbx.Postgres {
+		return lockPostgresIdentityWrites(ctx, tx)
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE operators SET status = status WHERE 0`); err != nil {
 		return fmt.Errorf("serialize operator management: %w", err)
 	}
@@ -140,7 +148,7 @@ func lockOperatorWrites(ctx context.Context, tx *dbx.Tx) error {
 
 func insertOperator(ctx context.Context, tx *dbx.Tx, id, email, passwordHash string, role identity.PlatformRole, createdAt time.Time) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO operators(id, normalized_email, password_hash, status, created_at, platform_role)
-		VALUES (?, ?, ?, 'active', ?, ?)`, id, email, passwordHash, formatAuthTime(createdAt), role); err != nil {
+		VALUES (?, ?, ?, 'active', ?, ?)`, id, email, passwordHash, authTimeParam(tx.Dialect(), createdAt), role); err != nil {
 		return fmt.Errorf("create operator: %w", err)
 	}
 	return nil

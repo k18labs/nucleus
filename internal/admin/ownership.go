@@ -31,12 +31,25 @@ func seedProjectRole(ctx context.Context, tx *dbx.Tx, projectID string, role ide
 	// original ID and version remain valid for clients of that project.
 	var id string
 	var stored []byte
-	err = tx.QueryRowContext(ctx, `SELECT r.id,
+	query := `SELECT r.id,
 		CASE WHEN length(CAST(r.permissions_json AS BLOB)) <= ?4 THEN r.permissions_json END
 		FROM roles AS r WHERE r.project_id = ?1 AND r.name = ?2 AND typeof(r.version) = 'integer' AND r.version > 0
 		AND NOT EXISTS (
 			SELECT 1 FROM roles WHERE project_id = ?1 AND id = ?3 AND name <> ?2
-		)`, projectID, role.Name, role.ID, identity.MaxProjectRolePermissionsJSONBytes).Scan(&id, &stored)
+		)`
+	var reader interface {
+		QueryRowContext(context.Context, string, ...any) *dbx.Row
+	} = tx
+	if tx.Dialect() == dbx.Postgres {
+		query = `SELECT r.id,
+		CASE WHEN octet_length(r.permissions_json::text) <= $4 THEN r.permissions_json END
+		FROM roles AS r WHERE r.project_id = $1 AND r.name = $2 AND r.version > 0
+		AND NOT EXISTS (
+			SELECT 1 FROM roles WHERE project_id = $1 AND id = $3 AND name <> $2
+		)`
+		reader = tx.Native()
+	}
+	err = reader.QueryRowContext(ctx, query, projectID, role.Name, role.ID, identity.MaxProjectRolePermissionsJSONBytes).Scan(&id, &stored)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("read legacy project role %q: %w", role.Name, err)
 	}
@@ -47,13 +60,27 @@ func seedProjectRole(ctx context.Context, tx *dbx.Tx, projectID string, role ide
 }
 
 func seedCollectionCreationPolicy(ctx context.Context, tx *dbx.Tx, projectID, createdAt string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id, resource_type, coalesce(resource_id, ''), action, effect,
+	query := `SELECT id, resource_type, coalesce(resource_id, ''), action, effect,
 		CASE WHEN length(CAST(expression_json AS BLOB)) BETWEEN 1 AND ?3
 			AND typeof(version) = 'integer' AND version > 0 THEN expression_json END
 		FROM policies WHERE project_id = ?1
 		AND (id = ?2 OR (resource_type = 'collection' AND action = 'collection.create'
 			AND effect = 'allow' AND coalesce(resource_id, '') = ''))
-		ORDER BY (id = ?2) DESC LIMIT ?4`,
+		ORDER BY (id = ?2) DESC LIMIT ?4`
+	var reader interface {
+		QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	} = tx
+	if tx.Dialect() == dbx.Postgres {
+		query = `SELECT id, resource_type, coalesce(resource_id, ''), action, effect,
+		CASE WHEN octet_length(expression_json::text) BETWEEN 1 AND $3
+			AND version > 0 THEN expression_json END
+		FROM policies WHERE project_id = $1
+		AND (id = $2 OR (resource_type = 'collection' AND action = 'collection.create'
+			AND effect = 'allow' AND coalesce(resource_id, '') = ''))
+		ORDER BY (id = $2) DESC LIMIT $4`
+		reader = tx.Native()
+	}
+	rows, err := reader.QueryContext(ctx, query,
 		projectID, collectionCreationPolicyID, policy.MaxPolicyBytes, policy.MaxRules+1)
 	if err != nil {
 		return fmt.Errorf("read legacy collection creation policies: %w", err)

@@ -26,7 +26,7 @@ const (
 var ErrInsecureTokenFile = errors.New("bootstrap token file permissions are unsafe")
 
 // Ensure preserves a verifiable active enrollment token or creates a new one.
-// The token file contains the raw URL-safe token; SQLite stores only SHA-256.
+// The token file contains the raw URL-safe token. The database stores only its SHA-256 digest.
 // A zero expiry and nil error mean enrollment has closed.
 func Ensure(ctx context.Context, db *dbx.DB, tokenFile string, lifetime time.Duration) (time.Time, error) {
 	if db == nil {
@@ -47,7 +47,7 @@ func Ensure(ctx context.Context, db *dbx.DB, tokenFile string, lifetime time.Dur
 }
 
 func ensureAttempt(ctx context.Context, db *dbx.DB, tokenFile string, lifetime time.Duration) (time.Time, bool, error) {
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := db.BeginWriteTx(ctx)
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("begin bootstrap issuance: %w", err)
 	}
@@ -93,7 +93,10 @@ func ensureAttempt(ctx context.Context, db *dbx.DB, tokenFile string, lifetime t
 	raw := base64.RawURLEncoding.EncodeToString(random)
 	hash := sha256.Sum256([]byte(raw))
 	expires = now.Add(lifetime)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO bootstrap_tokens(token_hash, created_at, expires_at, consumed_at) VALUES (?, ?, ?, NULL)`, hash[:], formatTimestamp(now), formatTimestamp(expires)); err != nil {
+	if tx.Dialect() == dbx.Postgres {
+		expires = expires.Truncate(time.Microsecond)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO bootstrap_tokens(token_hash, created_at, expires_at, consumed_at) VALUES (?, ?, ?, NULL)`, hash[:], storedTimestamp(tx, now), storedTimestamp(tx, expires)); err != nil {
 		return time.Time{}, false, fmt.Errorf("store bootstrap token: %w", err)
 	}
 	if err := writeTokenFile(tokenFile, []byte(raw)); err != nil {
@@ -108,7 +111,7 @@ func ensureAttempt(ctx context.Context, db *dbx.DB, tokenFile string, lifetime t
 // ReadEnrollmentToken reads the CLI credential and retires the stored digests
 // if the file fails the confidentiality check.
 func ReadEnrollmentToken(ctx context.Context, db *dbx.DB, tokenFile string) (string, error) {
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := db.BeginWriteTx(ctx)
 	if err != nil {
 		return "", fmt.Errorf("begin bootstrap file check: %w", err)
 	}
@@ -128,7 +131,7 @@ func ReadEnrollmentToken(ctx context.Context, db *dbx.DB, tokenFile string) (str
 func retireExposedTokens(ctx context.Context, tx *dbx.Tx) error {
 	// Commit invalidation before a replacement attempt so that a filesystem
 	// failure cannot restore the authority of a credential that may have leaked.
-	if _, err := tx.ExecContext(ctx, `UPDATE bootstrap_tokens SET consumed_at = ? WHERE consumed_at IS NULL`, formatTimestamp(time.Now())); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE bootstrap_tokens SET consumed_at = ? WHERE consumed_at IS NULL`, storedTimestamp(tx, time.Now())); err != nil {
 		return fmt.Errorf("invalidate exposed bootstrap credentials: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -142,7 +145,7 @@ func Consume(ctx context.Context, db *dbx.DB, rawToken string) (bool, error) {
 	if db == nil {
 		return false, fmt.Errorf("consume bootstrap token: database is nil")
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := db.BeginWriteTx(ctx)
 	if err != nil {
 		return false, fmt.Errorf("begin bootstrap token consumption: %w", err)
 	}
@@ -175,12 +178,16 @@ func ConsumeTx(ctx context.Context, tx *dbx.Tx, rawToken string) (bool, error) {
 	if err := lockEnrollmentWrites(ctx, tx); err != nil {
 		return false, err
 	}
-	now := formatTimestamp(time.Now().UTC())
+	now := storedTimestamp(tx, time.Now())
+	openEnrollment := "closed = 0"
+	if tx.Dialect() == dbx.Postgres {
+		openEnrollment = "NOT closed"
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE bootstrap_tokens
 		SET consumed_at = ?
 		WHERE token_hash = ? AND consumed_at IS NULL
 		  AND expires_at > ?
-		  AND EXISTS (SELECT 1 FROM bootstrap_enrollment WHERE id = 1 AND closed = 0)
+		  AND EXISTS (SELECT 1 FROM bootstrap_enrollment WHERE id = 1 AND `+openEnrollment+`)
 		  AND NOT EXISTS (SELECT 1 FROM operators)`, now, hash[:], now)
 	if err != nil {
 		return false, fmt.Errorf("consume bootstrap token: %w", err)
@@ -192,10 +199,18 @@ func ConsumeTx(ctx context.Context, tx *dbx.Tx, rawToken string) (bool, error) {
 	return count == 1, nil
 }
 
-// SQLite serializes writers across connections. Take the lock before
-// inspecting enrollment state, sampling expiry or touching the token file.
+// Acquire the writer lock before checking enrollment, sampling expiry or
+// touching the token file. PostgreSQL's operator-insert trigger updates the
+// same singleton row, so issuance also waits for concurrent enrollment.
 func lockEnrollmentWrites(ctx context.Context, tx *dbx.Tx) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE bootstrap_enrollment SET closed = closed WHERE 0`); err != nil {
+	var err error
+	if tx.Dialect() == dbx.Postgres {
+		var slot int
+		err = tx.QueryRowContext(ctx, `SELECT id FROM bootstrap_enrollment WHERE id = 1 FOR UPDATE`).Scan(&slot)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE bootstrap_enrollment SET closed = closed WHERE 0`)
+	}
+	if err != nil {
 		return fmt.Errorf("serialize bootstrap enrollment: %w", err)
 	}
 	return nil
@@ -207,13 +222,17 @@ func activeToken(ctx context.Context, tx *dbx.Tx, now time.Time) ([]byte, time.T
 		return nil, time.Time{}, false, fmt.Errorf("find active bootstrap token: %w", err)
 	}
 	defer rows.Close()
+	layout := timestampLayout
+	if tx.Dialect() == dbx.Postgres {
+		layout = time.RFC3339Nano
+	}
 	for rows.Next() {
 		var hash []byte
 		var rawExpiry string
 		if err := rows.Scan(&hash, &rawExpiry); err != nil {
 			return nil, time.Time{}, false, fmt.Errorf("read active bootstrap token: %w", err)
 		}
-		expires, err := time.Parse(timestampLayout, rawExpiry)
+		expires, err := time.Parse(layout, rawExpiry)
 		if err != nil {
 			return nil, time.Time{}, false, fmt.Errorf("parse bootstrap token expiry: %w", err)
 		}
@@ -303,6 +322,13 @@ func writeTokenFile(path string, contents []byte) error {
 	}
 	keep = true
 	return nil
+}
+
+func storedTimestamp(tx *dbx.Tx, value time.Time) any {
+	if tx.Dialect() == dbx.Postgres {
+		return value.UTC().Truncate(time.Microsecond)
+	}
+	return formatTimestamp(value)
 }
 
 func formatTimestamp(value time.Time) string {

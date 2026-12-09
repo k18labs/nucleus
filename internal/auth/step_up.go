@@ -14,11 +14,12 @@ import (
 const livePasswordSession = ` FROM sessions s
  LEFT JOIN operators o ON s.principal_type='operator' AND s.project_id IS NULL AND o.id=s.principal_id AND o.status='active'
  LEFT JOIN users u ON s.principal_type='user' AND u.project_id=s.project_id AND u.id=s.principal_id AND u.status='active' AND u.verified_at IS NOT NULL
- WHERE s.id=? AND s.access_hash=? AND s.principal_type=? AND s.principal_id=? AND s.project_id IS NULLIF(?, '')
- AND s.revoked_at IS NULL AND s.access_expires_at>? AND coalesce(o.password_hash,u.password_hash) IS NOT NULL`
+ WHERE s.id=? AND s.access_hash=? AND s.principal_type=? AND s.principal_id=? AND s.project_id `
+
+const livePasswordSessionTail = ` AND s.revoked_at IS NULL AND s.access_expires_at>? AND coalesce(o.password_hash,u.password_hash) IS NOT NULL`
 
 func (s *Service) livePasswordRow(ctx context.Context, db platformSessionReader, p AuthenticatedPrincipal, column string) *dbx.Row {
-	return db.QueryRowContext(ctx, "SELECT "+column+livePasswordSession, p.sessionID, p.accessHash[:], p.principal.Type(), p.principal.ID(), p.projectID, formatAuthTime(s.now()))
+	return db.QueryRowContext(ctx, "SELECT "+column+livePasswordSession+nullableProjectMatch(db.Dialect(), true)+livePasswordSessionTail, p.sessionID, p.accessHash[:], p.principal.Type(), p.principal.ID(), p.projectID, authTimeParam(db.Dialect(), s.now()))
 }
 
 func (s *Service) RequireRecentPassword(ctx context.Context, p AuthenticatedPrincipal) error {
@@ -30,7 +31,7 @@ func (s *Service) RequireRecentPasswordTx(ctx context.Context, tx *dbx.Tx, p Aut
 	return s.requireRecentPassword(ctx, tx, p)
 }
 func (s *Service) requireRecentPassword(ctx context.Context, reader platformSessionReader, p AuthenticatedPrincipal) error {
-	var proof sql.NullString
+	proof := dbx.Timestamp{Layout: authTimeLayout}
 	err := s.livePasswordRow(ctx, reader, p, "s.password_verified_at").Scan(&proof)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrInvalidCredentials
@@ -72,15 +73,18 @@ func (s *Service) StepUp(ctx context.Context, p AuthenticatedPrincipal, password
 		}
 		return ErrInvalidCredentials
 	}
-	verified := formatAuthTime(s.now().UTC())
-	tx, err := s.db.BeginTx(ctx, nil)
+	verified := authTimeParam(s.db.Dialect(), s.now())
+	tx, err := s.db.BeginWriteTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := lockPostgresIdentityWrites(ctx, tx); err != nil {
+		return err
+	}
 	// Recheck password version, session, and account state atomically after
 	// hashing outside the write transaction. Rotation invalidates this proof.
-	result, err := tx.ExecContext(ctx, `UPDATE sessions SET password_verified_at=? WHERE id IN (SELECT s.id`+livePasswordSession+` AND coalesce(o.password_hash,u.password_hash)=?)`, verified, p.sessionID, p.accessHash[:], p.principal.Type(), p.principal.ID(), p.projectID, formatAuthTime(s.now()), stored)
+	result, err := tx.ExecContext(ctx, `UPDATE sessions SET password_verified_at=? WHERE id IN (SELECT s.id`+livePasswordSession+nullableProjectMatch(tx.Dialect(), true)+livePasswordSessionTail+` AND coalesce(o.password_hash,u.password_hash)=?)`, verified, p.sessionID, p.accessHash[:], p.principal.Type(), p.principal.ID(), p.projectID, authTimeParam(tx.Dialect(), s.now()), stored)
 	if err != nil {
 		return err
 	}

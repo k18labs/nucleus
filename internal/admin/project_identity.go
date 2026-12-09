@@ -59,8 +59,18 @@ type Page[T any, Position comparable] struct {
 }
 
 func (s *Service) ListUsers(ctx context.Context, scope identity.ProjectScope, after string, limit int) (Page[ProjectUser, string], error) {
-	return listProjectIdentity(ctx, s.db, scope, "user.manage", limit, `SELECT id,email_normalized,status,created_at,verified_at
-		FROM users WHERE project_id = ? AND id > ? ORDER BY id LIMIT ?`,
+	query := `SELECT id,email_normalized,status,created_at,verified_at
+		FROM users WHERE project_id = ? AND id > ? ORDER BY id LIMIT ?`
+	keys := []any{after}
+	if s.db.Dialect() == dbx.Postgres {
+		if after != "" && !validAdminID(s.db.Dialect(), after) {
+			return Page[ProjectUser, string]{}, projects.ErrInvalidPage
+		}
+		query = `SELECT id,email_normalized,status,created_at,verified_at
+			FROM users WHERE project_id = ? AND (NULLIF(?, '') IS NULL OR id > NULLIF(?, '')::uuid) ORDER BY id LIMIT ?`
+		keys = []any{after, after}
+	}
+	return listProjectIdentity(ctx, s.db, scope, "user.manage", limit, query,
 		func(rows *sql.Rows) (ProjectUser, string, error) {
 			var user ProjectUser
 			var created string
@@ -74,7 +84,7 @@ func (s *Service) ListUsers(ctx context.Context, scope identity.ProjectScope, af
 			}
 			user.VerifiedAt, err = parseOptionalTime(verified)
 			return user, user.ID, err
-		}, after)
+		}, keys...)
 }
 
 func (s *Service) CreateInvitation(ctx context.Context, scope identity.ProjectScope, email string) (auth.VerificationChallenge, error) {
@@ -91,10 +101,23 @@ func (s *Service) ListMemberships(ctx context.Context, scope identity.ProjectSco
 		(after.PrincipalID == "" || after.RoleID == "" || (after.PrincipalType != identity.PrincipalOperator && after.PrincipalType != identity.PrincipalUser)) {
 		return Page[Membership, MembershipPosition]{}, projects.ErrInvalidPage
 	}
-	return listProjectIdentity(ctx, s.db, scope, "membership.manage", limit, `SELECT m.principal_type,m.principal_id,m.role_id,r.name,m.created_at
+	query := `SELECT m.principal_type,m.principal_id,m.role_id,r.name,m.created_at
 		FROM memberships m JOIN roles r ON r.project_id = m.project_id AND r.id = m.role_id
 		WHERE m.project_id = ? AND (m.principal_type,m.principal_id,m.role_id) > (?,?,?)
-		ORDER BY m.principal_type,m.principal_id,m.role_id LIMIT ?`,
+		ORDER BY m.principal_type,m.principal_id,m.role_id LIMIT ?`
+	keys := []any{after.PrincipalType, after.PrincipalID, after.RoleID}
+	if s.db.Dialect() == dbx.Postgres {
+		if after.PrincipalID != "" && !validAdminID(s.db.Dialect(), after.PrincipalID) {
+			return Page[Membership, MembershipPosition]{}, projects.ErrInvalidPage
+		}
+		query = `SELECT m.principal_type,m.principal_id,m.role_id,r.name,m.created_at
+			FROM memberships m JOIN roles r ON r.project_id = m.project_id AND r.id = m.role_id
+			WHERE m.project_id = ? AND (? = '' OR
+				(m.principal_type,m.principal_id,m.role_id) > (?,NULLIF(?, '')::uuid,?))
+			ORDER BY m.principal_type,m.principal_id,m.role_id LIMIT ?`
+		keys = []any{after.PrincipalType, after.PrincipalType, after.PrincipalID, after.RoleID}
+	}
+	return listProjectIdentity(ctx, s.db, scope, "membership.manage", limit, query,
 		func(rows *sql.Rows) (Membership, MembershipPosition, error) {
 			var position MembershipPosition
 			var name, created string
@@ -103,7 +126,7 @@ func (s *Service) ListMemberships(ctx context.Context, scope identity.ProjectSco
 			}
 			createdAt, err := parseUTC(created)
 			return Membership{PrincipalType: position.PrincipalType, PrincipalID: position.PrincipalID, RoleName: name, CreatedAt: createdAt}, position, err
-		}, after.PrincipalType, after.PrincipalID, after.RoleID)
+		}, keys...)
 }
 
 func (s *Service) GrantRole(ctx context.Context, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleName string) error {
@@ -131,8 +154,19 @@ func (w SessionWrites) DisableUser(ctx context.Context, scope identity.ProjectSc
 }
 
 func (s *Service) ListSessions(ctx context.Context, scope identity.ProjectScope, after string, limit int) (Page[ProjectSession, string], error) {
-	return listProjectIdentity(ctx, s.db, scope, "user.manage", limit, `SELECT id,principal_id,created_at,access_expires_at,expires_at,revoked_at
-		FROM sessions WHERE project_id = ? AND principal_type = 'user' AND id > ? ORDER BY id LIMIT ?`,
+	query := `SELECT id,principal_id,created_at,access_expires_at,expires_at,revoked_at
+		FROM sessions WHERE project_id = ? AND principal_type = 'user' AND id > ? ORDER BY id LIMIT ?`
+	keys := []any{after}
+	if s.db.Dialect() == dbx.Postgres {
+		if after != "" && !validAdminID(s.db.Dialect(), after) {
+			return Page[ProjectSession, string]{}, projects.ErrInvalidPage
+		}
+		query = `SELECT id,principal_id,created_at,access_expires_at,expires_at,revoked_at
+			FROM sessions WHERE project_id = ? AND principal_type = 'user'
+			AND (NULLIF(?, '') IS NULL OR id > NULLIF(?, '')::uuid) ORDER BY id LIMIT ?`
+		keys = []any{after, after}
+	}
+	return listProjectIdentity(ctx, s.db, scope, "user.manage", limit, query,
 		func(rows *sql.Rows) (ProjectSession, string, error) {
 			var session ProjectSession
 			var created, accessExpires, expires string
@@ -152,7 +186,7 @@ func (s *Service) ListSessions(ctx context.Context, scope identity.ProjectScope,
 			}
 			session.RevokedAt, err = parseOptionalTime(revoked)
 			return session, session.ID, err
-		}, after)
+		}, keys...)
 }
 
 func (s *Service) RevokeSession(ctx context.Context, scope identity.ProjectScope, sessionID string) error {
@@ -172,7 +206,7 @@ func projectAdministrationError(err error) error {
 
 func listProjectIdentity[T any, Position comparable](ctx context.Context, db *dbx.DB, scope identity.ProjectScope, permission string,
 	limit int, query string, scan func(*sql.Rows) (T, Position, error), keys ...any) (Page[T, Position], error) {
-	if !scope.Valid() || !scope.HasPermission(permission) {
+	if !scope.Valid() || !scope.HasPermission(permission) || !validAdminID(db.Dialect(), scope.ProjectID()) {
 		return Page[T, Position]{}, ErrDenied
 	}
 	if limit < 0 {

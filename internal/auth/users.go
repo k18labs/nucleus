@@ -43,6 +43,9 @@ func (s *Service) RegisterUser(ctx context.Context, projectID, email, password s
 	if s == nil || s.db == nil || projectID == "" {
 		return VerificationChallenge{}, fmt.Errorf("register project user: auth service is unavailable or project is blank")
 	}
+	if !validPostgresID(s.db.Dialect(), projectID) {
+		return VerificationChallenge{}, ErrRegistrationUnavailable
+	}
 	normalized, err := NormalizeEmail(email)
 	if err != nil {
 		return VerificationChallenge{}, err
@@ -51,7 +54,7 @@ func (s *Service) RegisterUser(ctx context.Context, projectID, email, password s
 	if err != nil {
 		return VerificationChallenge{}, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginWriteTx(ctx)
 	if err != nil {
 		return VerificationChallenge{}, fmt.Errorf("begin project user registration: %w", err)
 	}
@@ -97,7 +100,8 @@ func (s *Service) CreateInvitation(ctx context.Context, actor *AuthenticatedPrin
 }
 
 func (s *Service) reissueInvitation(ctx context.Context, tx *dbx.Tx, projectID, normalized string) (VerificationChallenge, error) {
-	var userID, storedExpiry string
+	var userID string
+	storedExpiry := dbx.Timestamp{Layout: authTimeLayout}
 	err := tx.QueryRowContext(ctx, `SELECT u.id,c.expires_at
 		FROM users u JOIN challenges c ON c.project_id = u.project_id AND c.id = u.id
 		WHERE u.project_id = ? AND u.email_normalized = ? AND u.status = 'pending'
@@ -110,7 +114,7 @@ func (s *Service) reissueInvitation(ctx context.Context, tx *dbx.Tx, projectID, 
 		return VerificationChallenge{}, fmt.Errorf("read existing invitation: %w", err)
 	}
 	now := s.now().UTC()
-	expiresAt, err := time.Parse(authTimeLayout, storedExpiry)
+	expiresAt, err := time.Parse(authTimeLayout, storedExpiry.String)
 	if err != nil || expiresAt.After(now) {
 		return VerificationChallenge{}, ErrInvitationUnavailable
 	}
@@ -118,10 +122,10 @@ func (s *Service) reissueInvitation(ctx context.Context, tx *dbx.Tx, projectID, 
 	if err != nil {
 		return VerificationChallenge{}, err
 	}
-	expiresAt = now.Add(emailVerificationLifetime)
+	expiresAt = authInstant(tx.Dialect(), now.Add(emailVerificationLifetime))
 	if err := updateProjectTarget(ctx, tx, "rotate expired invitation", `UPDATE challenges SET token_hash = ?, expires_at = ?
 		WHERE project_id = ? AND id = ? AND purpose = ? AND consumed_at IS NULL`,
-		tokenHash[:], formatAuthTime(expiresAt), projectID, userID, invitationPurpose); err != nil {
+		tokenHash[:], authTimeParam(tx.Dialect(), expiresAt), projectID, userID, invitationPurpose); err != nil {
 		return VerificationChallenge{}, err
 	}
 	return VerificationChallenge{ID: userID, UserID: userID, Token: token, ExpiresAt: expiresAt}, nil
@@ -138,14 +142,30 @@ func (s *Service) issueVerificationChallenge(ctx context.Context, tx *dbx.Tx, pr
 		return VerificationChallenge{}, err
 	}
 	now := s.now().UTC()
-	expires := now.Add(emailVerificationLifetime)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO users(project_id,id,email_normalized,password_hash,verified_at,status,created_at) VALUES(?,?,?,?,NULL,'pending',?)`, projectID, userID, normalized, passwordHash, formatAuthTime(now)); err != nil {
+	expires := authInstant(tx.Dialect(), now.Add(emailVerificationLifetime))
+	query := `INSERT INTO users(project_id,id,email_normalized,password_hash,verified_at,status,created_at) VALUES(?,?,?,?,NULL,'pending',?)`
+	if tx.Dialect() == dbx.Postgres {
+		// A handled conflict must leave the transaction available to reissue
+		// an existing invitation.
+		query += " ON CONFLICT DO NOTHING"
+	}
+	result, err := tx.ExecContext(ctx, query, projectID, userID, normalized, passwordHash, authTimeParam(tx.Dialect(), now))
+	if err != nil {
 		if stringsContainsUnique(err.Error()) {
 			return VerificationChallenge{}, ErrRegistrationUnavailable
 		}
 		return VerificationChallenge{}, fmt.Errorf("create project user: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO challenges(project_id,id,purpose,token_hash,expires_at,consumed_at) VALUES(?,?,?,?,?,NULL)`, projectID, userID, purpose, tokenHash[:], formatAuthTime(expires)); err != nil {
+	if tx.Dialect() == dbx.Postgres {
+		count, err := result.RowsAffected()
+		if err != nil {
+			return VerificationChallenge{}, fmt.Errorf("count created project users: %w", err)
+		}
+		if count == 0 {
+			return VerificationChallenge{}, ErrRegistrationUnavailable
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO challenges(project_id,id,purpose,token_hash,expires_at,consumed_at) VALUES(?,?,?,?,?,NULL)`, projectID, userID, purpose, tokenHash[:], authTimeParam(tx.Dialect(), expires)); err != nil {
 		return VerificationChallenge{}, fmt.Errorf("create verification challenge: %w", err)
 	}
 	return VerificationChallenge{ID: userID, UserID: userID, Token: token, ExpiresAt: expires}, nil
@@ -159,7 +179,7 @@ func (s *Service) VerifyEmail(ctx context.Context, projectID, rawToken string) e
 	}
 	const action = "auth.verify_email"
 	tokenHash, err := credentialHash(rawToken)
-	if err != nil {
+	if err != nil || !validPostgresID(s.db.Dialect(), projectID) {
 		return s.rejectVerification(ctx, projectID, action)
 	}
 	return s.verifyChallenge(ctx, projectID, tokenHash, emailVerificationPurpose, action, "")
@@ -173,7 +193,7 @@ func (s *Service) CompleteInvitation(ctx context.Context, projectID, rawToken, p
 	}
 	const action = "auth.complete_invitation"
 	tokenHash, err := credentialHash(rawToken)
-	if err != nil {
+	if err != nil || !validPostgresID(s.db.Dialect(), projectID) {
 		return s.rejectVerification(ctx, projectID, action)
 	}
 	// A cheap preflight avoids hashing a password for a random or consumed
@@ -183,7 +203,7 @@ func (s *Service) CompleteInvitation(ctx context.Context, projectID, rawToken, p
 		SELECT 1 FROM challenges c JOIN users u ON u.project_id = c.project_id AND u.id = c.id
 		WHERE c.project_id = ? AND c.purpose = ? AND c.token_hash = ? AND c.consumed_at IS NULL AND c.expires_at > ?
 		AND u.status = 'pending' AND u.verified_at IS NULL AND u.password_hash IS NULL
-	)`, projectID, invitationPurpose, tokenHash[:], formatAuthTime(s.now())).Scan(&allowed)
+	)`, projectID, invitationPurpose, tokenHash[:], authTimeParam(s.db.Dialect(), s.now())).Scan(&allowed)
 	if err != nil {
 		return fmt.Errorf("check project invitation: %w", err)
 	}
@@ -205,15 +225,16 @@ func (s *Service) rejectVerification(ctx context.Context, projectID, action stri
 }
 
 func (s *Service) verifyChallenge(ctx context.Context, projectID string, tokenHash [sha256.Size]byte, purpose, action, passwordHash string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginWriteTx(ctx)
 	if err != nil {
 		return fmt.Errorf("begin email verification: %w", err)
 	}
 	defer tx.Rollback()
-	if err := lockProjectWrites(ctx, tx, projectID); err != nil {
+	if err := LockProjectWritesTx(ctx, tx, projectID); err != nil {
 		return err
 	}
-	var userID, expires string
+	var userID string
+	expires := dbx.Timestamp{Layout: authTimeLayout}
 	var consumed sql.NullString
 	err = tx.QueryRowContext(ctx, `SELECT id, expires_at, consumed_at FROM challenges WHERE project_id = ? AND purpose = ? AND token_hash = ?`, projectID, purpose, tokenHash[:]).Scan(&userID, &expires, &consumed)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -229,7 +250,7 @@ func (s *Service) verifyChallenge(ctx context.Context, projectID string, tokenHa
 		return fmt.Errorf("read email verification challenge: %w", err)
 	}
 	now := s.now().UTC()
-	expiresAt, parseErr := time.Parse(authTimeLayout, expires)
+	expiresAt, parseErr := time.Parse(authTimeLayout, expires.String)
 	if consumed.Valid || parseErr != nil || !expiresAt.After(now) {
 		if auditErr := s.appendProjectAudit(ctx, tx, projectID, nil, action, "user", userID, "failure"); auditErr != nil {
 			return auditErr
@@ -239,16 +260,25 @@ func (s *Service) verifyChallenge(ctx context.Context, projectID string, tokenHa
 		}
 		return ErrInvalidVerification
 	}
-	if err := updateProjectTarget(ctx, tx, "activate verified project user", `UPDATE users SET status = 'active', verified_at = ?1, password_hash = COALESCE(NULLIF(?2, ''), password_hash)
+	activate := `UPDATE users SET status = 'active', verified_at = ?1, password_hash = COALESCE(NULLIF(?2, ''), password_hash)
 		WHERE project_id = ?3 AND id = ?4 AND status = 'pending' AND verified_at IS NULL
-		AND (password_hash IS NULL) = (?2 <> '')`, formatAuthTime(now), passwordHash, projectID, userID); err != nil {
+		AND (password_hash IS NULL) = (?2 <> '')`
+	args := []any{authTimeParam(tx.Dialect(), now), passwordHash, projectID, userID}
+	var writer projectTargetWriter = tx
+	if tx.Dialect() == dbx.Postgres {
+		activate = `UPDATE users SET status = 'active', verified_at = $1, password_hash = COALESCE(NULLIF($2, ''), password_hash)
+			WHERE project_id = $3 AND id = $4 AND status = 'pending' AND verified_at IS NULL
+			AND (password_hash IS NULL) = ($2 <> '')`
+		writer = tx.Native()
+	}
+	if err := updateProjectTarget(ctx, writer, "activate verified project user", activate, args...); err != nil {
 		if errors.Is(err, ErrProjectTargetNotFound) {
 			return ErrInvalidVerification
 		}
 		return err
 	}
 	if err := updateProjectTarget(ctx, tx, "consume verification challenge", `UPDATE challenges SET consumed_at = ?
-		WHERE project_id = ? AND id = ? AND purpose = ? AND consumed_at IS NULL`, formatAuthTime(now), projectID, userID, purpose); err != nil {
+		WHERE project_id = ? AND id = ? AND purpose = ? AND consumed_at IS NULL`, authTimeParam(tx.Dialect(), now), projectID, userID, purpose); err != nil {
 		return err
 	}
 	var actor *identity.Principal
@@ -278,7 +308,7 @@ func (s *Service) AuthenticateUser(ctx context.Context, projectID, email, passwo
 	var userID, passwordHash, status string
 	var verifiedAt, storedPasswordHash sql.NullString
 	var lookupErr error
-	if emailErr == nil {
+	if emailErr == nil && validPostgresID(s.db.Dialect(), projectID) {
 		lookupErr = s.db.QueryRowContext(ctx, `SELECT id,password_hash,status,verified_at FROM users WHERE project_id = ? AND email_normalized = ?`, projectID, normalized).Scan(&userID, &storedPasswordHash, &status, &verifiedAt)
 	}
 	known := emailErr == nil && lookupErr == nil && storedPasswordHash.Valid
@@ -332,19 +362,21 @@ func (s *Service) AuthenticateUser(ctx context.Context, projectID, email, passwo
 }
 
 func (s *Service) recordProjectAttempt(ctx context.Context, projectID string, actor *identity.Principal, action, outcome, targetID string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginWriteTx(ctx)
 	if err != nil {
 		return fmt.Errorf("begin project authentication audit: %w", err)
 	}
 	defer tx.Rollback()
 	// An anonymous attempt at a nonexistent project cannot use a project
 	// audit row. Record it without caller-supplied identifiers.
-	if err := lockProjectWrites(ctx, tx, projectID); err != nil {
+	if err := LockProjectWritesTx(ctx, tx, projectID); err != nil {
 		return err
 	}
 	var exists bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?)", projectID).Scan(&exists); err != nil {
-		return fmt.Errorf("resolve authentication audit project: %w", err)
+	if validPostgresID(tx.Dialect(), projectID) {
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?)", projectID).Scan(&exists); err != nil {
+			return fmt.Errorf("resolve authentication audit project: %w", err)
+		}
 	}
 	if !exists && actor == nil {
 		err = s.appendAuthAudit(ctx, tx, "", nil, action, outcome, targetID)

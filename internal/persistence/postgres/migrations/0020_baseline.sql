@@ -67,7 +67,7 @@ CREATE TABLE identities (
 
 CREATE TABLE roles (
     project_id uuid NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    id uuid NOT NULL,
+    id text NOT NULL,
     name text NOT NULL,
     permissions_json jsonb NOT NULL,
     version bigint NOT NULL CHECK (version > 0),
@@ -79,7 +79,7 @@ CREATE TABLE memberships (
     project_id uuid NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     principal_type text NOT NULL CHECK (principal_type IN ('operator', 'user')),
     principal_id uuid NOT NULL,
-    role_id uuid NOT NULL,
+    role_id text NOT NULL,
     created_at timestamptz NOT NULL,
     operator_principal_id uuid GENERATED ALWAYS AS
         (CASE WHEN principal_type = 'operator' THEN principal_id END) STORED,
@@ -232,7 +232,7 @@ CREATE INDEX record_references_target ON record_references(project_id, target_co
 
 CREATE TABLE policies (
     project_id uuid NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    id uuid NOT NULL,
+    id text NOT NULL,
     resource_type text NOT NULL,
     resource_id text,
     action text NOT NULL,
@@ -257,8 +257,8 @@ LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
 BEGIN
     INSERT INTO policies (project_id, id, resource_type, action, effect, expression_json, version, created_at)
     VALUES
-        (NEW.id, gen_random_uuid(), 'bucket', 'bucket.create', 'allow', '{"op":"true"}', 1, NEW.created_at),
-        (NEW.id, gen_random_uuid(), 'bucket', 'bucket.read', 'allow', '{"op":"true"}', 1, NEW.created_at);
+        (NEW.id, gen_random_uuid()::text, 'bucket', 'bucket.create', 'allow', '{"op":"true"}', 1, NEW.created_at),
+        (NEW.id, gen_random_uuid()::text, 'bucket', 'bucket.read', 'allow', '{"op":"true"}', 1, NEW.created_at);
     RETURN NEW;
 END;
 $$;

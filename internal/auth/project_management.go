@@ -37,19 +37,26 @@ func (s *Service) grantRole(ctx context.Context, actor *AuthenticatedPrincipal, 
 	}
 	return s.manageProject(ctx, actor, scope, "membership.manage", func(tx *dbx.Tx, current identity.ProjectScope) error {
 		projectID := current.ProjectID()
-		const selectRole = `SELECT id,name,
-			CASE WHEN length(CAST(permissions_json AS BLOB)) <= ?1 THEN permissions_json END
-			FROM roles WHERE project_id = ?2 AND `
-		query := selectRole + "id = ?3"
+		roleColumn := "id"
 		if byName {
 			if _, allowed := identity.BuiltInProjectRoleByName(roleKey); !allowed {
 				return ErrInvalidProjectRole
 			}
-			query = selectRole + "name = ?3"
+			roleColumn = "name"
+		}
+		query := `SELECT id,name,
+			CASE WHEN length(CAST(permissions_json AS BLOB)) <= ?1 THEN permissions_json END
+			FROM roles WHERE project_id = ?2 AND ` + roleColumn + " = ?3"
+		var reader authQueryRower = tx
+		if tx.Dialect() == dbx.Postgres {
+			query = `SELECT id,name,
+				CASE WHEN octet_length(permissions_json::text) <= $1 THEN permissions_json END
+				FROM roles WHERE project_id = $2 AND ` + roleColumn + " = $3"
+			reader = tx.Native()
 		}
 		var roleID, roleName string
 		var storedPermissions []byte
-		err := tx.QueryRowContext(ctx, query, identity.MaxProjectRolePermissionsJSONBytes, projectID, roleKey).Scan(&roleID, &roleName, &storedPermissions)
+		err := reader.QueryRowContext(ctx, query, identity.MaxProjectRolePermissionsJSONBytes, projectID, roleKey).Scan(&roleID, &roleName, &storedPermissions)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrProjectTargetNotFound
 		}
@@ -81,8 +88,13 @@ func (s *Service) grantRole(ctx context.Context, actor *AuthenticatedPrincipal, 
 		}
 		var memberships int
 		var alreadyAssigned bool
-		if err := tx.QueryRowContext(ctx, `SELECT count(*), COALESCE(MAX(role_id = ?), 0) FROM memberships
-			WHERE project_id = ? AND principal_type = ? AND principal_id = ?`, roleID, projectID, principalType, principalID).Scan(&memberships, &alreadyAssigned); err != nil {
+		countMemberships := `SELECT count(*), COALESCE(MAX(role_id = ?), 0) FROM memberships
+			WHERE project_id = ? AND principal_type = ? AND principal_id = ?`
+		if tx.Dialect() == dbx.Postgres {
+			countMemberships = `SELECT count(*), COALESCE(bool_or(role_id = ?), false) FROM memberships
+				WHERE project_id = ? AND principal_type = ? AND principal_id = ?`
+		}
+		if err := tx.QueryRowContext(ctx, countMemberships, roleID, projectID, principalType, principalID).Scan(&memberships, &alreadyAssigned); err != nil {
 			return fmt.Errorf("count project role memberships: %w", err)
 		}
 		if alreadyAssigned {
@@ -92,7 +104,7 @@ func (s *Service) grantRole(ctx context.Context, actor *AuthenticatedPrincipal, 
 			return fmt.Errorf("principal already has the maximum of %d project role memberships", maxRoleMemberships)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO memberships(project_id,principal_type,principal_id,role_id,created_at) VALUES(?,?,?,?,?)`,
-			projectID, principalType, principalID, roleID, formatAuthTime(s.now())); err != nil {
+			projectID, principalType, principalID, roleID, authTimeParam(tx.Dialect(), s.now())); err != nil {
 			return fmt.Errorf("assign project role: %w", err)
 		}
 		return s.auditProjectMutation(ctx, tx, current, "membership.assign", string(principalType), principalID)
@@ -111,10 +123,22 @@ func (s *Service) RevokeRoleByName(ctx context.Context, actor *AuthenticatedPrin
 				return err
 			}
 		}
-		if err := updateProjectTarget(ctx, tx, "revoke project role", `DELETE FROM memberships
+		revoke := `DELETE FROM memberships
 			WHERE project_id = ?1 AND principal_type = ?2 AND principal_id = ?3 AND role_id = (
 				SELECT id FROM roles WHERE project_id = ?1 AND name = ?4
-			)`, current.ProjectID(), principalType, principalID, roleName); err != nil {
+			)`
+		var writer projectTargetWriter = tx
+		if tx.Dialect() == dbx.Postgres {
+			revoke = `DELETE FROM memberships
+				WHERE project_id = $1 AND principal_type = $2 AND principal_id = $3 AND role_id = (
+					SELECT id FROM roles WHERE project_id = $1 AND name = $4
+				)`
+			writer = tx.Native()
+		}
+		if !validPostgresID(tx.Dialect(), principalID) {
+			return ErrProjectTargetNotFound
+		}
+		if err := updateProjectTarget(ctx, writer, "revoke project role", revoke, current.ProjectID(), principalType, principalID, roleName); err != nil {
 			return err
 		}
 		return s.auditProjectMutation(ctx, tx, current, "membership.revoke", string(principalType), principalID)
@@ -126,6 +150,9 @@ func (s *Service) RevokeRoleByName(ctx context.Context, actor *AuthenticatedPrin
 func (s *Service) DisableUser(ctx context.Context, actor *AuthenticatedPrincipal, scope identity.ProjectScope, userID string) error {
 	return s.manageProject(ctx, actor, scope, "user.manage", func(tx *dbx.Tx, current identity.ProjectScope) error {
 		projectID := current.ProjectID()
+		if !validPostgresID(tx.Dialect(), userID) {
+			return ErrProjectTargetNotFound
+		}
 		targetOwner, err := hasProjectOwner(ctx, tx, projectID, identity.PrincipalUser, userID, false)
 		if err != nil {
 			return err
@@ -144,7 +171,7 @@ func (s *Service) DisableUser(ctx context.Context, actor *AuthenticatedPrincipal
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ?
 			WHERE project_id = ? AND principal_type = 'user' AND principal_id = ? AND revoked_at IS NULL`,
-			formatAuthTime(s.now()), projectID, userID); err != nil {
+			authTimeParam(tx.Dialect(), s.now()), projectID, userID); err != nil {
 			return fmt.Errorf("revoke disabled user sessions: %w", err)
 		}
 		return s.auditProjectMutation(ctx, tx, current, "user.disable", "user", userID)
@@ -153,16 +180,23 @@ func (s *Service) DisableUser(ctx context.Context, actor *AuthenticatedPrincipal
 
 func (s *Service) RevokeProjectSession(ctx context.Context, actor *AuthenticatedPrincipal, scope identity.ProjectScope, sessionID string) error {
 	return s.manageProject(ctx, actor, scope, "user.manage", func(tx *dbx.Tx, current identity.ProjectScope) error {
+		if !validPostgresID(tx.Dialect(), sessionID) {
+			return ErrProjectTargetNotFound
+		}
 		if err := updateProjectTarget(ctx, tx, "revoke project session", `UPDATE sessions SET revoked_at = ?
 			WHERE project_id = ? AND principal_type = 'user' AND id = ? AND revoked_at IS NULL`,
-			formatAuthTime(s.now()), current.ProjectID(), sessionID); err != nil {
+			authTimeParam(tx.Dialect(), s.now()), current.ProjectID(), sessionID); err != nil {
 			return err
 		}
 		return s.auditProjectMutation(ctx, tx, current, "session.revoke", "session", sessionID)
 	})
 }
 
-func updateProjectTarget(ctx context.Context, tx *dbx.Tx, operation, query string, args ...any) error {
+type projectTargetWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func updateProjectTarget(ctx context.Context, tx projectTargetWriter, operation, query string, args ...any) error {
 	result, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("%s: %w", operation, err)
@@ -181,12 +215,12 @@ func (s *Service) manageProject(ctx context.Context, actor *AuthenticatedPrincip
 	if s == nil || s.db == nil || !scope.Valid() || !scope.HasPermission(permission) {
 		return ErrProjectAccessDenied
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginWriteTx(ctx)
 	if err != nil {
 		return fmt.Errorf("begin project administration: %w", err)
 	}
 	defer tx.Rollback()
-	if err := lockProjectWrites(ctx, tx, scope.ProjectID()); err != nil {
+	if err := LockProjectWritesTx(ctx, tx, scope.ProjectID()); err != nil {
 		return err
 	}
 
@@ -214,7 +248,7 @@ func (s *Service) manageProject(ctx context.Context, actor *AuthenticatedPrincip
 // RequireProjectPermissionTx verifies both the supplied request scope and the
 // actor's current status and memberships in the caller's transaction.
 func RequireProjectPermissionTx(ctx context.Context, tx *dbx.Tx, scope identity.ProjectScope, permission string) (identity.ProjectScope, error) {
-	if !scope.Valid() || !scope.HasPermission(permission) {
+	if !scope.Valid() || !scope.HasPermission(permission) || !validPostgresID(tx.Dialect(), scope.ProjectID()) {
 		return identity.ProjectScope{}, ErrProjectAccessDenied
 	}
 	actor := scope.Principal()
@@ -236,7 +270,21 @@ func RequireProjectPermissionTx(ctx context.Context, tx *dbx.Tx, scope identity.
 	return current, nil
 }
 
-func lockProjectWrites(ctx context.Context, tx *dbx.Tx, projectID string) error {
+// LockProjectWritesTx serializes project administration with membership,
+// session and cross-project owner changes before reading live authorization.
+func LockProjectWritesTx(ctx context.Context, tx *dbx.Tx, projectID string) error {
+	if tx.Dialect() == dbx.Postgres {
+		if !validPostgresID(tx.Dialect(), projectID) {
+			return nil
+		}
+		if err := lockPostgresIdentityWrites(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "SELECT id FROM projects WHERE id = ? FOR NO KEY UPDATE", projectID); err != nil {
+			return fmt.Errorf("serialize project writes: %w", err)
+		}
+		return nil
+	}
 	// Reserve SQLite's write lock before taking any read snapshot without
 	// changing a project row or firing UPDATE triggers.
 	if _, err := tx.ExecContext(ctx, `UPDATE projects SET id = id WHERE id = ? AND 0`, projectID); err != nil {
@@ -265,6 +313,9 @@ const activeOwnerMember = `(
 )`
 
 func hasProjectOwner(ctx context.Context, tx *dbx.Tx, projectID string, principalType identity.PrincipalType, principalID string, excludeTarget bool) (bool, error) {
+	if !validPostgresID(tx.Dialect(), principalID) {
+		return false, nil
+	}
 	var exists bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM roles r JOIN memberships m ON m.project_id = r.project_id AND m.role_id = r.id
@@ -312,7 +363,7 @@ func ensureAnotherProjectOwner(ctx context.Context, tx *dbx.Tx, projectID string
 // ownership mutations, across every affected project.
 func ensureOperatorProjectsRetainOwners(ctx context.Context, tx *dbx.Tx, operatorID string) error {
 	var wouldOrphan bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+	query := `SELECT EXISTS (
 		SELECT 1 FROM memberships target
 		JOIN roles r ON r.project_id = target.project_id AND r.id = target.role_id
 		WHERE target.principal_type = 'operator' AND target.principal_id = ?1 AND r.name = ?2
@@ -320,9 +371,25 @@ func ensureOperatorProjectsRetainOwners(ctx context.Context, tx *dbx.Tx, operato
 			SELECT 1 FROM memberships m
 			WHERE m.project_id = target.project_id AND m.role_id = target.role_id
 			AND (m.principal_type, m.principal_id) <> ('operator', ?1)
-			AND `+activeOwnerMember+`
+			AND ` + activeOwnerMember + `
 		)
-	)`, operatorID, identity.ProjectOwnerRoleName).Scan(&wouldOrphan)
+	)`
+	var reader authQueryRower = tx
+	if tx.Dialect() == dbx.Postgres {
+		query = `SELECT EXISTS (
+		SELECT 1 FROM memberships target
+		JOIN roles r ON r.project_id = target.project_id AND r.id = target.role_id
+		WHERE target.principal_type = 'operator' AND target.principal_id = $1 AND r.name = $2
+		AND NOT EXISTS (
+			SELECT 1 FROM memberships m
+			WHERE m.project_id = target.project_id AND m.role_id = target.role_id
+			AND (m.principal_type, m.principal_id) <> ('operator', $1)
+			AND ` + activeOwnerMember + `
+		)
+	)`
+		reader = tx.Native()
+	}
+	err := reader.QueryRowContext(ctx, query, operatorID, identity.ProjectOwnerRoleName).Scan(&wouldOrphan)
 	if err != nil {
 		return fmt.Errorf("check operator's project ownership: %w", err)
 	}

@@ -17,7 +17,7 @@ type Project struct {
 
 // PagePosition is an internal keyset position for the transport to encode in a cursor.
 type PagePosition struct {
-	CreatedAtKey string // Exact SQLite created_at text used for ordering.
+	CreatedAtKey string // Exact SQLite sort key or UTC PostgreSQL timestamp.
 	ID           string
 }
 

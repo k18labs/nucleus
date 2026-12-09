@@ -36,12 +36,19 @@ func validBucketRule(r BucketPolicyRule) bool {
 	return validatePolicyRule(PolicyRule{Effect: r.Effect, Expression: r.Expression}, policy.WithProjectFields(nil)) == nil
 }
 
-func bucketPolicyVersion(ctx context.Context, tx *dbx.Tx, scope identity.ProjectScope, id string) (int64, error) {
+func bucketPolicyVersion(ctx context.Context, tx *dbx.Tx, scope identity.ProjectScope, id string, forWrite bool) (int64, error) {
 	if _, err := auth.RequireProjectPermissionTx(ctx, tx, scope, "policy.manage"); err != nil {
 		return 0, projectAdministrationError(err)
 	}
+	if !validAdminID(tx.Dialect(), id) {
+		return 0, ErrNotFound
+	}
+	query := "SELECT policy_version FROM buckets WHERE project_id=? AND id=?"
+	if forWrite && tx.Dialect() == dbx.Postgres {
+		query += " FOR NO KEY UPDATE"
+	}
 	var v int64
-	err := tx.QueryRowContext(ctx, "SELECT policy_version FROM buckets WHERE project_id=? AND id=?", scope.ProjectID(), id).Scan(&v)
+	err := tx.QueryRowContext(ctx, query, scope.ProjectID(), id).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -52,16 +59,20 @@ func (s *Service) ListBucketPolicies(ctx context.Context, scope identity.Project
 	if !scope.HasPermission("policy.manage") {
 		return BucketPolicySet{}, ErrDenied
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.db.BeginReadTx(ctx)
 	if err != nil {
 		return BucketPolicySet{}, err
 	}
 	defer tx.Rollback()
-	version, err := bucketPolicyVersion(ctx, tx, scope, id)
+	version, err := bucketPolicyVersion(ctx, tx, scope, id, false)
 	if err != nil {
 		return BucketPolicySet{}, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT action,`+policy.StoredRuleColumns+` FROM policies WHERE project_id=? AND resource_type='object' AND resource_id=? AND collection_id IS NULL AND action IN ('object.create','object.read','object.delete') ORDER BY rowid LIMIT ?`, policy.MaxPolicyBytes, scope.ProjectID(), id, policy.MaxRules+1)
+	columns, order := policy.StoredRuleColumns, "rowid"
+	if tx.Dialect() == dbx.Postgres {
+		columns, order = policy.PostgresStoredRuleColumns, "insertion_order"
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT action,`+columns+` FROM policies WHERE project_id=? AND resource_type='object' AND resource_id=? AND collection_id IS NULL AND action IN ('object.create','object.read','object.delete') ORDER BY `+order+` LIMIT ?`, policy.MaxPolicyBytes, scope.ProjectID(), id, policy.MaxRules+1)
 	if err != nil {
 		return BucketPolicySet{}, err
 	}
@@ -98,19 +109,24 @@ func (s *Service) ReplaceBucketPolicies(ctx context.Context, actor auth.Authenti
 			return BucketPolicySet{}, storage.ErrInvalid
 		}
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginWriteTx(ctx)
 	if err != nil {
 		return BucketPolicySet{}, err
 	}
 	defer tx.Rollback()
 	// Take the writer lock before checking session proof, role, and version.
-	if _, err = tx.ExecContext(ctx, "UPDATE buckets SET policy_version=policy_version WHERE 0"); err != nil {
+	if tx.Dialect() == dbx.Postgres {
+		err = auth.LockProjectWritesTx(ctx, tx, scope.ProjectID())
+	} else {
+		_, err = tx.ExecContext(ctx, "UPDATE buckets SET policy_version=policy_version WHERE 0")
+	}
+	if err != nil {
 		return BucketPolicySet{}, err
 	}
 	if err = s.auth.RequireRecentPasswordTx(ctx, tx, actor); err != nil {
 		return BucketPolicySet{}, err
 	}
-	version, err := bucketPolicyVersion(ctx, tx, scope, id)
+	version, err := bucketPolicyVersion(ctx, tx, scope, id, true)
 	if err != nil {
 		return BucketPolicySet{}, err
 	}
@@ -124,8 +140,12 @@ func (s *Service) ReplaceBucketPolicies(ctx context.Context, actor auth.Authenti
 		return BucketPolicySet{}, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	insertRule := `INSERT INTO policies(project_id,id,resource_type,resource_id,action,effect,expression_json,version,created_at) VALUES (?,lower(hex(randomblob(16))),'object',?,?,?,?,?,?)`
+	if tx.Dialect() == dbx.Postgres {
+		insertRule = `INSERT INTO policies(project_id,id,resource_type,resource_id,action,effect,expression_json,version,created_at) VALUES (?,gen_random_uuid()::text,'object',?,?,?,?,?,?)`
+	}
 	for _, r := range rules {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO policies(project_id,id,resource_type,resource_id,action,effect,expression_json,version,created_at) VALUES (?,lower(hex(randomblob(16))),'object',?,?,?,?,?,?)`, scope.ProjectID(), id, r.Action, r.Effect, string(r.Expression), version+1, now); err != nil {
+		if _, err = tx.ExecContext(ctx, insertRule, scope.ProjectID(), id, r.Action, r.Effect, string(r.Expression), version+1, now); err != nil {
 			return BucketPolicySet{}, err
 		}
 	}

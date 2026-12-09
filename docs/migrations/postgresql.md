@@ -2,7 +2,7 @@
 
 ## Starting schema
 
-The PostgreSQL baseline installs logical version 20 into a fresh PostgreSQL 14 or newer database schema. It uses PostgreSQL built-in types and functions. The schema includes the project-scoped relationships, policy defaults, bootstrap singleton, append-only audit, storage metadata, and realtime replay state present in nucleus's deployed SQLite v20 schema. Fresh PostgreSQL databases have no legacy replay data to backfill.
+The PostgreSQL baseline installs logical version 20 into a fresh PostgreSQL 14 or newer database schema. It uses PostgreSQL built-in types and functions. The schema includes the project-scoped relationships, policy defaults, bootstrap singleton, append-only audit, storage metadata, and realtime replay state present in nucleus's deployed SQLite v20 schema. Fresh PostgreSQL databases have no legacy replay data to backfill. Project role IDs and policy IDs use text because the schemas reserve stable identifiers such as `owner`, `application-user`, and `owner-collection-create`.
 
 SQLite remains the standalone default. The PostgreSQL connection and migration packages are available internally. Runtime backend selection and repository portability are separate v0.7 tasks.
 
