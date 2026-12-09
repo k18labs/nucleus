@@ -158,7 +158,8 @@ func (s *Service) establishOwnership(ctx context.Context, tx *sql.Tx, scope iden
 	// A starter with its own metadata rules retains those explicit decisions.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO policies(project_id,id,resource_type,action,effect,expression_json,version,created_at)
 		SELECT ?, 'console-collection-read', 'collection', 'collection.read', 'allow', '{"op":"true"}', 1, ?
-		WHERE NOT EXISTS (SELECT 1 FROM policies WHERE project_id=? AND resource_type='collection' AND action='collection.read')`,
+		WHERE NOT EXISTS (SELECT 1 FROM policies WHERE project_id=? AND
+			(id='console-collection-read' OR (resource_type='collection' AND action='collection.read')))`,
 		projectID, createdAt, projectID); err != nil {
 		return fmt.Errorf("seed collection discovery policy: %w", err)
 	}

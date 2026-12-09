@@ -1,6 +1,6 @@
 # Administration console
 
-Run `nucleus init`, then `nucleus operator enroll --config nucleus.toml` in a local terminal before starting the server. Open `/console/` on the configured public origin. The default is `http://localhost:8080/console/`. Operator accounts can create a project or adopt the reserved starter using its ID. A project user signs in using their project ID, email and password.
+Run `nucleus init`, then `nucleus operator enroll --config nucleus.toml` in a local terminal before starting the server. Open `/console/` on the configured public origin. The default is `http://localhost:8080/console/`. Operator accounts can create a project or adopt the reserved starter using the ID printed by local `nucleus init` or `nucleus doctor --config nucleus.toml`. The latter also reports whether adoption has already occurred. A project user signs in using their project ID, email and password.
 
 Overview shows the actual liveness and readiness probes. Database provides a typed schema editor, versioned policy replacement, a sample expression preview, and paginated record CRUD. Authentication provides invitation, membership, account and session administration. Audit pages show server-returned events and request IDs. If an action is denied, the role or policy must be changed by an authorized administrator.
 

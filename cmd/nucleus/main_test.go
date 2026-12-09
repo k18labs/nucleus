@@ -108,6 +108,13 @@ func TestRunInitCreatesAndPreservesLocalFoundationWithoutPrintingToken(t *testin
 	}
 
 	firstOutput := stdout.String()
+	if !strings.Contains(firstOutput, "Starter project ID (unowned): "+projectID+"\n") {
+		t.Fatal("init omitted the reserved starter project ID")
+	}
+	stdout.Reset()
+	if code := Run(context.Background(), []string{"doctor", "--config", configPath}, strings.NewReader(""), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "Starter project ID (unowned): "+projectID+"\n") {
+		t.Fatalf("doctor did not report the persisted starter: code=%d output=%q", code, stdout.String())
+	}
 	stdout.Reset()
 	stderr.Reset()
 	if code := Run(context.Background(), args, strings.NewReader(""), &stdout, &stderr); code != 0 {

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/k18labs/nucleus/internal/bootstrap"
 	"github.com/k18labs/nucleus/internal/config"
@@ -166,6 +167,9 @@ func runInit(parent context.Context, args []string, stdout, stderr io.Writer) (e
 	if err != nil {
 		return err
 	}
+	if err := printStarterID(ctx, db, stdout); err != nil {
+		return err
+	}
 	if expires.IsZero() {
 		fmt.Fprintln(stdout, "init: ok; operator enrollment is closed")
 		return nil
@@ -226,8 +230,29 @@ func runDoctor(parent context.Context, args []string, stdout, stderr io.Writer) 
 	if err := checkDatabase(ctx, db); err != nil {
 		return err
 	}
+	if err := printStarterID(ctx, db, stdout); err != nil {
+		return err
+	}
 	fmt.Fprintln(stdout, "doctor: ok")
 	return nil
+}
+
+// Local discovery reads the reservation directly. The authenticated API
+// continues to list only the caller's project memberships.
+func printStarterID(ctx context.Context, db *sql.DB, stdout io.Writer) error {
+	var id, state string
+	err := db.QueryRowContext(ctx, "SELECT project_id,state FROM starter_project WHERE slot=1").Scan(&id, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read starter project reservation: %w", err)
+	}
+	if strings.ContainsFunc(id, unicode.IsControl) {
+		return errors.New("starter project ID contains control characters")
+	}
+	_, err = fmt.Fprintf(stdout, "Starter project ID (%s): %s\n", state, id)
+	return err
 }
 
 func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) error {

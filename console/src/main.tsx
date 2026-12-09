@@ -285,7 +285,14 @@ function Overview({
                 <Field label="Project slug" name="slug" />
               </>
             ) : (
-              <Field label="Starter project ID" name="id" />
+              <>
+                <p>
+                  On the server, run{" "}
+                  <code>nucleus doctor --config nucleus.toml</code> and enter
+                  the unowned starter project ID.
+                </p>
+                <Field label="Starter project ID" name="id" />
+              </>
             )}
             <Password client={client} />
           </Form>

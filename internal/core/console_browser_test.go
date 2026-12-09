@@ -7,10 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/k18labs/nucleus/internal/auth"
+	"github.com/k18labs/nucleus/internal/bootstrap"
 )
 
 // Start an isolated real HTTP application with temporary SQLite storage. The
@@ -22,7 +24,7 @@ func TestConsoleChromium(t *testing.T) {
 	// Give the multi-account workflow and explicit step-up cases separate
 	// installations. Each runs with the production per-IP credential budget.
 	for _, group := range []struct{ name, flag, pattern string }{
-		{"workflow", "--grep", "@workflow"}, {"proof", "--grep", "@proof"}, {"interface", "--grep-invert", "@workflow|@proof"},
+		{"workflow", "--grep", "@workflow"}, {"proof", "--grep", "@proof"}, {"adoption", "--grep", "@adoption"}, {"interface", "--grep-invert", "@workflow|@proof|@adoption"},
 	} {
 		t.Run(group.name, func(t *testing.T) { runConsoleBrowser(t, group.flag, group.pattern) })
 	}
@@ -33,6 +35,33 @@ func runConsoleBrowser(t *testing.T, flag, pattern string) {
 	t.Cleanup(httpServer.Close)
 	origin := "http://" + httpServer.Listener.Addr().String()
 	cfg := testConfig(t)
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(filepath.Dir(filepath.Dir(cfg.Database.Path)), "nucleus.toml")
+	localCLI := func(command string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "go", "run", "./cmd/nucleus", command, "--config", configPath)
+		cmd.Dir = root
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("local CLI %s: %s: %v", command, output, err)
+		}
+		return string(output)
+	}
+	var starter string
+	if pattern == "@adoption" {
+		initOutput := localCLI("init")
+		for _, line := range strings.Split(localCLI("doctor"), "\n") {
+			if id, ok := strings.CutPrefix(strings.TrimSpace(line), "Starter project ID (unowned): "); ok {
+				starter = id
+			}
+		}
+		if starter == "" || !strings.Contains(initOutput, "Starter project ID (unowned): "+starter) {
+			t.Fatal("local init and doctor did not identify the same unowned starter")
+		}
+	}
 	cfg.Server.PublicURL = origin
 	app, err := Start(t.Context(), cfg, discardLogger())
 	if err != nil {
@@ -52,23 +81,39 @@ func runConsoleBrowser(t *testing.T, flag, pattern string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, role := range []string{"operator", "auditor"} {
+	roles := []string{"operator", "auditor"}
+	if starter != "" {
+		// Use the local init credential to enroll the first operator, as the
+		// CLI does after it reads a password from the operator's terminal.
+		raw, err := bootstrap.ReadEnrollmentToken(t.Context(), app.db, filepath.Join(filepath.Dir(cfg.Database.Path), "bootstrap.token"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		service, err := auth.NewService(app.db, pw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.EnrollOperator(t.Context(), raw, "operator@example.test", pass); err != nil {
+			t.Fatal(err)
+		}
+		roles = nil
+	}
+	for _, role := range roles {
 		if _, err := app.db.Exec(`INSERT INTO operators(id,normalized_email,password_hash,status,created_at,platform_role) VALUES (?,?,?,'active',?,?)`, role, role+"@example.test", hash, time.Now().UTC().Format(time.RFC3339Nano), role); err != nil {
 			t.Fatal(err)
 		}
 	}
 	httpServer.Config.Handler = app.server.Handler
 	httpServer.Start()
-	root, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
 	cmd := exec.CommandContext(t.Context(), "node", "node_modules/@playwright/test/cli.js", "test", "--config", "console/playwright.config.mjs", flag, pattern)
 	cmd.Dir = root
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	cmd.Env = append(os.Environ(), "NUCLEUS_TEST_ORIGIN="+origin, "NUCLEUS_TEST_PASSWORD="+pass)
+	cmd.Env = append(os.Environ(), "NUCLEUS_TEST_ORIGIN="+origin, "NUCLEUS_TEST_PASSWORD="+pass, "NUCLEUS_TEST_STARTER_ID="+starter)
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
+	}
+	if starter != "" && !strings.Contains(localCLI("doctor"), "Starter project ID (adopted): "+starter) {
+		t.Fatal("doctor did not observe the adopted reservation")
 	}
 }

@@ -124,11 +124,24 @@ export class Client {
   }
   async logout() {
     const state = await probe();
-    if (state.session_id && state.session_id !== this.session.session_id)
-      throw new Error("The signed-in account changed. Reload this page.");
-    return request(sessionRoot(this.project) + "/logout", "POST", undefined, {
-      "X-Nucleus-CSRF": state.csrf_token,
-    });
+    // No matching session remains to revoke. The caller unmounts the old
+    // workspace and probes again, preserving a newer sign-in in another tab.
+    if (state.session_id !== this.session.session_id) return;
+    try {
+      await request(sessionRoot(this.project) + "/logout", "POST", undefined, {
+        "X-Nucleus-CSRF": state.csrf_token,
+      });
+    } catch (error) {
+      // Cookies can change between the probe and POST. If the old session
+      // disappeared, clear its view without attempting another mutation.
+      if (
+        error instanceof APIError &&
+        (error.status === 401 || error.status === 403)
+      ) {
+        if ((await probe()).session_id !== this.session.session_id) return;
+      }
+      throw error;
+    }
   }
   async confirm(password: string) {
     const current = await this.current();

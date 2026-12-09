@@ -190,7 +190,8 @@ function CreateCollection({
   );
 }
 
-function Policies({ client, path }: { client: Client; path: string }) {
+type PolicyProps = { client: Client; path: string; onChange: () => void };
+function Policies({ client, path, onChange }: PolicyProps) {
   const [action, setAction] = useState("record.read");
   return (
     <Section title="Collection policies">
@@ -206,11 +207,12 @@ function Policies({ client, path }: { client: Client; path: string }) {
         key={action}
         client={client}
         path={path + "/policies/" + action}
+        onChange={onChange}
       />
     </Section>
   );
 }
-function PolicyEditor({ client, path }: { client: Client; path: string }) {
+function PolicyEditor({ client, path, onChange }: PolicyProps) {
   const [revision, setRevision] = useState(0),
     [edit, setEdit] = useState(false),
     [notice, setNotice] = useState("");
@@ -288,6 +290,7 @@ function PolicyEditor({ client, path }: { client: Client; path: string }) {
                     rules,
                   });
                   setEdit(false);
+                  onChange();
                   setRevision((n) => n + 1);
                   setNotice("Collection rules updated.");
                 }}
@@ -438,6 +441,7 @@ export function Database({
   project: Project;
 }) {
   const [selected, setSelected] = useState<Collection>(),
+    [policyRevision, setPolicyRevision] = useState(0),
     [dialog, setDialog] = useState(""),
     [revision, refresh] = useState(0);
   const path = projectPath(project.id) + "/collections",
@@ -517,8 +521,12 @@ export function Database({
               <pre>{pretty(selected.schema)}</pre>
             </details>
           )}
-          <Records client={client} path={active} />
-          <Policies client={client} path={active} />
+          <Records key={policyRevision} client={client} path={active} />
+          <Policies
+            client={client}
+            path={active}
+            onChange={() => setPolicyRevision((n) => n + 1)}
+          />
         </div>
       )}
     </>

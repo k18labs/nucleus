@@ -3,6 +3,32 @@ import AxeBuilder from "@axe-core/playwright";
 
 const password = process.env.NUCLEUS_TEST_PASSWORD;
 const origin = process.env.NUCLEUS_TEST_ORIGIN;
+test(
+  "enrolled operator adopts the starter identified by local init and doctor",
+  { tag: "@adoption" },
+  async ({ page }) => {
+    const id = process.env.NUCLEUS_TEST_STARTER_ID;
+    await login(page);
+    await expect(page.getByText("No project selected.")).toBeVisible();
+    await button(page, "Select project").click();
+    await expect(
+      dialog(page).getByText("No projects available for this account."),
+    ).toBeVisible();
+    await button(dialog(page), "Close dialog").click();
+    await button(page, "Adopt starter").click();
+    await expect(
+      dialog(page).getByText("nucleus doctor --config nucleus.toml"),
+    ).toBeVisible();
+    await dialog(page).getByLabel("Starter project ID").fill(id);
+    await confirm(page, "Adopt starter project");
+    await expect(page.locator("dd code")).toHaveText(id);
+    await page.reload();
+    await expect(page.locator("dd code")).toHaveText(id);
+    await expect(
+      page.getByRole("button", { name: "Starter Project", exact: true }),
+    ).toBeVisible();
+  },
+);
 test("signed-in tabs follow sign-out without retaining prior project data", async ({
   page,
   context,
@@ -40,6 +66,33 @@ test(
   },
 );
 const button = (p, name) => p.getByRole("button", { name, exact: true });
+test(
+  "signing out of a stale workspace preserves the replacement account",
+  { tag: "@proof" },
+  async ({ page, browser }) => {
+    await login(page);
+    await create(page, "Previous");
+    await expect(
+      page.locator("dd").filter({ hasText: /^Previous$/ }),
+    ).toBeVisible();
+    const replacement = await browser.newContext({ baseURL: origin });
+    try {
+      const auditor = await replacement.newPage();
+      await login(auditor, "auditor@example.test");
+      await page.context().addCookies(await replacement.cookies());
+      await button(page, "Sign out").click();
+      await expect(page.getByText("No project selected.")).toBeVisible();
+      await expect(page.getByText("Previous", { exact: true })).toHaveCount(0);
+      await expect(button(page, "Create project")).toHaveCount(0);
+      await auditor.reload();
+      await expect(
+        auditor.getByRole("heading", { name: "Overview", exact: true }),
+      ).toBeVisible();
+    } finally {
+      await replacement.close();
+    }
+  },
+);
 async function login(p, email = "operator@example.test", project = "") {
   await p.goto("/console/");
   if (project) {
@@ -66,12 +119,14 @@ async function confirm(p, action) {
   await button(dialog(p), action).click();
   await expect(dialog(p).getByLabel("Confirm your password")).toHaveCount(0);
 }
-async function policy(p, action) {
+async function policy(
+  p,
+  action,
+  rules = '[{"effect":"allow","expression":{"op":"true"}}]',
+) {
   await p.getByLabel("Policy action").selectOption("record." + action);
   await button(p, "Edit rules").click();
-  await dialog(p)
-    .getByLabel("Rules JSON")
-    .fill('[{"effect":"allow","expression":{"op":"true"}}]');
+  await dialog(p).getByLabel("Rules JSON").fill(rules);
   await confirm(p, "Replace rules");
 }
 async function accessibility(page) {
@@ -172,8 +227,12 @@ test(
     await expect(records.getByRole("row")).toHaveCount(26);
     await button(page, "Next page").click();
     await expect(records.getByRole("row")).toHaveCount(2);
-    await button(page, "Previous page").click();
+    await policy(page, "read", "[]");
+    await expect(page.getByRole("alert")).toContainText("Permission denied");
+    await expect(page.getByRole("table")).toHaveCount(0);
+    await policy(page, "read");
     await expect(records.getByRole("row")).toHaveCount(26);
+    await expect(button(page, "Previous page")).toBeDisabled();
     await button(page, "Authentication").click();
     await button(page, "Invite user").click();
     await dialog(page)
@@ -233,8 +292,13 @@ test(
     await expect(
       page.getByRole("cell", { name: "user.disable", exact: true }),
     ).toBeVisible();
+    await button(page, "Database").click();
+    await page.getByRole("button", { name: /Readings/ }).click();
+    await expect(page.getByRole("table").getByRole("row")).toHaveCount(26);
+    await page.context().clearCookies();
     await button(page, "Sign out").click();
     await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+    await expect(page.getByRole("table")).toHaveCount(0);
     expect([...seen]).toEqual([origin]);
   },
 );

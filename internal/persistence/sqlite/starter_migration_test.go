@@ -128,6 +128,8 @@ func TestStarterProjectMigrationAdoptsCompatibleLegacySeed(t *testing.T) {
 			if tc.policyID != "" {
 				execute("INSERT INTO policies VALUES ('legacy-starter', ?, 'collection', NULL, 'collection.create', ?, ?, 2, 'previously')", tc.policyID, tc.effect, tc.expression)
 			}
+			// A pre-existing unrelated rule may already own the later seed ID.
+			execute(`INSERT INTO policies VALUES('legacy-starter','console-collection-read','record',NULL,'record.read','deny','{"op":"true"}',9,'before')`)
 			if err := Migrate(ctx, db); err != nil {
 				t.Fatal(err)
 			}
@@ -154,6 +156,10 @@ func TestStarterProjectMigrationAdoptsCompatibleLegacySeed(t *testing.T) {
 			}
 			if err != nil || project.ID != "legacy-starter" {
 				t.Fatalf("AdoptStarter(compatible seed) project = %+v, err = %v", project, err)
+			}
+			var retained int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM policies WHERE id='console-collection-read' AND action='record.read' AND effect='deny' AND version=9 AND created_at='before'`).Scan(&retained); err != nil || retained != 1 {
+				t.Fatalf("prior unrelated policy changed: %v", err)
 			}
 			var assignedRole, retainedPolicy string
 			var roleVersion, policyVersion, policies, roles int
