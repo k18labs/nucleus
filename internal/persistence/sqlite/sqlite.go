@@ -1,0 +1,217 @@
+// Package sqlite opens and migrates the standalone SQLite database.
+package sqlite
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"embed"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+const maxOpenConnections = 4
+
+//go:embed migrations/*.sql
+var migrationFiles embed.FS
+
+type migration struct {
+	version  int
+	name     string
+	contents []byte
+	checksum [sha256.Size]byte
+}
+
+// Open opens a local file-backed database with bounded connections and
+// connection-level safety settings.
+func Open(ctx context.Context, path string) (*sql.DB, error) {
+	if err := validateLocalPath(path); err != nil {
+		return nil, err
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve sqlite path: %w", err)
+	}
+	parent := filepath.Dir(absPath)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return nil, fmt.Errorf("create sqlite directory: %w", err)
+	}
+	if err := os.Chmod(parent, 0o700); err != nil {
+		return nil, fmt.Errorf("secure sqlite directory: %w", err)
+	}
+	file, err := os.OpenFile(absPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("create sqlite database: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return nil, fmt.Errorf("close new sqlite database: %w", err)
+	}
+	if err := os.Chmod(absPath, 0o600); err != nil {
+		return nil, fmt.Errorf("secure sqlite database: %w", err)
+	}
+
+	urlPath := filepath.ToSlash(absPath)
+	if filepath.VolumeName(absPath) != "" && !strings.HasPrefix(urlPath, "/") {
+		urlPath = "/" + urlPath
+	}
+	dsnURL := &url.URL{Scheme: "file", Path: urlPath}
+	query := dsnURL.Query()
+	query.Set("_busy_timeout", "5000")
+	query.Set("_foreign_keys", "on")
+	query.Set("_journal_mode", "WAL")
+	dsnURL.RawQuery = query.Encode()
+	db, err := sql.Open("sqlite", dsnURL.String())
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite database: %w", err)
+	}
+	db.SetMaxOpenConns(maxOpenConnections)
+	db.SetMaxIdleConns(maxOpenConnections)
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping sqlite database: %w", err)
+	}
+	return db, nil
+}
+
+func validateLocalPath(path string) error {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" || trimmed != path {
+		return fmt.Errorf("sqlite path must be a non-empty unpadded local file path")
+	}
+	lower := strings.ToLower(path)
+	if lower == ":memory:" || strings.HasPrefix(lower, "file:") || strings.Contains(path, "://") || strings.ContainsAny(path, "?#") {
+		return fmt.Errorf("sqlite path must not be a memory database or URI")
+	}
+	return nil
+}
+
+// Migrate validates applied migration checksums and applies pending migrations
+// in version order in a single transaction.
+func Migrate(ctx context.Context, db *sql.DB) error {
+	if db == nil {
+		return fmt.Errorf("migrate sqlite: database is nil")
+	}
+	migrations, err := loadMigrations()
+	if err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin sqlite migration: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY,
+        checksum BLOB NOT NULL,
+        applied_at TEXT NOT NULL
+    )`); err != nil {
+		return fmt.Errorf("create migration catalog: %w", err)
+	}
+
+	applied, err := readApplied(ctx, tx)
+	if err != nil {
+		return err
+	}
+	known := make(map[int]migration, len(migrations))
+	for _, m := range migrations {
+		known[m.version] = m
+	}
+	for version, checksum := range applied {
+		m, ok := known[version]
+		if !ok {
+			return fmt.Errorf("applied migration %d is missing from this binary", version)
+		}
+		if !bytes.Equal(checksum, m.checksum[:]) {
+			return fmt.Errorf("applied migration %d checksum mismatch", version)
+		}
+	}
+	missingSeen := false
+	for _, m := range migrations {
+		_, exists := applied[m.version]
+		if !exists {
+			missingSeen = true
+			continue
+		}
+		if missingSeen {
+			return fmt.Errorf("applied migration %d follows a missing earlier migration", m.version)
+		}
+	}
+	for _, m := range migrations {
+		if _, exists := applied[m.version]; exists {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, string(m.contents)); err != nil {
+			return fmt.Errorf("apply migration %s: %w", m.name, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, checksum, applied_at) VALUES (?, ?, ?)`, m.version, m.checksum[:], time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return fmt.Errorf("record migration %s: %w", m.name, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit sqlite migrations: %w", err)
+	}
+	return nil
+}
+
+func loadMigrations() ([]migration, error) {
+	entries, err := migrationFiles.ReadDir("migrations")
+	if err != nil {
+		return nil, fmt.Errorf("read embedded migrations: %w", err)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	migrations := make([]migration, 0, len(entries))
+	lastVersion := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		prefix, _, ok := strings.Cut(entry.Name(), "_")
+		if !ok {
+			return nil, fmt.Errorf("invalid migration filename %q", entry.Name())
+		}
+		version, err := strconv.Atoi(prefix)
+		if err != nil || version <= lastVersion {
+			return nil, fmt.Errorf("migration %q is not in strictly increasing version order", entry.Name())
+		}
+		contents, err := migrationFiles.ReadFile("migrations/" + entry.Name())
+		if err != nil {
+			return nil, fmt.Errorf("read migration %q: %w", entry.Name(), err)
+		}
+		migrations = append(migrations, migration{version: version, name: entry.Name(), contents: contents, checksum: sha256.Sum256(contents)})
+		lastVersion = version
+	}
+	if len(migrations) == 0 {
+		return nil, fmt.Errorf("no embedded sqlite migrations")
+	}
+	return migrations, nil
+}
+
+func readApplied(ctx context.Context, tx *sql.Tx) (map[int][]byte, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT version, checksum FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		return nil, fmt.Errorf("read applied migrations: %w", err)
+	}
+	defer rows.Close()
+	applied := map[int][]byte{}
+	for rows.Next() {
+		var version int
+		var checksum []byte
+		if err := rows.Scan(&version, &checksum); err != nil {
+			return nil, fmt.Errorf("scan applied migration: %w", err)
+		}
+		applied[version] = checksum
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read applied migrations: %w", err)
+	}
+	return applied, nil
+}

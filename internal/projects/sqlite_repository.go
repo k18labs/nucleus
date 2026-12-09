@@ -1,0 +1,131 @@
+package projects
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const maxListLimit = 100
+
+type sqliteRepository struct {
+	db *sql.DB
+}
+
+func NewSQLiteRepository(db *sql.DB) Repository {
+	return &sqliteRepository{db: db}
+}
+
+func (r *sqliteRepository) Create(ctx context.Context, name, slug string) (Project, error) {
+	if err := validateName(name); err != nil {
+		return Project{}, err
+	}
+	if err := validateSlug(slug); err != nil {
+		return Project{}, err
+	}
+	if r.db == nil {
+		return Project{}, fmt.Errorf("create project: database is nil")
+	}
+	id, err := randomUUID()
+	if err != nil {
+		return Project{}, fmt.Errorf("create project id: %w", err)
+	}
+	project := Project{ID: id, Name: name, Slug: slug, Status: StatusActive, CreatedAt: time.Now().UTC()}
+	if _, err := r.db.ExecContext(ctx, `INSERT INTO projects(id, slug, name, status, created_at) VALUES (?, ?, ?, ?, ?)`, project.ID, project.Slug, project.Name, project.Status, project.CreatedAt.Format(time.RFC3339Nano)); err != nil {
+		return Project{}, fmt.Errorf("create project: %w", err)
+	}
+	return project, nil
+}
+
+func (r *sqliteRepository) Get(ctx context.Context, id string) (Project, error) {
+	if r.db == nil {
+		return Project{}, fmt.Errorf("get project: database is nil")
+	}
+	return scanProject(r.db.QueryRowContext(ctx, `SELECT id, name, slug, status, created_at FROM projects WHERE id = ?`, id))
+}
+
+func (r *sqliteRepository) List(ctx context.Context, limit int) ([]Project, error) {
+	if limit < 1 || limit > maxListLimit {
+		return nil, fmt.Errorf("list projects: limit must be between 1 and %d", maxListLimit)
+	}
+	if r.db == nil {
+		return nil, fmt.Errorf("list projects: database is nil")
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT id, name, slug, status, created_at FROM projects ORDER BY created_at, id LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list projects: %w", err)
+	}
+	defer rows.Close()
+	projects := make([]Project, 0)
+	for rows.Next() {
+		project, err := scanProject(rows)
+		if err != nil {
+			return nil, err
+		}
+		projects = append(projects, project)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list projects: %w", err)
+	}
+	return projects, nil
+}
+
+type scanner interface {
+	Scan(...any) error
+}
+
+func scanProject(row scanner) (Project, error) {
+	var project Project
+	var createdAt string
+	if err := row.Scan(&project.ID, &project.Name, &project.Slug, &project.Status, &createdAt); err != nil {
+		return Project{}, fmt.Errorf("read project: %w", err)
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, createdAt)
+	if err != nil {
+		return Project{}, fmt.Errorf("read project creation time: %w", err)
+	}
+	project.CreatedAt = parsed.UTC()
+	return project, nil
+}
+
+func validateName(name string) error {
+	if name == "" || strings.TrimSpace(name) != name || utf8.RuneCountInString(name) > 100 || !utf8.ValidString(name) {
+		return fmt.Errorf("project name must be valid UTF-8, non-empty, trimmed, and at most 100 Unicode code points")
+	}
+	return nil
+}
+
+func validateSlug(slug string) error {
+	if len(slug) < 1 || len(slug) > 63 || slug[0] == '-' || slug[len(slug)-1] == '-' {
+		return fmt.Errorf("project slug must be 1-63 lowercase ASCII letters or digits separated by single hyphens")
+	}
+	previousHyphen := false
+	for _, c := range []byte(slug) {
+		if c == '-' {
+			if previousHyphen {
+				return fmt.Errorf("project slug must be 1-63 lowercase ASCII letters or digits separated by single hyphens")
+			}
+			previousHyphen = true
+			continue
+		}
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			return fmt.Errorf("project slug must be 1-63 lowercase ASCII letters or digits separated by single hyphens")
+		}
+		previousHyphen = false
+	}
+	return nil
+}
+
+func randomUUID() (string, error) {
+	var value [16]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return "", err
+	}
+	value[6] = (value[6] & 0x0f) | 0x40
+	value[8] = (value[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", value[0:4], value[4:6], value[6:8], value[8:10], value[10:16]), nil
+}
