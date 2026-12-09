@@ -293,3 +293,17 @@ test("browser refuses an insecure non-loopback origin before login or invite com
   t.after(() => delete globalThis.location);
   assert.throws(() => createBrowserClient({ projectId: "p" }), /HTTPS/);
 });
+
+test("record iteration aborts before returning the next buffered row", async (t) => {
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    requests++;
+    return Response.json({ items: [{ id: "one" }, { id: "two" }], next_cursor: "more" });
+  });
+  const controller = new AbortController();
+  const rows = client().records("c", { signal: controller.signal });
+  assert.equal((await rows.next()).value.id, "one");
+  controller.abort();
+  await assert.rejects(rows.next(), { name: "AbortError" });
+  assert.equal(requests, 1);
+});

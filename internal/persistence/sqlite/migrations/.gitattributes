@@ -1,6 +1,1 @@
-# Older builds recorded checkout-specific hashes for the other migrations.
-0004_platform_roles.sql text eol=lf
-0006_starter_project.sql text eol=lf
-0007_project_identity_indexes.sql text eol=lf
-0008_collection_policies.sql text eol=lf
-0009_collection_discovery.sql text eol=lf
+*.sql text eol=lf

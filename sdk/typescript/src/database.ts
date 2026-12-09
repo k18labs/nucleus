@@ -52,10 +52,16 @@ function match(version: NumericInput) {
 export async function* paginate<T>(
   fetchPage: (cursor?: string) => Promise<Page<T>>,
   cursor?: string,
+  signal?: AbortSignal,
 ): AsyncGenerator<T> {
   for (;;) {
+    signal?.throwIfAborted();
     const page = await fetchPage(cursor);
-    yield* page.items;
+    for (const item of page.items) {
+      signal?.throwIfAborted();
+      yield item;
+    }
+    signal?.throwIfAborted();
     if (page.next_cursor === null) return;
     if (!page.next_cursor || page.next_cursor === cursor)
       throw new Error("Invalid continuation cursor.");
@@ -112,6 +118,7 @@ export function projectAPI(projectId: string, call: Call) {
       paginate(
         (cursor) => listRecords<T>(collection, { ...o, cursor }),
         o.cursor,
+        o.signal,
       ),
     getRecord: <T = RecordData>(
       collection: string,

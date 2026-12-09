@@ -68,7 +68,7 @@ func (s *Service) ListUsers(ctx context.Context, scope identity.ProjectScope, af
 				return ProjectUser{}, "", err
 			}
 			var err error
-			if user.CreatedAt, err = time.Parse(time.RFC3339Nano, created); err != nil {
+			if user.CreatedAt, err = parseUTC(created); err != nil {
 				return ProjectUser{}, "", err
 			}
 			user.VerifiedAt, err = parseOptionalTime(verified)
@@ -100,7 +100,7 @@ func (s *Service) ListMemberships(ctx context.Context, scope identity.ProjectSco
 			if err := rows.Scan(&position.PrincipalType, &position.PrincipalID, &position.RoleID, &name, &created); err != nil {
 				return Membership{}, MembershipPosition{}, err
 			}
-			createdAt, err := time.Parse(time.RFC3339Nano, created)
+			createdAt, err := parseUTC(created)
 			return Membership{PrincipalType: position.PrincipalType, PrincipalID: position.PrincipalID, RoleName: name, CreatedAt: createdAt}, position, err
 		}, after.PrincipalType, after.PrincipalID, after.RoleID)
 }
@@ -140,13 +140,13 @@ func (s *Service) ListSessions(ctx context.Context, scope identity.ProjectScope,
 				return ProjectSession{}, "", err
 			}
 			var err error
-			if session.CreatedAt, err = time.Parse(time.RFC3339Nano, created); err != nil {
+			if session.CreatedAt, err = parseUTC(created); err != nil {
 				return ProjectSession{}, "", err
 			}
-			if session.AccessExpiresAt, err = time.Parse(time.RFC3339Nano, accessExpires); err != nil {
+			if session.AccessExpiresAt, err = parseUTC(accessExpires); err != nil {
 				return ProjectSession{}, "", err
 			}
-			if session.ExpiresAt, err = time.Parse(time.RFC3339Nano, expires); err != nil {
+			if session.ExpiresAt, err = parseUTC(expires); err != nil {
 				return ProjectSession{}, "", err
 			}
 			session.RevokedAt, err = parseOptionalTime(revoked)
@@ -207,11 +207,16 @@ func listProjectIdentity[T any, Position comparable](ctx context.Context, db *sq
 	return page, nil
 }
 
+func parseUTC(value string) (time.Time, error) {
+	t, err := time.Parse(time.RFC3339Nano, value)
+	return t.UTC(), err
+}
+
 func parseOptionalTime(raw sql.NullString) (*time.Time, error) {
 	if !raw.Valid {
 		return nil, nil
 	}
-	value, err := time.Parse(time.RFC3339Nano, raw.String)
+	value, err := parseUTC(raw.String)
 	if err != nil {
 		return nil, err
 	}

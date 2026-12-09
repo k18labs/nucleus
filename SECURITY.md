@@ -40,7 +40,9 @@ The supported v0.1 release exposes loopback health checks. The v0.4 development 
 | HTTP GET liveness and readiness | Public probes |
 | REST/gRPC Login | Verified active user and password for the selected project |
 | REST/gRPC Refresh | Valid unexpired refresh token for its original project and an active principal |
-| Logout and current identity | Live access session and current membership in the selected project |
+| Project bearer logout | The user owns the live access session in its original project, including after loss of their last role |
+| Project browser logout | A valid Origin and session-bound CSRF proof with the project refresh family |
+| Current project identity | Live access session and current membership in the selected project |
 | Platform administration | Active operator session and explicit platform permission |
 | Project administration | Live membership and the action permission for the selected project |
 | Project discovery | Active identity and explicit memberships |
@@ -73,6 +75,8 @@ disabled until a verification delivery adapter exists. Operator MFA, production
 backup/restore, audit retention, per-project quotas and independent production
 security assessment remain outstanding. The embedded browser console is available on the development branch. The project-user TypeScript SDK uses same-origin cookies in browsers and an explicit per-account token provider in Node. Object storage, realtime, queues,
 secrets, functions, PostgreSQL and S3 are later milestones.
+
+The fresh-install test uses ephemeral local passwords and real terminal enrollment. CI uses read-only repository permissions and checks runtime module license digests against the tracked inventory. Independent security assessment, restore drills and signed releases are pending.
 
 See the [scope and persistence decisions](docs/adr/0005-standalone-database-api.md)
 and [transport conformance tests](tests/conformance/README.md).

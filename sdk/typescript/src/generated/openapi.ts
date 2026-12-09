@@ -643,6 +643,13 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        RequestError: {
+            /** @enum {string} */
+            code: "INVALID_ARGUMENT" | "UNAUTHENTICATED" | "PERMISSION_DENIED" | "NOT_FOUND" | "ABORTED" | "RESOURCE_EXHAUSTED" | "UNAVAILABLE";
+            message: string;
+            /** Format: uuid */
+            request_id: string;
+        };
         Error: {
             /** @enum {string} */
             code: "INVALID_ARGUMENT" | "UNAUTHENTICATED" | "PERMISSION_DENIED" | "STEP_UP_REQUIRED" | "NOT_FOUND" | "ABORTED" | "RESOURCE_EXHAUSTED" | "UNAVAILABLE";
@@ -943,6 +950,13 @@ export interface components {
             items: components["schemas"]["AuditEvent"][];
             next_cursor: string | null;
         };
+        AdminDeniedError: {
+            /** @enum {string} */
+            code: "PERMISSION_DENIED" | "STEP_UP_REQUIRED";
+            message: string;
+            /** Format: uuid */
+            request_id: string;
+        };
     };
     responses: {
         /** @description INVALID_ARGUMENT. Malformed input, cursor, precondition or filter. */
@@ -951,7 +965,7 @@ export interface components {
                 [name: string]: unknown;
             };
             content: {
-                "application/json": components["schemas"]["Error"];
+                "application/json": components["schemas"]["RequestError"];
             };
         };
         /** @description UNAUTHENTICATED. Credentials are absent or invalid. */
@@ -960,7 +974,7 @@ export interface components {
                 [name: string]: unknown;
             };
             content: {
-                "application/json": components["schemas"]["Error"];
+                "application/json": components["schemas"]["RequestError"];
             };
         };
         /** @description PERMISSION_DENIED. The operation is denied by policy. */
@@ -969,7 +983,16 @@ export interface components {
                 [name: string]: unknown;
             };
             content: {
-                "application/json": components["schemas"]["Error"];
+                "application/json": components["schemas"]["RequestError"];
+            };
+        };
+        /** @description The server requires recent session proof or denies the administrative action. */
+        AdminDenied: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["AdminDeniedError"];
             };
         };
         /** @description NOT_FOUND. Resource is absent or concealed. */
@@ -978,7 +1001,7 @@ export interface components {
                 [name: string]: unknown;
             };
             content: {
-                "application/json": components["schemas"]["Error"];
+                "application/json": components["schemas"]["RequestError"];
             };
         };
         /** @description ABORTED. A uniqueness or referential constraint prevents the operation. */
@@ -987,7 +1010,7 @@ export interface components {
                 [name: string]: unknown;
             };
             content: {
-                "application/json": components["schemas"]["Error"];
+                "application/json": components["schemas"]["RequestError"];
             };
         };
         /** @description ABORTED. The record version has changed. */
@@ -996,7 +1019,7 @@ export interface components {
                 [name: string]: unknown;
             };
             content: {
-                "application/json": components["schemas"]["Error"];
+                "application/json": components["schemas"]["RequestError"];
             };
         };
         /** @description RESOURCE_EXHAUSTED. Body exceeds limits.request_bytes. */
@@ -1005,7 +1028,7 @@ export interface components {
                 [name: string]: unknown;
             };
             content: {
-                "application/json": components["schemas"]["Error"];
+                "application/json": components["schemas"]["RequestError"];
             };
         };
         /** @description RESOURCE_EXHAUSTED. Login or refresh attempt limit, or tracked source limit reached. */
@@ -1014,7 +1037,7 @@ export interface components {
                 [name: string]: unknown;
             };
             content: {
-                "application/json": components["schemas"]["Error"];
+                "application/json": components["schemas"]["RequestError"];
             };
         };
         /** @description UNAVAILABLE. Service or dependency is unavailable. */
@@ -1023,7 +1046,7 @@ export interface components {
                 [name: string]: unknown;
             };
             content: {
-                "application/json": components["schemas"]["Error"];
+                "application/json": components["schemas"]["RequestError"];
             };
         };
     };
@@ -2095,7 +2118,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthenticated"];
-            403: components["responses"]["Denied"];
+            403: components["responses"]["AdminDenied"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             412: components["responses"]["Stale"];
@@ -2133,7 +2156,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthenticated"];
-            403: components["responses"]["Denied"];
+            403: components["responses"]["AdminDenied"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             412: components["responses"]["Stale"];
@@ -2214,7 +2237,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthenticated"];
-            403: components["responses"]["Denied"];
+            403: components["responses"]["AdminDenied"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             412: components["responses"]["Stale"];
@@ -2284,7 +2307,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthenticated"];
-            403: components["responses"]["Denied"];
+            403: components["responses"]["AdminDenied"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             412: components["responses"]["Stale"];
@@ -2363,7 +2386,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthenticated"];
-            403: components["responses"]["Denied"];
+            403: components["responses"]["AdminDenied"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             412: components["responses"]["Stale"];
@@ -2403,7 +2426,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthenticated"];
-            403: components["responses"]["Denied"];
+            403: components["responses"]["AdminDenied"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             412: components["responses"]["Stale"];
@@ -2479,7 +2502,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthenticated"];
-            403: components["responses"]["Denied"];
+            403: components["responses"]["AdminDenied"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             412: components["responses"]["Stale"];
@@ -2559,7 +2582,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthenticated"];
-            403: components["responses"]["Denied"];
+            403: components["responses"]["AdminDenied"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             412: components["responses"]["Stale"];

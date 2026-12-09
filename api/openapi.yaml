@@ -927,7 +927,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthenticated"
         "403":
-          "$ref": "#/components/responses/Denied"
+          "$ref": "#/components/responses/AdminDenied"
         "404":
           "$ref": "#/components/responses/NotFound"
         "409":
@@ -957,7 +957,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthenticated"
         "403":
-          "$ref": "#/components/responses/Denied"
+          "$ref": "#/components/responses/AdminDenied"
         "404":
           "$ref": "#/components/responses/NotFound"
         "409":
@@ -1023,7 +1023,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthenticated"
         "403":
-          "$ref": "#/components/responses/Denied"
+          "$ref": "#/components/responses/AdminDenied"
         "404":
           "$ref": "#/components/responses/NotFound"
         "409":
@@ -1081,7 +1081,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthenticated"
         "403":
-          "$ref": "#/components/responses/Denied"
+          "$ref": "#/components/responses/AdminDenied"
         "404":
           "$ref": "#/components/responses/NotFound"
         "409":
@@ -1143,7 +1143,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthenticated"
         "403":
-          "$ref": "#/components/responses/Denied"
+          "$ref": "#/components/responses/AdminDenied"
         "404":
           "$ref": "#/components/responses/NotFound"
         "409":
@@ -1175,7 +1175,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthenticated"
         "403":
-          "$ref": "#/components/responses/Denied"
+          "$ref": "#/components/responses/AdminDenied"
         "404":
           "$ref": "#/components/responses/NotFound"
         "409":
@@ -1231,7 +1231,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthenticated"
         "403":
-          "$ref": "#/components/responses/Denied"
+          "$ref": "#/components/responses/AdminDenied"
         "404":
           "$ref": "#/components/responses/NotFound"
         "409":
@@ -1296,7 +1296,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthenticated"
         "403":
-          "$ref": "#/components/responses/Denied"
+          "$ref": "#/components/responses/AdminDenied"
         "404":
           "$ref": "#/components/responses/NotFound"
         "409":
@@ -1486,56 +1486,85 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: '#/components/schemas/RequestError'
     Unauthenticated:
       description: UNAUTHENTICATED. Credentials are absent or invalid.
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: '#/components/schemas/RequestError'
     Denied:
       description: PERMISSION_DENIED. The operation is denied by policy.
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: '#/components/schemas/RequestError'
+    AdminDenied:
+      description: The server requires recent session proof or denies the administrative action.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AdminDeniedError'
     NotFound:
       description: NOT_FOUND. Resource is absent or concealed.
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: '#/components/schemas/RequestError'
     Conflict:
       description: ABORTED. A uniqueness or referential constraint prevents the operation.
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: '#/components/schemas/RequestError'
     Stale:
       description: ABORTED. The record version has changed.
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: '#/components/schemas/RequestError'
     TooLarge:
       description: RESOURCE_EXHAUSTED. Body exceeds limits.request_bytes.
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: '#/components/schemas/RequestError'
     Limited:
       description: RESOURCE_EXHAUSTED. Login or refresh attempt limit, or tracked source limit reached.
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: '#/components/schemas/RequestError'
     Unavailable:
       description: UNAVAILABLE. Service or dependency is unavailable.
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: '#/components/schemas/RequestError'
   schemas:
+    RequestError:
+      type: object
+      additionalProperties: false
+      required:
+      - code
+      - message
+      - request_id
+      properties:
+        code:
+          type: string
+          enum:
+          - INVALID_ARGUMENT
+          - UNAUTHENTICATED
+          - PERMISSION_DENIED
+          - NOT_FOUND
+          - ABORTED
+          - RESOURCE_EXHAUSTED
+          - UNAVAILABLE
+        message:
+          type: string
+        request_id:
+          type: string
+          format: uuid
     Error:
       type: object
       additionalProperties: false
@@ -2294,4 +2323,17 @@ components:
             "$ref": "#/components/schemas/AuditEvent"
         "next_cursor":
           "type": ["string", "null"]
+    "AdminDeniedError":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["code", "message", "request_id"]
+      "properties":
+        "code":
+          "type": "string"
+          "enum": ["PERMISSION_DENIED", "STEP_UP_REQUIRED"]
+        "message":
+          "type": "string"
+        "request_id":
+          "type": "string"
+          "format": "uuid"
 # END generated admin schemas

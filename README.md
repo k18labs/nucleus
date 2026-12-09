@@ -15,7 +15,7 @@ The default REST listener is `127.0.0.1:8080` and the gRPC listener is `127.0.0.
 
 `init` creates `nucleus.toml`, applies checksummed migrations to `data/nucleus.db`, creates the Starter Project, and writes a single-use local enrollment token to `data/bootstrap.token`. It prints the enrollment file path, expiration, and reserved starter project ID. To retrieve the ID later, run `nucleus doctor --config nucleus.toml` on the server. The credential expires in 15 minutes. Running `init` again preserves the config, project and verifiable unexpired token. Relative paths resolve from the config directory. Pass `--config PATH` after `init`, `migrate`, `doctor` or `serve` to select a config.
 
-`migrate` applies pending embedded migrations. `doctor` checks the migration catalog, foreign keys and SQLite integrity. `version` reports the CLI version. A fresh installation has no verified user, project membership or allow policy. Public registration is disabled pending a verification delivery adapter. Enroll the first operator locally, then open `/console/` on the configured public origin to create or adopt a project, invite users and manage policies. The default URL is `http://localhost:8080/console/`. See the [console guide](console/README.md).
+`migrate` applies pending embedded migrations. `doctor` checks the migration catalog, foreign keys and SQLite integrity. `version` reports the CLI version. A fresh installation has no verified user, project membership or allow policy. Public registration is disabled pending a verification delivery adapter. Enroll the first operator locally, then open `/console/` on the configured public origin to create or adopt a project, invite users and manage policies. The default URL is `http://localhost:8080/console/`. Follow the [first project walkthrough](examples/standalone/README.md) for manual invitation delivery, role grants and a first authorized record. See the [console guide](console/README.md).
 
 ## TypeScript SDK
 
@@ -45,16 +45,27 @@ Standalone SQLite runs on a local filesystem with WAL, foreign keys, a five-seco
 
 Collection index declarations are metadata in this version. SQLite enforces the built-in project, name, version and reference constraints. Field-level masks, public schema evolution, migration preview, export, batch writes and per-project quotas remain open. The Go and Python SDKs, object storage, realtime/WebSocket, queues, secrets, functions, PostgreSQL and S3 belong to later milestones. See the [v0.3 decisions and limits](docs/adr/0005-standalone-database-api.md).
 
-The [conformance suite and measured API baseline](tests/conformance/README.md) cover the standalone transports. The [v0.2 password benchmark](docs/performance/v0.2-argon2id-baseline.md) covers Argon2id hashing and verification. The design's Linux latency, startup and memory targets remain unmeasured.
+The [v0.4 Windows record benchmark](docs/performance/v0.4-standalone.md) reports warm sequential reads and updates. The [conformance suite and historical API baseline](tests/conformance/README.md) cover the standalone transports. The [v0.2 password benchmark](docs/performance/v0.2-argon2id-baseline.md) covers Argon2id hashing and verification. The design's Linux latency, startup and memory targets remain unmeasured.
+
+See the [v0.4 compatibility and upgrade guide](docs/compatibility/v0.4.md) for the supported interfaces, limits and outstanding design work.
 
 ## Development checks
 
 ```console
-gofmt -l .
+go fmt ./...
 go test ./... -count=1
 go vet ./...
 go test -race ./... -count=1
 git diff --check
+npm ci --ignore-scripts
+npm run test:sdk
+npm run test:sdk-consumer
+npm exec -- playwright install chromium
+npm run test:console
+npm run test:sdk-live
+npm run test:fresh
 ```
+
+The [conformance guide](tests/conformance/README.md) lists the Python terminal requirements and the commands used by CI.
 
 See [SECURITY.md](SECURITY.md) for the trust boundary, supported releases and private reporting process.

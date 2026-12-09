@@ -217,7 +217,7 @@ func validateApplied(migrations []migration, applied map[int][]byte) error {
 		if !ok {
 			return fmt.Errorf("applied migration %d is missing from this binary", version)
 		}
-		if !bytes.Equal(checksum, m.checksum[:]) && !matchesHistoricalPlatformMigration(m, checksum) {
+		if !bytes.Equal(checksum, m.checksum[:]) && !matchesHistoricalPlatformMigration(m, checksum) && !matchesLegacyCRLF(m, checksum) {
 			return fmt.Errorf("applied migration %d checksum mismatch", version)
 		}
 	}
@@ -233,6 +233,23 @@ func validateApplied(migrations []migration, applied map[int][]byte) error {
 		}
 	}
 	return nil
+}
+
+// These four immutable migrations were once checked out with native line
+// endings. Only the exact canonical file and its historical CRLF digest are
+// interchangeable. Changes to SQL or the migration catalog still fail closed.
+func matchesLegacyCRLF(m migration, applied []byte) bool {
+	canonicalLF := map[string]string{
+		"0001_core.sql":                    "0cff3b7716e703dc302e2acac761ac9f0e779ade9f71b521cc2812849a45808c",
+		"0002_identity_auth.sql":           "174b427068aa75d4a94ab53749792e12bf5ab882ba76b96bcf1efe1151c663d0",
+		"0003_database.sql":                "65fcccdee2b7f73d31d8c66e888b1dd62e1317463b41e583f6834d7a6b4f553c",
+		"0005_operator_password_proof.sql": "b7b9b21c065db59b908d4c7b4223fc6153e89e53defbc6cf92ad47abe77134a1",
+	}
+	if canonicalLF[m.name] != hex.EncodeToString(m.checksum[:]) {
+		return false
+	}
+	historical := sha256.Sum256(bytes.ReplaceAll(m.contents, []byte("\n"), []byte("\r\n")))
+	return bytes.Equal(applied, historical[:])
 }
 
 // Migration 0004 from d0bc9b9 and its interim revision from 1100f8c each

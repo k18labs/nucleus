@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -121,4 +122,38 @@ func TestBrowserLoginUsesCanonicalConfiguredOrigin(t *testing.T) {
 	headers["Origin"] = "https://console.example"
 	// The canonical origin reaches password verification for the absent account.
 	f.call("POST", login, operatorLogin, headers, 401, "UNAUTHENTICATED")
+}
+
+func TestBrowserRefreshReplayRevokesRotatedCookies(t *testing.T) {
+	f := newRESTFixture(t)
+	const login = projectPath + "/auth/browser/session"
+	headersFrom := func(w *httptest.ResponseRecorder, count int) map[string]string {
+		t.Helper()
+		var body struct {
+			Token string `json:"csrf_token"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Token == "" {
+			t.Fatalf("expected cookie and CSRF response, received status %d", w.Code)
+		}
+		var pairs []string
+		for _, cookie := range w.Result().Cookies() {
+			if cookie.MaxAge >= 0 {
+				pairs = append(pairs, cookie.Name+"="+cookie.Value)
+			}
+		}
+		if len(pairs) != count {
+			t.Fatalf("received %d cookies, want %d", len(pairs), count)
+		}
+		return map[string]string{"Origin": "http://localhost:8080", "Cookie": strings.Join(pairs, "; "), "X-Nucleus-CSRF": body.Token}
+	}
+	pre := headersFrom(f.request("GET", "/v1/auth/browser/csrf", "", nil), 1)
+	first := headersFrom(f.request("POST", login, loginBody, pre), 2)
+	next := headersFrom(f.request("POST", login+"/refresh", "{}", first), 2)
+	if next["Cookie"] == first["Cookie"] || next["X-Nucleus-CSRF"] == first["X-Nucleus-CSRF"] {
+		t.Fatal("refresh did not rotate the credentials and CSRF token")
+	}
+	f.call("GET", projectPath+"/auth/me", "", next, 200, "")
+	f.call("POST", login+"/refresh", "{}", first, 401, "UNAUTHENTICATED")
+	f.call("GET", projectPath+"/auth/me", "", next, 401, "UNAUTHENTICATED")
+	f.call("POST", login+"/refresh", "{}", next, 401, "UNAUTHENTICATED")
 }

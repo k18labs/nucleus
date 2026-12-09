@@ -36,7 +36,7 @@ func TestRunHelpVersionAndUnknownCommand(t *testing.T) {
 	if code := Run(context.Background(), []string{"version"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
 		t.Fatalf("version code = %d, stderr=%q", code, stderr.String())
 	}
-	if strings.TrimSpace(stdout.String()) != "nucleus 0.3.0-dev" || stderr.Len() != 0 {
+	if strings.TrimSpace(stdout.String()) != "nucleus 0.4.0-dev" || stderr.Len() != 0 {
 		t.Fatalf("version stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 

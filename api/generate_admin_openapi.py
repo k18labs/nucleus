@@ -71,6 +71,10 @@ obj("AuditEvent", {**{k: string for k in ("id", "project_id", "actor_type", "act
                                          "target_id", "outcome", "request_id")}, "created_at": timestamp},
     ["project_id", "actor_type", "actor_id"])
 page("AuditPage", "AuditEvent")
+obj("AdminDeniedError", {"code": {"type": "string", "enum": ["PERMISSION_DENIED", "STEP_UP_REQUIRED"]},
+                         "message": string, "request_id": {"type": "string", "format": "uuid"}})
+SENSITIVE = {"createProject", "adoptStarter", "inviteUser", "disableUser", "grantRole",
+             "revokeRole", "revokeSession", "replacePolicy"}
 
 
 def operation(method, path, name, response=None, body=None, *, status=200, auth="either", paged=False):
@@ -102,6 +106,8 @@ def operation(method, path, name, response=None, body=None, *, status=200, auth=
     op["responses"] = {str(status): result}
     for code, component in [(400, "BadRequest"), (401, "Unauthenticated"), (403, "Denied"), (404, "NotFound"),
                             (409, "Conflict"), (412, "Stale"), (413, "TooLarge"), (429, "Limited"), (503, "Unavailable")]:
+        if code == 403 and name in SENSITIVE:
+            component = "AdminDenied"
         op["responses"][str(code)] = {"$ref": "#/components/responses/" + component}
     paths.setdefault(path, {})[method.lower()] = op
 

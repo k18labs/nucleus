@@ -40,7 +40,7 @@ func auditPage(events []audit.Event, next audit.Position, err error) (Page[Audit
 	}
 	out := Page[AuditEvent, audit.Position]{Items: make([]AuditEvent, 0, len(events)), Next: next}
 	for _, e := range events {
-		row := AuditEvent{ID: e.ID, ProjectID: e.ProjectID, Action: e.Action, TargetType: e.TargetType, TargetID: e.TargetID, Outcome: e.Outcome, RequestID: e.RequestID, CreatedAt: e.CreatedAt}
+		row := AuditEvent{ID: e.ID, ProjectID: e.ProjectID, Action: e.Action, TargetType: e.TargetType, TargetID: e.TargetID, Outcome: e.Outcome, RequestID: e.RequestID, CreatedAt: e.CreatedAt.UTC()}
 		if e.ActorPresent {
 			row.ActorID = e.Actor.ID()
 			row.ActorType = string(e.Actor.Type())
