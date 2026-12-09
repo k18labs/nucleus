@@ -45,14 +45,106 @@ func TestOpenConfiguresFileBackedSQLite(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		if info, err := os.Stat(filepath.Dir(dbPath)); err != nil {
 			t.Fatalf("Stat(parent) error = %v", err)
-		} else if info.Mode().Perm()&0o077 != 0 {
-			t.Fatalf("parent permissions = %04o, want no group/other bits", info.Mode().Perm())
+		} else if info.Mode().Perm() != 0o700 {
+			t.Fatalf("parent permissions = %04o, want 0700", info.Mode().Perm())
 		}
 		if info, err := os.Stat(dbPath); err != nil {
 			t.Fatalf("Stat(database) error = %v", err)
-		} else if info.Mode().Perm()&0o077 != 0 {
-			t.Fatalf("database permissions = %04o, want no group/other bits", info.Mode().Perm())
+		} else if info.Mode().Perm() != 0o600 {
+			t.Fatalf("database permissions = %04o, want 0600", info.Mode().Perm())
 		}
+	}
+}
+
+func TestOpenPreservesExistingParentDirectoryPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX directory permissions")
+	}
+	parent := filepath.Join(t.TempDir(), "caller-owned")
+	if err := os.Mkdir(parent, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(parent, "nucleus.db")
+	db, err := Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer db.Close()
+	info, err := os.Stat(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o750 {
+		t.Fatalf("existing parent permissions = %04o, want 0750", got)
+	}
+}
+
+func TestOpenReadOnlyDoesNotCreateDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.db")
+	if db, err := OpenReadOnly(context.Background(), path); err == nil {
+		_ = db.Close()
+		t.Fatal("OpenReadOnly() succeeded for missing database")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("database stat error = %v, want not-exist", err)
+	}
+}
+
+func TestOpenReadOnlyRejectsWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "existing.db")
+	db, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(path, 0o640); err != nil {
+			t.Fatalf("Chmod(database) error = %v", err)
+		}
+	}
+	readOnly, err := OpenReadOnly(context.Background(), path)
+	if err != nil {
+		t.Fatalf("OpenReadOnly() error = %v", err)
+	}
+	defer readOnly.Close()
+	if _, err := readOnly.Exec(`CREATE TABLE forbidden_write (id INTEGER)`); err == nil {
+		t.Fatal("read-only database accepted a write")
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("Stat(database) error = %v", err)
+		}
+		if got := info.Mode().Perm(); got != 0o640 {
+			t.Fatalf("database permissions after read-only open = %04o, want 0640", got)
+		}
+	}
+}
+
+func TestOpenReadOnlyCanInspectLiveWALDatabase(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "live.db")
+	writer, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	if err := Migrate(ctx, writer); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	defer writer.Close()
+	reader, err := OpenReadOnly(ctx, path)
+	if err != nil {
+		t.Fatalf("OpenReadOnly() with live WAL writer error = %v", err)
+	}
+	defer reader.Close()
+	var count int
+	if err := reader.QueryRow(`SELECT count(*) FROM schema_migrations`).Scan(&count); err != nil {
+		t.Fatalf("read schema_migrations: %v", err)
+	}
+	if count == 0 {
+		t.Fatal("live WAL database reported no migrations")
 	}
 }
 

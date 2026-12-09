@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -160,12 +161,27 @@ func TestRunMigrateAndDoctor(t *testing.T) {
 		t.Fatalf("WriteDefaultFile() error = %v", err)
 	}
 	for _, command := range []string{"migrate", "doctor"} {
+		if command == "doctor" && runtime.GOOS != "windows" {
+			dbPath := filepath.Join(root, "data", "nucleus.db")
+			if err := os.Chmod(dbPath, 0o640); err != nil {
+				t.Fatalf("Chmod(database) error = %v", err)
+			}
+		}
 		var stdout, stderr bytes.Buffer
 		if code := Run(context.Background(), []string{command, "--config", configPath}, strings.NewReader(""), &stdout, &stderr); code != 0 {
 			t.Fatalf("%s code = %d, stderr=%q", command, code, stderr.String())
 		}
 		if !strings.Contains(stdout.String(), "ok") {
 			t.Fatalf("%s stdout = %q, want ok", command, stdout.String())
+		}
+		if command == "doctor" && runtime.GOOS != "windows" {
+			info, err := os.Stat(filepath.Join(root, "data", "nucleus.db"))
+			if err != nil {
+				t.Fatalf("Stat(database) after doctor error = %v", err)
+			}
+			if got := info.Mode().Perm(); got != 0o640 {
+				t.Fatalf("database permissions after doctor = %04o, want 0640", got)
+			}
 		}
 	}
 }

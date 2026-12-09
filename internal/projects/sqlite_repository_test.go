@@ -3,6 +3,7 @@ package projects_test
 import (
 	"context"
 	"path/filepath"
+	"regexp"
 	"testing"
 	"time"
 
@@ -27,7 +28,7 @@ func TestSQLiteRepositoryCreateGetListAndPersist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
-	if created.ID == "" || created.Name != "Alpha Project" || created.Slug != "alpha-project" || created.Status != projects.StatusActive || created.CreatedAt.Location() != time.UTC {
+	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(created.ID) || created.Name != "Alpha Project" || created.Slug != "alpha-project" || created.Status != projects.StatusActive || created.CreatedAt.Location() != time.UTC {
 		t.Fatalf("Create() = %#v", created)
 	}
 	if got, err := repo.Get(ctx, created.ID); err != nil {
@@ -39,6 +40,13 @@ func TestSQLiteRepositoryCreateGetListAndPersist(t *testing.T) {
 		t.Fatalf("List() error = %v", err)
 	} else if len(listed) != 1 || listed[0] != created {
 		t.Fatalf("List() = %#v, want [%#v]", listed, created)
+	}
+	second, err := repo.Create(ctx, "Beta Project", "beta-project")
+	if err != nil {
+		t.Fatalf("Create(second) error = %v", err)
+	}
+	if second.ID == created.ID {
+		t.Fatalf("Create() reused project ID %q", created.ID)
 	}
 
 	if err := db.Close(); err != nil {

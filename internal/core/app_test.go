@@ -43,6 +43,44 @@ func TestDatabaseLockConflictsAcrossProcessesAndReleases(t *testing.T) {
 	}
 }
 
+func TestDatabaseLockCanonicalizesMissingNestedPathUnderSymlink(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	alias := filepath.Join(root, "alias")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, alias); err != nil {
+		t.Skipf("directory symlinks unavailable: %v", err)
+	}
+	viaAlias := filepath.Join(alias, "new", "nested", "nucleus.db")
+	viaReal := filepath.Join(real, "new", "nested", "nucleus.db")
+	canonicalAlias, err := canonicalDatabasePath(viaAlias)
+	if err != nil {
+		t.Fatalf("canonicalDatabasePath(alias path) error = %v", err)
+	}
+	canonicalReal, err := canonicalDatabasePath(viaReal)
+	if err != nil {
+		t.Fatalf("canonicalDatabasePath(real path) error = %v", err)
+	}
+	if canonicalAlias != canonicalReal {
+		t.Fatalf("canonical paths differ: alias %q, real %q", canonicalAlias, canonicalReal)
+	}
+	lock, err := AcquireDatabaseLock(viaAlias)
+	if err != nil {
+		t.Fatalf("AcquireDatabaseLock(alias path) error = %v", err)
+	}
+	defer lock.Close()
+	second, err := AcquireDatabaseLock(viaReal)
+	if err == nil {
+		_ = second.Close()
+		t.Fatal("AcquireDatabaseLock(real path) succeeded while alias path is locked")
+	}
+	if !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("AcquireDatabaseLock(real path) error = %v, want lock conflict", err)
+	}
+}
+
 func TestDatabaseLockHelper(t *testing.T) {
 	if os.Getenv("NUCLEUS_LOCK_HELPER") != "1" {
 		return

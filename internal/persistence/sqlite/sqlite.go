@@ -47,9 +47,6 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return nil, fmt.Errorf("create sqlite directory: %w", err)
 	}
-	if err := os.Chmod(parent, 0o700); err != nil {
-		return nil, fmt.Errorf("secure sqlite directory: %w", err)
-	}
 	file, err := os.OpenFile(absPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("create sqlite database: %w", err)
@@ -61,11 +58,7 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("secure sqlite database: %w", err)
 	}
 
-	urlPath := filepath.ToSlash(absPath)
-	if filepath.VolumeName(absPath) != "" && !strings.HasPrefix(urlPath, "/") {
-		urlPath = "/" + urlPath
-	}
-	dsnURL := &url.URL{Scheme: "file", Path: urlPath}
+	dsnURL := sqliteFileURL(absPath)
 	query := dsnURL.Query()
 	query.Set("_busy_timeout", "5000")
 	query.Set("_foreign_keys", "on")
@@ -82,6 +75,50 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("ping sqlite database: %w", err)
 	}
 	return db, nil
+}
+
+// OpenReadOnly opens an existing local database without creating files or
+// changing permissions or journal mode. It is intended for diagnostic reads.
+func OpenReadOnly(ctx context.Context, path string) (*sql.DB, error) {
+	if err := validateLocalPath(path); err != nil {
+		return nil, err
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve sqlite path: %w", err)
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return nil, fmt.Errorf("inspect sqlite database: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("sqlite database %q is not a regular file", absPath)
+	}
+	dsnURL := sqliteFileURL(absPath)
+	query := dsnURL.Query()
+	query.Set("mode", "ro")
+	query.Set("_busy_timeout", "5000")
+	query.Set("_foreign_keys", "on")
+	dsnURL.RawQuery = query.Encode()
+	db, err := sql.Open("sqlite", dsnURL.String())
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite database read-only: %w", err)
+	}
+	db.SetMaxOpenConns(maxOpenConnections)
+	db.SetMaxIdleConns(maxOpenConnections)
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping sqlite database read-only: %w", err)
+	}
+	return db, nil
+}
+
+func sqliteFileURL(absPath string) *url.URL {
+	urlPath := filepath.ToSlash(absPath)
+	if filepath.VolumeName(absPath) != "" && !strings.HasPrefix(urlPath, "/") {
+		urlPath = "/" + urlPath
+	}
+	return &url.URL{Scheme: "file", Path: urlPath}
 }
 
 func validateLocalPath(path string) error {

@@ -33,8 +33,11 @@ and SQLite is closed. Maintenance commands hold it until their database work is
 closed. Startup defers release immediately after acquisition so validation,
 migration, database, and listener errors all release it.
 
-`doctor` is read-only and does not take the exclusive lifecycle lock. It can
-inspect an initialized database while a server owns the lifecycle lock.
+`doctor` opens the database with SQLite `mode=ro`, does not create or chmod
+database files, and does not change journal mode. It does not take the exclusive
+lifecycle lock, so it can inspect an initialized database while a server owns
+the lifecycle lock. This relies on SQLite's read-only WAL support and may still
+wait up to the configured busy timeout when the database is busy.
 
 ## Consequences
 

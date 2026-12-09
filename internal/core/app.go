@@ -76,17 +76,26 @@ func canonicalDatabasePath(path string) (string, error) {
 		return "", fmt.Errorf("canonical database path: %w", err)
 	}
 	absPath = filepath.Clean(absPath)
-	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
-		absPath = resolved
-	} else if errors.Is(err, os.ErrNotExist) {
-		parent, parentErr := filepath.EvalSymlinks(filepath.Dir(absPath))
-		if parentErr == nil {
-			absPath = filepath.Join(parent, filepath.Base(absPath))
-		} else if !errors.Is(parentErr, os.ErrNotExist) {
-			return "", fmt.Errorf("canonical database directory: %w", parentErr)
+	missing := make([]string, 0, 4)
+	candidate := absPath
+	for {
+		resolved, resolveErr := filepath.EvalSymlinks(candidate)
+		if resolveErr == nil {
+			absPath = resolved
+			break
 		}
-	} else {
-		return "", fmt.Errorf("canonical database path: %w", err)
+		if !errors.Is(resolveErr, os.ErrNotExist) {
+			return "", fmt.Errorf("canonical database path: %w", resolveErr)
+		}
+		parent := filepath.Dir(candidate)
+		if parent == candidate {
+			return "", fmt.Errorf("canonical database path: no existing ancestor for %q", candidate)
+		}
+		missing = append(missing, filepath.Base(candidate))
+		candidate = parent
+	}
+	for i := len(missing) - 1; i >= 0; i-- {
+		absPath = filepath.Join(absPath, missing[i])
 	}
 	if runtime.GOOS == "windows" {
 		absPath = strings.ToLower(absPath)

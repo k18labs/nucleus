@@ -210,7 +210,7 @@ func runDoctor(parent context.Context, args []string, stdout, stderr io.Writer) 
 	} else if !info.Mode().IsRegular() {
 		return fmt.Errorf("inspect database: %q is not a regular file", cfg.Database.Path)
 	}
-	db, err := nucleussqlite.Open(ctx, cfg.Database.Path)
+	db, err := nucleussqlite.OpenReadOnly(ctx, cfg.Database.Path)
 	if err != nil {
 		return err
 	}
