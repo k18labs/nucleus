@@ -103,6 +103,71 @@ func (r *Repository) AppendPlatformAttemptTx(ctx context.Context, tx *sql.Tx, ac
 	return r.append(ctx, tx, "", actor, metadata)
 }
 
+// AppendProjectTx appends an event for an already-resolved project scope to
+// the caller's transaction so the event follows the project mutation.
+func (r *Repository) AppendProjectTx(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope, metadata Metadata) (Event, error) {
+	if r == nil {
+		return Event{}, fmt.Errorf("append project audit event: repository is nil")
+	}
+	if !scope.Valid() {
+		return Event{}, fmt.Errorf("append project audit event: invalid project scope")
+	}
+	if tx == nil {
+		return Event{}, fmt.Errorf("append project audit event: transaction is nil")
+	}
+	actor := scope.Principal()
+	return r.append(ctx, tx, scope.ProjectID(), &actor, metadata)
+}
+
+// AppendProjectAttemptTx appends a project authentication attempt in a
+// caller-owned transaction. actor may be nil for anonymous attempts. A known
+// actor must be active and belong to projectID; project existence for
+// anonymous attempts is enforced by the audit_events foreign key.
+func (r *Repository) AppendProjectAttemptTx(ctx context.Context, tx *sql.Tx, projectID string, actor *identity.Principal, metadata Metadata) (Event, error) {
+	if r == nil {
+		return Event{}, fmt.Errorf("append project attempt: repository is nil")
+	}
+	if tx == nil {
+		return Event{}, fmt.Errorf("append project attempt: transaction is nil")
+	}
+	if projectID == "" {
+		return Event{}, fmt.Errorf("append project attempt: project id is empty")
+	}
+	if actor != nil {
+		if !actor.Valid() {
+			return Event{}, fmt.Errorf("append project attempt: invalid actor")
+		}
+		if err := validateProjectActor(ctx, tx, projectID, *actor); err != nil {
+			return Event{}, err
+		}
+	}
+	return r.append(ctx, tx, projectID, actor, metadata)
+}
+
+func validateProjectActor(ctx context.Context, tx *sql.Tx, projectID string, actor identity.Principal) error {
+	var active bool
+	var err error
+	switch actor.Type() {
+	case identity.PrincipalUser:
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE project_id = ? AND id = ? AND status = 'active')`, projectID, actor.ID()).Scan(&active)
+	case identity.PrincipalOperator:
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM operators AS o
+			JOIN memberships AS m ON m.principal_type = 'operator' AND m.principal_id = o.id
+			WHERE o.id = ? AND o.status = 'active' AND m.project_id = ?
+		)`, actor.ID(), projectID).Scan(&active)
+	default:
+		return fmt.Errorf("append project attempt: unsupported actor type")
+	}
+	if err != nil {
+		return fmt.Errorf("append project attempt: validate actor membership: %w", err)
+	}
+	if !active {
+		return fmt.Errorf("append project attempt: actor is not active in project")
+	}
+	return nil
+}
+
 type execContext interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }

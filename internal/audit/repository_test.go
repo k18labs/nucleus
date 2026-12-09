@@ -164,3 +164,99 @@ func TestPlatformAuditAppendsUseCallerTransaction(t *testing.T) {
 		t.Fatalf("ListPlatform() = %#v, want one unauthenticated event", events)
 	}
 }
+
+func TestProjectAuditAppendsAreTransactionalAndScopeBound(t *testing.T) {
+	ctx := context.Background()
+	db, err := nucleussqlite.Open(ctx, filepath.Join(t.TempDir(), "nucleus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := nucleussqlite.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	for _, projectID := range []string{"project-a", "project-b"} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES(?,?,?,'active',?)`, projectID, projectID, projectID, "2026-12-09T00:00:00Z"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO users(project_id,id,email_normalized,status,created_at) VALUES('project-a','user-a','user@example.test','active','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO roles(project_id,id,name,permissions_json,version) VALUES('project-a','role-a','reader','[]',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO memberships(project_id,principal_type,principal_id,role_id,created_at) VALUES('project-a','user','user-a','role-a','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	user, err := identity.NewPrincipal("user-a", identity.PrincipalUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := identity.NewProjectScope(user, "project-a", "role-a", []string{"audit.read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := audit.NewRepository(db)
+	metadata := audit.Metadata{Action: "auth.register", TargetType: "user", TargetID: "user-a", Outcome: "success", RequestID: "550e8400-e29b-41d4-a716-446655440002"}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event, err := repo.AppendProjectTx(ctx, tx, scope, metadata); err != nil || event.ProjectID != "project-a" {
+		t.Fatalf("AppendProjectTx() = %#v, %v", event, err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM audit_events`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("audit rows after project rollback = %d, err %v; want 0", count, err)
+	}
+	tx, err = db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AppendProjectTx(ctx, tx, scope, metadata); err != nil {
+		t.Fatalf("AppendProjectTx(commit): %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	eventsA, err := repo.ListProject(ctx, scope, 10)
+	if err != nil || len(eventsA) != 1 || eventsA[0].ProjectID != "project-a" {
+		t.Fatalf("ListProject(project-a) = %#v, %v", eventsA, err)
+	}
+	tx, err = db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AppendProjectAttemptTx(ctx, tx, "project-b", &user, metadata); err == nil {
+		_ = tx.Rollback()
+		t.Fatal("AppendProjectAttemptTx accepted a project-a user for project-b")
+	}
+	_ = tx.Rollback()
+	tx, err = db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event, err := repo.AppendProjectAttemptTx(ctx, tx, "project-b", nil, metadata); err != nil || event.ProjectID != "project-b" || event.ActorPresent {
+		t.Fatalf("AppendProjectAttemptTx(anonymous) = %#v, %v", event, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	tx, err = db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AppendProjectAttemptTx(ctx, tx, "missing-project", nil, metadata); err == nil {
+		_ = tx.Rollback()
+		t.Fatal("AppendProjectAttemptTx accepted a missing project")
+	}
+	_ = tx.Rollback()
+	var projectBCount int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM audit_events WHERE project_id = 'project-b'`).Scan(&projectBCount); err != nil || projectBCount != 1 {
+		t.Fatalf("project-b audit rows = %d, err %v; want one anonymous event", projectBCount, err)
+	}
+}
