@@ -31,10 +31,11 @@ const (
 )
 
 var (
-	ErrInvalidCredentials  = errors.New("invalid credentials")
-	ErrInvalidEnrollment   = errors.New("invalid or expired enrollment credential")
-	ErrOperatorNotFound    = errors.New("operator not found")
-	ErrProjectAccessDenied = errors.New("project access denied")
+	ErrInvalidCredentials   = errors.New("invalid credentials")
+	ErrInvalidEnrollment    = errors.New("invalid or expired enrollment credential")
+	ErrOperatorNotFound     = errors.New("operator not found")
+	ErrProjectAccessDenied  = errors.New("project access denied")
+	ErrPlatformAccessDenied = errors.New("platform access denied")
 )
 
 const dummyPassword = "nucleus dummy account verification password"
@@ -139,8 +140,8 @@ func (s *Service) EnrollOperator(ctx context.Context, rawToken, email, password 
 		}
 		return identity.Principal{}, ErrInvalidEnrollment
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO operators(id, normalized_email, password_hash, status, created_at) VALUES (?, ?, ?, 'active', ?)`, operatorID, normalized, passwordHash, formatAuthTime(now)); err != nil {
-		return identity.Principal{}, fmt.Errorf("create operator: %w", err)
+	if err := insertOperator(ctx, tx, operatorID, normalized, passwordHash, identity.PlatformRoleOperator, now); err != nil {
+		return identity.Principal{}, err
 	}
 	if _, err := s.audit.AppendPlatformTx(ctx, tx, platformScope, audit.Metadata{Action: "operator.enroll", TargetType: "operator", TargetID: operatorID, Outcome: "success", RequestID: requestID}); err != nil {
 		return identity.Principal{}, fmt.Errorf("audit operator enrollment: %w", err)
@@ -368,7 +369,12 @@ func (s *Service) ResolveProjectScope(ctx context.Context, authenticated Authent
 // Refresh rotates the refresh credential transactionally. Any replay of a
 // previously consumed token revokes the complete session family.
 func (s *Service) Refresh(ctx context.Context, rawToken string) (Credentials, error) {
-	return s.refresh(ctx, rawToken, "")
+	return s.refresh(ctx, rawToken, "", "")
+}
+
+// RefreshOperator rotates only installation operator sessions.
+func (s *Service) RefreshOperator(ctx context.Context, rawToken string) (Credentials, error) {
+	return s.refresh(ctx, rawToken, identity.PrincipalOperator, "")
 }
 
 // RefreshProject rotates a project user's credential only within its original project.
@@ -376,10 +382,10 @@ func (s *Service) RefreshProject(ctx context.Context, projectID, rawToken string
 	if projectID == "" {
 		return Credentials{}, ErrProjectAccessDenied
 	}
-	return s.refresh(ctx, rawToken, projectID)
+	return s.refresh(ctx, rawToken, identity.PrincipalUser, projectID)
 }
 
-func (s *Service) refresh(ctx context.Context, rawToken, expectedProject string) (Credentials, error) {
+func (s *Service) refresh(ctx context.Context, rawToken string, expectedType identity.PrincipalType, expectedProject string) (Credentials, error) {
 	if s == nil || s.db == nil {
 		return Credentials{}, fmt.Errorf("refresh session: auth service is unavailable")
 	}
@@ -421,7 +427,10 @@ func (s *Service) refresh(ctx context.Context, rawToken, expectedProject string)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("read refresh token: %w", err)
 	}
-	if expectedProject != "" && (!projectID.Valid || projectID.String != expectedProject) {
+	if expectedType == identity.PrincipalOperator && (principalType != string(identity.PrincipalOperator) || projectID.Valid) {
+		return Credentials{}, ErrInvalidCredentials
+	}
+	if expectedType == identity.PrincipalUser && (principalType != string(identity.PrincipalUser) || !projectID.Valid || projectID.String != expectedProject) {
 		return Credentials{}, ErrProjectAccessDenied
 	}
 	if consumedAt.Valid || string(currentRefreshHash) != string(oldHash[:]) {
@@ -557,14 +566,25 @@ func (s *Service) Revoke(ctx context.Context, rawToken string) error {
 
 // DisableOperator disables one platform operator and revokes every session.
 func (s *Service) DisableOperator(ctx context.Context, scope identity.PlatformScope, operatorID string) error {
-	if s == nil || s.db == nil || !scope.Valid() {
-		return fmt.Errorf("disable operator: invalid platform scope")
+	if s == nil || s.db == nil || !scope.HasPermission(identity.PlatformPermissionOperatorManage) {
+		return ErrPlatformAccessDenied
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin operator disable: %w", err)
 	}
 	defer tx.Rollback()
+	if err := lockOperatorWrites(ctx, tx); err != nil {
+		return err
+	}
+	var activeOperator bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM operators WHERE id = ? AND status = 'active' AND platform_role = ?)`,
+		scope.Principal().ID(), identity.PlatformRoleOperator).Scan(&activeOperator); err != nil {
+		return fmt.Errorf("check operator management access: %w", err)
+	}
+	if !activeOperator {
+		return ErrPlatformAccessDenied
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE operators SET status = 'disabled' WHERE id = ? AND status = 'active'`, operatorID)
 	if err != nil {
 		return fmt.Errorf("disable operator: %w", err)

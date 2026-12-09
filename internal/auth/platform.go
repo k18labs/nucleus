@@ -1,0 +1,129 @@
+package auth
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/k18labs/nucleus/internal/audit"
+	"github.com/k18labs/nucleus/internal/identity"
+)
+
+type platformSessionReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// ResolvePlatformScope checks the live operator session and reads the
+// operator's current role. The resulting scope grants no project membership.
+func (s *Service) ResolvePlatformScope(ctx context.Context, authenticated AuthenticatedPrincipal) (identity.PlatformScope, error) {
+	if s == nil || s.db == nil {
+		return identity.PlatformScope{}, ErrInvalidCredentials
+	}
+	return s.resolvePlatformScope(ctx, s.db, authenticated)
+}
+
+func (s *Service) resolvePlatformScope(ctx context.Context, reader platformSessionReader, authenticated AuthenticatedPrincipal) (identity.PlatformScope, error) {
+	if authenticated.sessionID == "" || !authenticated.principal.Valid() ||
+		authenticated.principal.Type() != identity.PrincipalOperator || authenticated.projectID != "" {
+		return identity.PlatformScope{}, ErrInvalidCredentials
+	}
+	var role identity.PlatformRole
+	var expiry string
+	err := reader.QueryRowContext(ctx, `SELECT o.platform_role, s.access_expires_at
+		FROM sessions AS s JOIN operators AS o ON o.id = s.principal_id
+		WHERE s.id = ? AND s.access_hash = ? AND s.principal_id = ?
+		  AND s.principal_type = 'operator' AND s.project_id IS NULL AND s.revoked_at IS NULL
+		  AND o.status = 'active'`, authenticated.sessionID, authenticated.accessHash[:], authenticated.principal.ID()).Scan(&role, &expiry)
+	if errors.Is(err, sql.ErrNoRows) {
+		return identity.PlatformScope{}, ErrInvalidCredentials
+	}
+	if err != nil {
+		return identity.PlatformScope{}, fmt.Errorf("read platform session and role: %w", err)
+	}
+	expires, err := time.Parse(authTimeLayout, expiry)
+	if err != nil || !expires.After(s.now().UTC()) {
+		return identity.PlatformScope{}, ErrInvalidCredentials
+	}
+	scope, err := identity.NewPlatformScopeWithRole(authenticated.principal, role)
+	if err != nil {
+		return identity.PlatformScope{}, ErrPlatformAccessDenied
+	}
+	return scope, nil
+}
+
+// AddOperator creates a platform account and records the actor and target in
+// one transaction. Only a live operator session with management access can add it.
+func (s *Service) AddOperator(ctx context.Context, authenticated AuthenticatedPrincipal, role identity.PlatformRole, email, password string) (identity.Principal, error) {
+	scope, err := s.ResolvePlatformScope(ctx, authenticated)
+	if err != nil {
+		return identity.Principal{}, err
+	}
+	if !scope.HasPermission(identity.PlatformPermissionOperatorManage) {
+		return identity.Principal{}, ErrPlatformAccessDenied
+	}
+	if !role.Valid() {
+		return identity.Principal{}, fmt.Errorf("platform role must be operator or auditor")
+	}
+	normalized, err := NormalizeEmail(email)
+	if err != nil {
+		return identity.Principal{}, err
+	}
+	passwordHash, err := s.passwords.Hash(ctx, password)
+	if err != nil {
+		return identity.Principal{}, err
+	}
+	operatorID, err := newUUID()
+	if err != nil {
+		return identity.Principal{}, err
+	}
+	principal, err := identity.NewPrincipal(operatorID, identity.PrincipalOperator)
+	if err != nil {
+		return identity.Principal{}, err
+	}
+	requestID, err := newUUID()
+	if err != nil {
+		return identity.Principal{}, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return identity.Principal{}, fmt.Errorf("begin operator creation: %w", err)
+	}
+	defer tx.Rollback()
+	if err := lockOperatorWrites(ctx, tx); err != nil {
+		return identity.Principal{}, err
+	}
+	scope, err = s.resolvePlatformScope(ctx, tx, authenticated)
+	if err != nil {
+		return identity.Principal{}, err
+	}
+	if !scope.HasPermission(identity.PlatformPermissionOperatorManage) {
+		return identity.Principal{}, ErrPlatformAccessDenied
+	}
+	if err := insertOperator(ctx, tx, operatorID, normalized, passwordHash, role, s.now().UTC()); err != nil {
+		return identity.Principal{}, err
+	}
+	if _, err := s.audit.AppendPlatformTx(ctx, tx, scope, audit.Metadata{Action: "operator.add", TargetType: "operator", TargetID: operatorID, Outcome: "success", RequestID: requestID}); err != nil {
+		return identity.Principal{}, fmt.Errorf("audit operator creation: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return identity.Principal{}, fmt.Errorf("commit operator creation: %w", err)
+	}
+	return principal, nil
+}
+
+func lockOperatorWrites(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE operators SET status = status WHERE 0`); err != nil {
+		return fmt.Errorf("serialize operator management: %w", err)
+	}
+	return nil
+}
+
+func insertOperator(ctx context.Context, tx *sql.Tx, id, email, passwordHash string, role identity.PlatformRole, createdAt time.Time) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO operators(id, normalized_email, password_hash, status, created_at, platform_role)
+		VALUES (?, ?, ?, 'active', ?, ?)`, id, email, passwordHash, formatAuthTime(createdAt), role); err != nil {
+		return fmt.Errorf("create operator: %w", err)
+	}
+	return nil
+}

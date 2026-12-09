@@ -231,7 +231,11 @@ func TestDisableOperatorRevokesAllSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	platformScope, err := identity.NewPlatformScope(principal)
+	authenticated, err := service.ValidateAccess(ctx, credentials.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	platformScope, err := service.ResolvePlatformScope(ctx, authenticated)
 	if err != nil {
 		t.Fatal(err)
 	}

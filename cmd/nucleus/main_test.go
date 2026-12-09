@@ -252,7 +252,7 @@ func TestDoctorRejectsCatalogAndReferenceDamage(t *testing.T) {
 	for _, tc := range []struct{ name, damage, check string }{
 		{"checksum", "UPDATE schema_migrations SET checksum=x'00' WHERE version=1", "SELECT count(*) FROM schema_migrations WHERE version=1 AND checksum=x'00'"},
 		{"unknown", "UPDATE schema_migrations SET version=100 WHERE version=3", "SELECT count(*) FROM schema_migrations WHERE version=100"},
-		{"pending", "DELETE FROM schema_migrations WHERE version=3", "SELECT count(*) FROM schema_migrations WHERE version=2 AND NOT EXISTS(SELECT 1 FROM schema_migrations WHERE version=3)"},
+		{"pending", "DELETE FROM schema_migrations WHERE version=4", "SELECT count(*) FROM schema_migrations WHERE version=3 AND NOT EXISTS(SELECT 1 FROM schema_migrations WHERE version=4)"},
 		{"reference", `INSERT INTO roles(project_id,id,name,permissions_json,version) VALUES('absent','r','r','[]',1)`, "SELECT count(*) FROM pragma_foreign_key_check"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

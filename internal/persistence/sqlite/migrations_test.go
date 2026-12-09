@@ -193,8 +193,8 @@ func TestMigrateAppliesCoreSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 3 {
-		t.Fatalf("migration count = %d, want 3", count)
+	if count != 4 {
+		t.Fatalf("migration count = %d, want 4", count)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO projects (id, slug, name, status, created_at) VALUES (?, ?, ?, ?, ?)`, "id", "core", "Core", "active", "2026-12-08T00:00:00Z"); err != nil {
 		t.Fatalf("core projects schema unavailable: %v", err)

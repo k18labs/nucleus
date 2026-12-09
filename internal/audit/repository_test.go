@@ -79,7 +79,7 @@ func TestRepositorySupportsPlatformEventsAndBoundsMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	platformScope, err := identity.NewPlatformScope(operator)
+	platformScope, err := identity.NewPlatformScopeWithRole(operator, identity.PlatformRoleAuditor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestPlatformAuditAppendsUseCallerTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	platformScope, err := identity.NewPlatformScope(operator)
+	platformScope, err := identity.NewPlatformScopeWithRole(operator, identity.PlatformRoleAuditor)
 	if err != nil {
 		t.Fatal(err)
 	}

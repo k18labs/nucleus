@@ -93,15 +93,68 @@ func (s ProjectScope) Valid() bool {
 	return s.principal.Valid() && s.projectID != "" && len(s.roleIDs) > 0
 }
 
+type PlatformRole string
+
+const (
+	PlatformRoleOperator PlatformRole = "operator"
+	PlatformRoleAuditor  PlatformRole = "auditor"
+)
+
+func (r PlatformRole) Valid() bool {
+	return r == PlatformRoleOperator || r == PlatformRoleAuditor
+}
+
+const (
+	PlatformPermissionAuditRead      = "audit.read"
+	PlatformPermissionHealthRead     = "health.read"
+	PlatformPermissionOperatorManage = "operator.manage"
+	PlatformPermissionProjectCreate  = "project.create"
+	PlatformPermissionProjectAdopt   = "project.adopt"
+)
+
 // PlatformScope identifies an authenticated platform operator. It conveys no
 // implicit project membership or data access.
-type PlatformScope struct{ principal Principal }
+type PlatformScope struct {
+	principal Principal
+	role      PlatformRole
+}
 
+// NewPlatformScope constructs an identity for audit attribution. It grants no
+// permissions.
 func NewPlatformScope(principal Principal) (PlatformScope, error) {
 	if !principal.Valid() || principal.Type() != PrincipalOperator {
 		return PlatformScope{}, fmt.Errorf("platform scope requires an authenticated operator")
 	}
 	return PlatformScope{principal: principal}, nil
+}
+
+// NewPlatformScopeWithRole constructs a scope using a role resolved by auth.
+func NewPlatformScopeWithRole(principal Principal, role PlatformRole) (PlatformScope, error) {
+	if !role.Valid() {
+		return PlatformScope{}, fmt.Errorf("unsupported platform role")
+	}
+	scope, err := NewPlatformScope(principal)
+	if err != nil {
+		return PlatformScope{}, err
+	}
+	scope.role = role
+	return scope, nil
+}
+
+func (s PlatformScope) Role() PlatformRole { return s.role }
+
+func (s PlatformScope) HasPermission(permission string) bool {
+	if !s.Valid() || !s.role.Valid() {
+		return false
+	}
+	switch permission {
+	case PlatformPermissionAuditRead, PlatformPermissionHealthRead:
+		return true
+	case PlatformPermissionOperatorManage, PlatformPermissionProjectCreate, PlatformPermissionProjectAdopt:
+		return s.role == PlatformRoleOperator
+	default:
+		return false
+	}
 }
 
 func (s PlatformScope) Principal() Principal { return s.principal }

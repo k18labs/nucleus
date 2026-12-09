@@ -43,7 +43,6 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if stdin == nil {
 		stdin = strings.NewReader("")
 	}
-	_ = stdin
 	if stdout == nil {
 		stdout = io.Discard
 	}
@@ -67,6 +66,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		err = runMigrate(ctx, args[1:], stdout, stderr)
 	case "doctor":
 		err = runDoctor(ctx, args[1:], stdout, stderr)
+	case "operator":
+		err = runOperator(ctx, args[1:], stdin, stdout, stderr, terminalPasswordReader(stdin))
 	case "serve":
 		err = runServe(ctx, args[1:], stdout, stderr)
 	default:
@@ -86,7 +87,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: nucleus <command> [options]")
-	fmt.Fprintln(w, "Commands: init, migrate, doctor, serve, version")
+	fmt.Fprintln(w, "Commands: init, migrate, doctor, operator, serve, version")
 }
 
 func commandFlags(name string, args []string, stderr io.Writer) (string, error) {
@@ -99,7 +100,11 @@ func commandFlags(name string, args []string, stderr io.Writer) (string, error) 
 	if flags.NArg() != 0 {
 		return "", fmt.Errorf("%s: unexpected argument %q", name, flags.Arg(0))
 	}
-	absConfig, err := filepath.Abs(*configPath)
+	return resolveConfigPath(*configPath)
+}
+
+func resolveConfigPath(configPath string) (string, error) {
+	absConfig, err := filepath.Abs(configPath)
 	if err != nil {
 		return "", fmt.Errorf("resolve config path: %w", err)
 	}
@@ -156,10 +161,14 @@ func runInit(parent context.Context, args []string, stdout, stderr io.Writer) (e
 			return err
 		}
 	}
-	tokenPath := filepath.Join(filepath.Dir(cfg.Database.Path), "bootstrap.token")
+	tokenPath := bootstrapTokenPath(cfg)
 	expires, err := bootstrap.Ensure(ctx, db, tokenPath, bootstrapLifetime)
 	if err != nil {
 		return err
+	}
+	if expires.IsZero() {
+		fmt.Fprintln(stdout, "init: ok; operator enrollment is closed")
+		return nil
 	}
 	fmt.Fprintf(stdout, "init: ok; enrollment file %s expires %s\n", tokenPath, expires.UTC().Format(time.RFC3339Nano))
 	return nil

@@ -235,8 +235,8 @@ func (r *Repository) ListProject(ctx context.Context, scope identity.ProjectScop
 }
 
 func (r *Repository) ListPlatform(ctx context.Context, scope identity.PlatformScope, limit int) ([]Event, error) {
-	if !scope.Valid() {
-		return nil, fmt.Errorf("list platform audit events: invalid platform scope")
+	if !scope.HasPermission(identity.PlatformPermissionAuditRead) {
+		return nil, fmt.Errorf("list platform audit events: platform audit permission required")
 	}
 	return r.list(ctx, "", true, limit)
 }
