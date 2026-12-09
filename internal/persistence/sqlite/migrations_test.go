@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func TestOpenConfiguresFileBackedSQLite(t *testing.T) {
@@ -194,8 +195,8 @@ func TestMigrateAppliesCoreSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 18 {
-		t.Fatalf("migration count = %d, want 18", count)
+	if count != 19 {
+		t.Fatalf("migration count = %d, want 19", count)
 	}
 	for _, table := range []string{"outbox_sequence", "outbox", "record_tombstones", "outbox_legacy_delete_cutover", "outbox_replay_checkpoints", "outbox_replay_checkpoint_context"} {
 		var present int
@@ -257,14 +258,14 @@ func TestReplayCheckpointMigrationRollbackRetriesWithOriginalSourceVersion(t *te
 			if _, err := db.ExecContext(ctx, `INSERT INTO outbox_sequence(project_id,last_sequence,last_event_id) VALUES('retry-project',4,'retry-head')`); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.ExecContext(ctx, `CREATE TRIGGER inject_v18_failure BEFORE INSERT ON schema_migrations WHEN NEW.version=18 BEGIN SELECT RAISE(ABORT,'injected checkpoint migration failure'); END`); err != nil {
+			if _, err := db.ExecContext(ctx, `CREATE TRIGGER inject_v19_failure BEFORE INSERT ON schema_migrations WHEN NEW.version=19 BEGIN SELECT RAISE(ABORT,'injected checkpoint migration failure'); END`); err != nil {
 				t.Fatal(err)
 			}
 			if err := Migrate(ctx, db); err == nil {
-				t.Fatal("Migrate succeeded despite injected version-18 failure")
+				t.Fatal("Migrate succeeded despite injected version-19 failure")
 			}
 			var migrationCount, checkpointTableCount int
-			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations WHERE version=18`).Scan(&migrationCount); err != nil {
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations WHERE version=19`).Scan(&migrationCount); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='outbox_replay_checkpoints'`).Scan(&checkpointTableCount); err != nil {
@@ -277,7 +278,7 @@ func TestReplayCheckpointMigrationRollbackRetriesWithOriginalSourceVersion(t *te
 			if migrationCount != 0 || checkpointTableCount != 0 || highestVersion != sourceVersion {
 				t.Fatalf("failed migration left partial state: migration rows=%d checkpoint table=%d highest schema=%d; want source %d", migrationCount, checkpointTableCount, highestVersion, sourceVersion)
 			}
-			if _, err := db.ExecContext(ctx, `DROP TRIGGER inject_v18_failure`); err != nil {
+			if _, err := db.ExecContext(ctx, `DROP TRIGGER inject_v19_failure`); err != nil {
 				t.Fatal(err)
 			}
 			if err := Migrate(ctx, db); err != nil {
@@ -302,8 +303,14 @@ func TestReplayCheckpointMigrationRollbackRetriesWithOriginalSourceVersion(t *te
 				if checkpoint != 4 || checkpointCount != 1 {
 					t.Fatalf("schema-%d retry checkpoint=%d rows=%d, want head 4 and one row", sourceVersion, checkpoint, checkpointCount)
 				}
-			} else if checkpointCount != 0 {
-				t.Fatalf("schema-%d retry created %d checkpoints, want none", sourceVersion, checkpointCount)
+			} else {
+				var checkpoint int64
+				if err := db.QueryRowContext(ctx, `SELECT sequence FROM outbox_replay_checkpoints WHERE project_id='retry-project'`).Scan(&checkpoint); err != nil {
+					t.Fatal(err)
+				}
+				if checkpoint != 0 || checkpointCount != 1 {
+					t.Fatalf("schema-%d retry checkpoint=%d rows=%d, want epoch floor 0 and one row", sourceVersion, checkpoint, checkpointCount)
+				}
 			}
 		})
 	}
@@ -366,8 +373,18 @@ func TestSchema17MigrationBackfillsEveryProjectHead(t *testing.T) {
 		}
 	}
 	for _, project := range []string{"eventful-a", "eventful-b"} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO collections(id,project_id,name,schema_json,schema_version,created_at) VALUES(?,?,'items','{"fields":{}}',1,'2000-01-01T00:00:00Z')`, project+"-items", project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, project := range []string{"eventful-a", "eventful-b"} {
 		if _, err := db.ExecContext(ctx, `INSERT INTO outbox_sequence(project_id,last_sequence,last_event_id) VALUES(?,2,'event-head')`, project); err != nil {
 			t.Fatal(err)
+		}
+		for sequence, eventID := range []string{"11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"} {
+			if _, err := db.ExecContext(ctx, `INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES(?,?,?,'record.updated',?,'row',1,'2000-01-01T00:00:00.000000000Z')`, project, sequence+1, eventID, project+"-items"); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	if err := Migrate(ctx, db); err != nil {
@@ -384,38 +401,111 @@ func TestSchema17MigrationBackfillsEveryProjectHead(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT source_schema_version FROM outbox_replay_checkpoint_context WHERE singleton=1`).Scan(&sourceVersion); err != nil || sourceVersion != 17 {
 		t.Fatalf("schema-17 upgrade source version=%d, err=%v", sourceVersion, err)
 	}
+	for project, want := range map[string]int64{"eventful-a": 2, "eventful-b": 2, "empty": 0} {
+		var got int64
+		if err := db.QueryRowContext(ctx, `SELECT sequence FROM outbox_replay_checkpoints WHERE project_id=?`, project).Scan(&got); err != nil || got != want {
+			t.Fatalf("schema-17 checkpoint %s=%d err=%v, want epoch sequence %d", project, got, err, want)
+		}
+	}
 }
 
-func TestSchema16TombstoneUpgradeDoesNotCreateReplayCheckpoint(t *testing.T) {
+func TestSchema16TombstoneUpgradeCheckpointsOnlyPreEpochHistory(t *testing.T) {
 	ctx := context.Background()
 	db := openDatabase(t)
 	if err := migrate(ctx, db, migrationFSThrough(t, 16)); err != nil {
 		t.Fatalf("migrate to schema 16: %v", err)
 	}
+	var epochText string
+	if err := db.QueryRowContext(ctx, `SELECT applied_at FROM schema_migrations WHERE version=16`).Scan(&epochText); err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := time.Parse(time.RFC3339Nano, epochText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epochExact := epoch.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	epochAfter := epoch.Add(time.Nanosecond).UTC().Format("2006-01-02T15:04:05.000000000Z")
 	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES('schema16','schema16','Schema 16','active','2026-12-09T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO collections(id,project_id,name,schema_json,schema_version,created_at) VALUES('schema16-items','schema16','items','{"fields":{}}',1,'2026-12-09T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO outbox_sequence(project_id,last_sequence,last_event_id) VALUES('schema16',2,'delete-event')`); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO outbox_sequence(project_id,last_sequence,last_event_id) VALUES('schema16',3,'33333333-3333-4333-8333-333333333333')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES('schema16',1,'create-event','record.created','schema16-items','owned-row',1,'2026-12-09T00:00:00Z'),('schema16',2,'delete-event','record.deleted','schema16-items','owned-row',2,'2026-12-09T00:00:01Z')`); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES('schema16',1,'11111111-1111-4111-8111-111111111111','record.created','schema16-items','owned-row',1,'2000-01-01T00:00:00.000000000Z'),('schema16',2,'22222222-2222-4222-8222-222222222222','record.updated','schema16-items','owned-row',2,?),('schema16',3,'33333333-3333-4333-8333-333333333333','record.deleted','schema16-items','owned-row',2,?)`, epochExact, epochAfter); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO record_tombstones(project_id,collection_id,record_id,record_version,data_json,deleted_at) VALUES('schema16','schema16-items','owned-row',2,'{}','2026-12-09T00:00:01Z')`); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO record_tombstones(project_id,collection_id,record_id,record_version,data_json,deleted_at) VALUES('schema16','schema16-items','owned-row',2,'{}',?)`, epochAfter); err != nil {
 		t.Fatal(err)
 	}
 	if err := Migrate(ctx, db); err != nil {
 		t.Fatalf("upgrade populated schema 16: %v", err)
 	}
-	var count int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM outbox_replay_checkpoints WHERE project_id='schema16'`).Scan(&count); err != nil {
+	var checkpoint int64
+	if err := db.QueryRowContext(ctx, `SELECT sequence FROM outbox_replay_checkpoints WHERE project_id='schema16'`).Scan(&checkpoint); err != nil {
 		t.Fatal(err)
 	}
-	if count != 0 {
-		t.Fatalf("schema-16 tombstone-complete project acquired a replay checkpoint (%d rows), want normal replay", count)
+	if checkpoint != 2 {
+		t.Fatalf("schema-16 checkpoint=%d, want inclusive epoch boundary 2 and post-epoch replay at 3", checkpoint)
+	}
+}
+
+func TestStagedSchema15To16CheckpointIgnoresPrivateEventType(t *testing.T) {
+	ctx := context.Background()
+	db := openDatabase(t)
+	if err := migrate(ctx, db, migrationFSThrough(t, 15)); err != nil {
+		t.Fatalf("migrate to schema 15: %v", err)
+	}
+	for _, history := range []struct{ project, eventType string }{{"staged-update", "record.updated"}, {"staged-delete", "record.deleted"}} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES(?,?,?,'active','2000-01-01T00:00:00Z')`, history.project, history.project, history.project); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO collections(id,project_id,name,schema_json,schema_version,created_at) VALUES(?,?,'items','{"fields":{}}',1,'2000-01-01T00:00:00Z')`, history.project+"-items", history.project); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO outbox_sequence(project_id,last_sequence,last_event_id) VALUES(?,2,'22222222-2222-4222-8222-222222222222')`, history.project); err != nil {
+			t.Fatal(err)
+		}
+		for sequence, eventType := range []string{"record.created", history.eventType} {
+			eventID := []string{"11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"}[sequence]
+			if _, err := db.ExecContext(ctx, `INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES(?,?,?,?,?,'private-row',1,'2000-01-01T00:00:00.000000000Z')`, history.project, sequence+1, eventID, eventType, history.project+"-items"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := migrate(ctx, db, migrationFSThrough(t, 16)); err != nil {
+		t.Fatalf("stage upgrade at schema 16: %v", err)
+	}
+	var epochText string
+	if err := db.QueryRowContext(ctx, `SELECT applied_at FROM schema_migrations WHERE version=16`).Scan(&epochText); err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := time.Parse(time.RFC3339Nano, epochText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boundary := epoch.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	for _, project := range []string{"staged-update", "staged-delete"} {
+		if _, err := db.ExecContext(ctx, `UPDATE outbox_sequence SET last_sequence=4,last_event_id='44444444-4444-4444-8444-444444444444' WHERE project_id=?`, project); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES(?,3,'33333333-3333-4333-8333-333333333333','record.updated',?,'boundary-row',1,?),(?,4,'44444444-4444-4444-8444-444444444444','record.created',?,'post-epoch-row',1,?)`, project, project+"-items", boundary, project, project+"-items", epoch.Add(time.Nanosecond).UTC().Format("2006-01-02T15:04:05.000000000Z")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatalf("complete staged upgrade: %v", err)
+	}
+	var updateCheckpoint, deleteCheckpoint int64
+	for project, target := range map[string]*int64{"staged-update": &updateCheckpoint, "staged-delete": &deleteCheckpoint} {
+		if err := db.QueryRowContext(ctx, `SELECT sequence FROM outbox_replay_checkpoints WHERE project_id=?`, project).Scan(target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if updateCheckpoint != 3 || deleteCheckpoint != updateCheckpoint {
+		t.Fatalf("staged schema-16 epoch depends on private event type: update=%d delete=%d, want both 3 (epoch inclusive, post-epoch seq4 replayed)", updateCheckpoint, deleteCheckpoint)
 	}
 }
 

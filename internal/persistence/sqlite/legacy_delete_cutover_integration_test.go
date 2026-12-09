@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -297,6 +298,251 @@ func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(
 	_ = postCutoverRecord
 	if frame, err := readCutoverFrameMaybe(freshConn, 30*time.Millisecond); err == nil {
 		t.Fatalf("post-cutover subscription received an unnecessary legacy cue: %v", frame)
+	}
+}
+
+func TestStagedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t *testing.T) {
+	buildTrace := func(t *testing.T, privateEvent outbox.EventType) []map[string]any {
+		t.Helper()
+		ctx := context.Background()
+		path := filepath.Join(t.TempDir(), "paired-history.db")
+		db, err := Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := migrate(ctx, db, migrationFSThrough(t, 15)); err != nil {
+			t.Fatalf("create pre-tombstone schema: %v", err)
+		}
+		passwords, err := auth.NewPasswordManager(auth.PasswordParams{MemoryKiB: 8 * 1024, Iterations: 1, Threads: 1}, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		login, err := auth.NewService(db, passwords)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bootstrapPath := filepath.Join(t.TempDir(), "bootstrap.token")
+		if _, err := bootstrap.Ensure(ctx, db, bootstrapPath, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		bootstrapToken, err := os.ReadFile(bootstrapPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := login.EnrollOperator(ctx, string(bootstrapToken), "paired-owner@example.test", cutoverTestPassword); err != nil {
+			t.Fatal(err)
+		}
+		ownerCredentials, err := login.AuthenticateOperator(ctx, "paired-owner@example.test", cutoverTestPassword)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownerPrincipal, err := login.ValidateAccess(ctx, ownerCredentials.AccessToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		platform, err := login.ResolvePlatformScope(ctx, ownerPrincipal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		project, err := admin.NewService(db, login).CreateProject(ctx, platform, "Paired history", "paired-history")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownerScope, err := login.ResolveProjectScope(ctx, ownerPrincipal, project.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		adminService := admin.NewService(db, login)
+		invitation, err := adminService.CreateInvitation(ctx, ownerScope, "paired-viewer@example.test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := login.CompleteInvitation(ctx, project.ID, invitation.Token, cutoverTestPassword); err != nil {
+			t.Fatal(err)
+		}
+		if err := adminService.GrantRole(ctx, ownerScope, identity.PrincipalUser, invitation.UserID, "application user"); err != nil {
+			t.Fatal(err)
+		}
+		viewerCredentials, err := login.AuthenticateUser(ctx, project.ID, "paired-viewer@example.test", cutoverTestPassword)
+		if err != nil {
+			t.Fatal(err)
+		}
+		viewerPrincipal, err := login.ValidateAccess(ctx, viewerCredentials.AccessToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		viewerScope, err := login.ResolveProjectScope(ctx, viewerPrincipal, project.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records := database.NewSQLiteRepository(db)
+		collection, err := records.CreateCollection(ctx, ownerScope, "paired-items", database.CollectionSchema{Fields: map[string]database.Field{
+			"owner": {Type: database.FieldTypeString, Required: true}, "label": {Type: database.FieldTypeString, Required: true},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE collections SET id='paired-items' WHERE project_id=? AND id=?`, project.ID, collection.ID); err != nil {
+			t.Fatal(err)
+		}
+		collection.ID = "paired-items"
+		if _, err := db.ExecContext(ctx, `INSERT INTO policies(project_id,id,collection_id,resource_type,action,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),?,'record','record.read','allow','{"op":"eq","field":"record.owner","compare_field":"principal.id"}',1,?)`, project.ID, collection.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+		create := func(scope identity.ProjectScope, owner, label string) database.Record {
+			t.Helper()
+			record, createErr := records.CreateRecord(ctx, scope, collection.ID, map[string]json.RawMessage{
+				"owner": json.RawMessage(`"` + owner + `"`), "label": json.RawMessage(`"` + label + `"`),
+			})
+			if createErr != nil {
+				t.Fatal(createErr)
+			}
+			return record
+		}
+		cursorRow := create(viewerScope, viewerPrincipal.Principal().ID(), "visible-cursor")
+		cursorEvent := legacyLatestEvent(t, db, ownerScope)
+		const sharedCursor = "11111111-1111-4111-8111-111111111111"
+		if _, err := db.ExecContext(ctx, `UPDATE outbox SET event_id=? WHERE project_id=? AND sequence=1`, sharedCursor, project.ID); err != nil {
+			t.Fatal(err)
+		}
+		if cursorEvent.Sequence != 1 || cursorRow.ID == "" {
+			t.Fatalf("paired history cursor sequence=%d row=%s, want visible sequence 1", cursorEvent.Sequence, cursorRow.ID)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO records(project_id,collection_id,id,data_json,version,created_at,updated_at) VALUES(?,?, 'private-row', ?,1,'2000-01-01T00:00:00.000000000Z','2000-01-01T00:00:00.000000000Z')`, project.ID, collection.ID, `{"owner":"`+ownerPrincipal.Principal().ID()+`","label":"private"}`); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		version := int64(2)
+		if privateEvent == outbox.EventRecordUpdated {
+			if _, err := tx.ExecContext(ctx, `UPDATE records SET data_json=?,version=2 WHERE project_id=? AND collection_id=? AND id='private-row'`, `{"owner":"`+ownerPrincipal.Principal().ID()+`","label":"private updated"}`, project.ID, collection.ID); err != nil {
+				_ = tx.Rollback()
+				t.Fatal(err)
+			}
+		} else {
+			version = 1
+			if _, err := tx.ExecContext(ctx, `DELETE FROM records WHERE project_id=? AND collection_id=? AND id='private-row'`, project.ID, collection.ID); err != nil {
+				_ = tx.Rollback()
+				t.Fatal(err)
+			}
+		}
+		if err := outbox.AppendRecordTx(ctx, tx, ownerScope, collection.ID, "private-row", privateEvent, version); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		_ = create(viewerScope, viewerPrincipal.Principal().ID(), "visible-before-cutover")
+		if _, err := db.ExecContext(ctx, `UPDATE outbox SET created_at='2000-01-01T00:00:00.000000000Z' WHERE project_id=?`, project.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := migrate(ctx, db, migrationFSThrough(t, 16)); err != nil {
+			t.Fatalf("stage populated schema-15 database at schema 16: %v", err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		db, err = Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if err := Migrate(ctx, db); err != nil {
+			t.Fatalf("complete schema-16 to current upgrade: %v", err)
+		}
+		var checkpoint int64
+		if err := db.QueryRowContext(ctx, `SELECT sequence FROM outbox_replay_checkpoints WHERE project_id=?`, project.ID).Scan(&checkpoint); err != nil || checkpoint != 3 {
+			t.Fatalf("staged history checkpoint=%d err=%v, want pre-0016 head 3", checkpoint, err)
+		}
+
+		login, err = auth.NewService(db, passwords)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tickets, err := realtime.NewTickets(login, realtime.TicketConfig{TTL: 30 * time.Second, GlobalLimit: 8, PerSessionLimit: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := realtime.DefaultConfig()
+		cfg.PollInterval = 10 * time.Millisecond
+		cfg.IdentityCheckInterval = time.Minute
+		hub, err := realtime.NewHub(login, database.NewService(database.NewSQLiteRepository(db), policy.NewSQLiteRepository(db)), outbox.NewSQLiteRepository(db), projects.NewSQLiteRepository(db), tickets, cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runCtx, cancelRun := context.WithCancel(ctx)
+		defer cancelRun()
+		go func() { _ = hub.Run(runCtx) }()
+		handler, err := websocket.New(tickets, hub, "https://paired.example.test", 16<<10, 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewServer(handler)
+		defer server.Close()
+		defer func() { _ = handler.Close(context.Background()) }()
+		ticket, err := tickets.Issue(ctx, viewerCredentials.AccessToken, project.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, _, err := ws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), &ws.DialOptions{
+			HTTPHeader:   http.Header{"Origin": []string{"https://paired.example.test"}},
+			Subprotocols: []string{"nucleus.v1", "nucleus.auth." + ticket.Value},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ws.StatusNormalClosure, "test complete")
+		request, _ := json.Marshal(map[string]string{"type": "subscribe", "request_id": "same-request", "subscription_id": "same-subscription", "collection_id": collection.ID, "cursor": sharedCursor})
+		if err := conn.Write(ctx, ws.MessageText, request); err != nil {
+			t.Fatal(err)
+		}
+		ack := readCutoverFrame(t, conn, 5*time.Second)
+		cue := readCutoverFrame(t, conn, 5*time.Second)
+		if ack["type"] != "subscribed" || ack["event_id"] != sharedCursor || ack["sequence"] != float64(1) {
+			t.Fatalf("staged upgrade cursor acknowledgement: %v", ack)
+		}
+		if cue["type"] != "resync_required" || cue["event_id"] != nil || cue["sequence"] != nil || cue["resource_id"] != nil || cue["collection_id"] != nil {
+			t.Fatalf("staged upgrade cue exposed hidden event data: %v", cue)
+		}
+		tx, err = db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		postData := `{"owner":"` + viewerPrincipal.Principal().ID() + `","label":"visible-after-epoch"}`
+		if _, err := tx.ExecContext(ctx, `INSERT INTO records(project_id,collection_id,id,data_json,version,created_at,updated_at) VALUES(?,?,'visible-after',?,1,'2026-12-09T00:00:00.000000000Z','2026-12-09T00:00:00.000000000Z')`, project.ID, collection.ID, postData); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := outbox.AppendRecordTx(ctx, tx, ownerScope, collection.ID, "visible-after", outbox.EventRecordCreated, 1); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		const sharedPostID = "44444444-4444-4444-8444-444444444444"
+		if _, err := tx.ExecContext(ctx, `UPDATE outbox SET event_id=? WHERE project_id=? AND sequence=4`, sharedPostID, project.ID); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE outbox_sequence SET last_event_id=? WHERE project_id=?`, sharedPostID, project.ID); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		postFrame := readCutoverFrame(t, conn, 5*time.Second)
+		if postFrame["type"] != "event" || postFrame["event_type"] != string(outbox.EventRecordCreated) || postFrame["event_id"] != sharedPostID || postFrame["sequence"] != float64(4) || postFrame["collection_id"] != collection.ID || postFrame["resource_id"] != "visible-after" {
+			t.Fatalf("post-epoch shared visible event frame: %v", postFrame)
+		}
+		return []map[string]any{ack, cue, postFrame}
+	}
+
+	updateTrace := buildTrace(t, outbox.EventRecordUpdated)
+	deleteTrace := buildTrace(t, outbox.EventRecordDeleted)
+	if !reflect.DeepEqual(updateTrace, deleteTrace) {
+		t.Fatalf("decoded peer frames differ between private update and delete histories:\nupdate: %v\ndelete: %v", updateTrace, deleteTrace)
 	}
 }
 

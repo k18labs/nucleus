@@ -1,0 +1,1 @@
+ALTER TABLE outbox_replay_checkpoint_context ADD COLUMN schema16_epoch_at TEXT;

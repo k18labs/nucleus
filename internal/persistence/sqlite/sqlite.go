@@ -193,6 +193,11 @@ func migrate(ctx context.Context, db *sql.DB, migrationFS fs.FS) error {
 				return fmt.Errorf("initialize replay checkpoint migration context: %w", err)
 			}
 		}
+		if m.version == 19 {
+			if err := rebuildReplayCheckpointsFromSchemaEpoch(ctx, tx); err != nil {
+				return fmt.Errorf("rebuild replay checkpoints from schema epoch: %w", err)
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, checksum, applied_at) VALUES (?, ?, ?)`, m.version, m.checksum[:], time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			return fmt.Errorf("record migration %s: %w", m.name, err)
 		}
@@ -211,13 +216,57 @@ func initializeReplayCheckpoints(ctx context.Context, tx *sql.Tx, sourceVersion 
 	// migration-time history. An already-intermediate schema-17 database is
 	// upgraded conservatively because its previous migration used a private
 	// delete-derived boundary. Schema 16 can replay retained deletes from its
-	// tombstones and therefore receives no checkpoint.
+	// tombstones; migration 0019 rebuilds its checkpoint at the durable
+	// schema-16 migration epoch so pre-epoch history receives one safe snapshot
+	// cue while post-epoch tombstoned events remain replayable.
 	if sourceVersion > 15 && sourceVersion < 17 {
 		return nil
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO outbox_replay_checkpoints(project_id,sequence)
 		SELECT projects.id, COALESCE(outbox_sequence.last_sequence,0)
 		FROM projects LEFT JOIN outbox_sequence ON outbox_sequence.project_id=projects.id`)
+	return err
+}
+
+func rebuildReplayCheckpointsFromSchemaEpoch(ctx context.Context, tx *sql.Tx) error {
+	var sourceVersion int
+	if err := tx.QueryRowContext(ctx, `SELECT source_schema_version FROM outbox_replay_checkpoint_context WHERE singleton=1`).Scan(&sourceVersion); err != nil {
+		return fmt.Errorf("read persisted source schema version: %w", err)
+	}
+	var epochText string
+	if err := tx.QueryRowContext(ctx, `SELECT applied_at FROM schema_migrations WHERE version=16`).Scan(&epochText); err != nil {
+		return fmt.Errorf("read schema-16 migration epoch: %w", err)
+	}
+	epoch, err := time.Parse(time.RFC3339Nano, epochText)
+	if err != nil {
+		return fmt.Errorf("parse schema-16 migration epoch: %w", err)
+	}
+	epoch = epoch.UTC()
+	// Outbox timestamps use a fixed-width nanosecond layout, so a normalized
+	// epoch can be compared lexically without losing sub-microsecond ordering.
+	epochKey := epoch.Format("2006-01-02T15:04:05.000000000Z")
+	if _, err := tx.ExecContext(ctx, `UPDATE outbox_replay_checkpoint_context SET schema16_epoch_at=? WHERE singleton=1`, epochKey); err != nil {
+		return fmt.Errorf("persist schema-16 replay epoch: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM outbox_replay_checkpoints`); err != nil {
+		return fmt.Errorf("clear intermediate replay checkpoints: %w", err)
+	}
+	if sourceVersion == 0 {
+		return nil
+	}
+	if sourceVersion <= 15 {
+		_, err := tx.ExecContext(ctx, `INSERT INTO outbox_replay_checkpoints(project_id,sequence)
+			SELECT projects.id, COALESCE(outbox_sequence.last_sequence,0)
+			FROM projects LEFT JOIN outbox_sequence ON outbox_sequence.project_id=projects.id`)
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO outbox_replay_checkpoints(project_id,sequence)
+		SELECT projects.id,
+			max(COALESCE(outbox_sequence.pruned_through,0), COALESCE((
+				SELECT max(event.sequence) FROM outbox AS event
+				WHERE event.project_id=projects.id AND event.created_at<=?
+			),0))
+		FROM projects LEFT JOIN outbox_sequence ON outbox_sequence.project_id=projects.id`, epochKey)
 	return err
 }
 

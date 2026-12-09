@@ -2,7 +2,7 @@
 
 ## Scope
 
-Carry forward the Important privacy finding from `review-361e3f8..d698e84-report.md`: a migration recovery cue selected or positioned by retained delete events reveals private activity. Task 3 replaces the delete-dependent boundary with a migration-time replay checkpoint independent of event type, while preserving schema-15 stale-snapshot recovery and normal schema-16 tombstone replay.
+Carry forward the Important privacy finding from `review-361e3f8..d698e84-report.md`: a migration recovery cue selected or positioned by retained delete events reveals private activity. The initial Task 3 commit replaced the delete-dependent boundary with a migration-time replay checkpoint independent of event type. Follow-up review found a staged schema-15 → schema-16 → schema-18 gap: migration 0016 creates tombstone storage without backfilling earlier deletes. The follow-up extends the migration epoch to source-16/17 databases and adds actual populated-upgrade WebSocket frame comparisons.
 
 ## Test-first red evidence
 
@@ -84,4 +84,38 @@ aaa095988ea77f6a1f8bfe08d5145632c86a7ab7
 
 ## Known limits
 
-A database starting at schema 17 is conservatively checkpointed for every project; row-policy subscriptions before each project head receive the generic snapshot cue and resume after it. A schema-16 database receives no migration checkpoint because retained deletes are expected to have tombstones; legacy deletes predating the tombstone migration are not distinguishable from event-type-independent project history without a broader recovery epoch.
+A database starting at schema 17 is conservatively checkpointed at the schema-16 migration epoch for every project; row-policy subscriptions before that epoch receive the generic snapshot cue and replay later history. This also covers schema-16 databases that were first upgraded from schema 15 and still contain pre-tombstone events. Migration 0019 persists and uses the original source version plus schema-16 applied timestamp, so retry does not change epoch policy.
+
+## Follow-up: staged schema-16 epoch and wire evidence
+
+The follow-up changes the schema-16 compatibility rule. Migration 0019 adds the persisted epoch timestamp and rebuilds project checkpoints using `max(pruned_through, max(sequence where created_at <= migration 0016 applied_at))` for source versions 16 and 17. The comparison is inclusive; timestamps are normalized to fixed-width UTC nanosecond precision so an event exactly at the epoch belongs to the checkpoint, while an event one nanosecond later remains replayable. Source 15 and older continue to checkpoint each project at its migration-time head. No event type or deletion metadata affects selection.
+
+Added migration tests for the exact timestamp boundary, an event one nanosecond after it, source-16 retained history, and the staged 15→16→current path. The populated paired-history WebSocket test stages two schema-15 databases through schema 16, differing only by a private update versus delete, reopens them, then upgrades. It subscribes using a row-restricted viewer cursor and compares complete decoded frames (acknowledgement, eventless checkpoint cue, and the shared post-epoch event frame including ID, sequence, type, request/subscription and resource/collection identifiers). The post-epoch event ID is assigned in the same transaction as append, preventing the dispatcher from observing a random intermediate ID. The existing populated-upgrade test continues to verify owner snapshot refresh and an unrelated owner's eventless cue.
+
+Exact follow-up verification on the final source state:
+
+```text
+go test ./internal/persistence/sqlite -run '^Test(StagedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete|Schema16TombstoneUpgradeCheckpointsOnlyPreEpochHistory|StagedSchema15To16CheckpointIgnoresPrivateEventType)$' -count=1 -timeout=90s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 0.350s
+
+go test ./internal/persistence/sqlite ./internal/realtime ./internal/database ./internal/gateway/websocket
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 3.535s
+ok   github.com/k18labs/nucleus/internal/realtime 5.674s
+ok   github.com/k18labs/nucleus/internal/database 1.577s
+ok   github.com/k18labs/nucleus/internal/gateway/websocket 0.620s
+
+go test -race -count=1 ./internal/persistence/sqlite ./internal/realtime ./internal/database ./internal/gateway/websocket
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 17.891s
+ok   github.com/k18labs/nucleus/internal/realtime 40.871s
+ok   github.com/k18labs/nucleus/internal/database 15.268s
+ok   github.com/k18labs/nucleus/internal/gateway/websocket 2.805s
+
+go vet ./internal/persistence/sqlite ./internal/realtime ./internal/database ./internal/gateway/websocket
+(exit 0; no output)
+
+git diff --check
+(exit 0; only LF-to-CRLF working-copy notices)
+
+git diff d698e84 --quiet -- internal/persistence/sqlite/migrations/0014_realtime_outbox.sql internal/persistence/sqlite/migrations/0017_realtime_legacy_delete_cutover.sql
+(exit 0; migrations 0014 and 0017 are unchanged)
+```
