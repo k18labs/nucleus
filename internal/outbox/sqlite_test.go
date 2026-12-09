@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -263,6 +264,45 @@ func TestOutboxPruneDoesNotRemoveAnotherProjectRows(t *testing.T) {
 	}
 	if latest, ok, err := events.Latest(t.Context(), projectB); err != nil || !ok || latest.ProjectID != projectB.ProjectID() {
 		t.Fatalf("project B event after project A prune = %+v %v %v", latest, ok, err)
+	}
+}
+
+func TestOutboxCursorAliasesStayBoundedAcrossRetentionCycles(t *testing.T) {
+	db, _, events, scope, _ := fixture(t)
+	c := collection(t, database.NewSQLiteRepository(db), scope)
+	service, err := identity.NewServiceScope("alias-retention", scope.ProjectID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 300; i++ {
+		tx, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := outbox.AppendRecordTx(t.Context(), tx, scope, c.ID, fmt.Sprintf("record-%d", i+1), outbox.EventRecordCreated, 1); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := events.Prune(t.Context(), service, time.Now().Add(time.Hour), outbox.MaxPruneBatch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var count int
+	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM outbox_cursor_alias WHERE project_id=?`, scope.ProjectID()).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count > 256 {
+		t.Fatalf("cursor aliases=%d, want bounded to 256", count)
+	}
+	id, seq, ok, err := events.Watermark(t.Context(), service)
+	if err != nil || !ok {
+		t.Fatalf("watermark after retention cycles: %q %d %v %v", id, seq, ok, err)
+	}
+	if got, err := events.FindSequence(t.Context(), service, id); err != nil || got != seq {
+		t.Fatalf("current watermark lookup=%d %v, want %d", got, err, seq)
 	}
 }
 

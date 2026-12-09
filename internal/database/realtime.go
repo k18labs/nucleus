@@ -79,7 +79,7 @@ func (s *Service) AuthorizeCollectionResync(ctx context.Context, scope identity.
 	}
 	potentialAllow := false
 	for _, rule := range op.rules {
-		if rule.ResourceID != "" {
+		if rule.ResourceID != "" && rule.Effect != policy.EffectAllow {
 			continue
 		}
 		// Evaluate trusted principal fields through the same request binding used

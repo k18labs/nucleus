@@ -253,6 +253,115 @@ func TestHubReplaySequencesAreMonotonicAcrossSubscriptions(t *testing.T) {
 	c.Close()
 }
 
+func TestLaggingReplayRetryResyncsInsteadOfRegressingConnectionSequence(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	h.hub.cfg.ReplayPageSize = 2
+	other, err := h.records.CreateCollection(t.Context(), h.scope, "replay-lag-target", database.CollectionSchema{Fields: map[string]database.Field{"label": {Type: database.FieldTypeString}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,collection_id,resource_type,action,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),?,'record','record.read','allow','{"op":"true"}',1,?)`, h.scope.ProjectID(), other.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	first := h.record(t, "sequence-one")
+	second, err := h.records.CreateRecord(t.Context(), h.scope, other.ID, map[string]json.RawMessage{"label": json.RawMessage(`"sequence-two"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := h.open(t)
+	zero := ""
+	if err := c.SubscribeCursorRequest(t.Context(), "lagging", h.collection.ID, &zero, nil, "lag-r1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SubscribeCursorRequest(t.Context(), "advancing", other.ID, &zero, nil, "lag-r2"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	_ = readMessage(t, c)
+	policies := &failOncePolicyRepository{base: policy.NewSQLiteRepository(h.f.db), failCollection: h.collection.ID}
+	policies.fail.Store(true)
+	h.hub.db = database.NewService(h.records, policies)
+	if err := h.hub.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	newer := readMessage(t, c)
+	if newer.Sequence != 2 || newer.ResourceID != second.ID {
+		t.Fatalf("first poll event=%+v, want seq2 row %s", newer, second.ID)
+	}
+	if err := h.hub.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	resync := readMessage(t, c)
+	if resync.Type != "resync_required" || resync.EventID != "" || resync.Sequence != 0 {
+		t.Fatalf("lagging replay regressed sequence instead of resyncing: %+v", resync)
+	}
+	c.mu.Lock()
+	after := c.subs["lagging"].after
+	c.mu.Unlock()
+	if after != 2 {
+		t.Fatalf("lagging subscription cursor=%d, want connection fence 2", after)
+	}
+	_ = first
+	c.Close()
+}
+
+func TestSubscribeNeverExposesProjectWideOrForeignCollectionCursor(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	event := h.append(t, h.record(t, "private-to-source"), outbox.EventRecordCreated)
+	other, err := h.records.CreateCollection(t.Context(), h.scope, "cursor-target", database.CollectionSchema{Fields: map[string]database.Field{"label": {Type: database.FieldTypeString}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,collection_id,resource_type,action,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),?,'record','record.read','allow','{"op":"true"}',1,?)`, h.scope.ProjectID(), other.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		cursor *string
+		want   string
+	}{
+		{name: "omitted-project-watermark", cursor: nil, want: "subscribed"},
+		{name: "same-project-other-collection", cursor: &event.EventID, want: "resync_required"},
+	} {
+		c := h.open(t)
+		if err := c.SubscribeCursorRequest(t.Context(), tc.name, other.ID, tc.cursor, nil, tc.name); err != nil {
+			t.Fatalf("subscribe %s: %v", tc.name, err)
+		}
+		m := readMessage(t, c)
+		if m.Type != tc.want || m.EventID != "" || m.Sequence != 0 {
+			t.Errorf("%s response disclosed outbox metadata: %+v", tc.name, m)
+		}
+		c.Close()
+	}
+}
+
+type failingCursorOutbox struct {
+	outbox.Repository
+	err error
+}
+
+func (r failingCursorOutbox) FindSequence(context.Context, identity.ProjectScope, string) (int64, error) {
+	return 0, r.err
+}
+
+func TestSubscribeCursorStorageErrorFailsWithoutCreatingSubscription(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	event := h.append(t, h.record(t, "cursor-storage"), outbox.EventRecordCreated)
+	c := h.open(t)
+	storageErr := errors.New("simulated cursor database failure")
+	h.hub.events = failingCursorOutbox{Repository: h.events, err: storageErr}
+	if err := c.SubscribeCursorRequest(t.Context(), "storage-error", h.collection.ID, &event.EventID, nil, "storage-error-request"); !errors.Is(err, storageErr) {
+		t.Fatalf("subscribe cursor storage error=%v, want injected failure", err)
+	}
+	c.mu.Lock()
+	subs, queued := len(c.subs), len(c.messages)
+	c.mu.Unlock()
+	if subs != 0 || queued != 0 {
+		t.Fatalf("storage error created subscription or watermark: subscriptions=%d queued=%d", subs, queued)
+	}
+	c.Close()
+}
+
 func TestHubLiveSubscriptionDoesNotWaitForAnotherSubscriptionsReplayBacklog(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ReplayPageSize = 1
@@ -651,15 +760,27 @@ func TestWriterAdmissionWinsRevocationBeforeSocketCallback(t *testing.T) {
 	c.mu.Unlock()
 	m := Message{Type: "record.updated", SubscriptionID: s.id, RequestID: s.requestID, Generation: s.generation}
 	entered, release := make(chan struct{}), make(chan struct{})
-	c.beforeWrite = func() { close(entered); <-release }
+	c.afterAdmission = func() { close(entered); <-release }
 	result := make(chan bool, 1)
+	callbackStarted := make(chan struct{}, 1)
 	go func() {
-		written, _ := c.WriteMessageIfCurrent(m, func() error { result <- true; return nil })
+		written, _ := c.WriteMessageIfCurrent(m, func() error { callbackStarted <- struct{}{}; result <- true; return nil })
 		if !written {
 			result <- false
 		}
 	}()
 	<-entered // admittedFrame is set; socket callback has not started yet.
+	c.mu.Lock()
+	admitted := c.admittedFrame != nil && *c.admittedFrame == m
+	c.mu.Unlock()
+	if !admitted {
+		t.Fatal("ordinary writer did not record admission before callback")
+	}
+	select {
+	case <-callbackStarted:
+		t.Fatal("socket callback started before admission barrier release")
+	default:
+	}
 	h.hub.stopSubscription(c, s, outbox.Event{})
 	close(release)
 	select {
@@ -670,8 +791,63 @@ func TestWriterAdmissionWinsRevocationBeforeSocketCallback(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("admitted writer did not reach socket callback")
 	}
-	c.beforeWrite = nil
+	c.afterAdmission = nil
 	c.Close()
+}
+
+func TestOverflowAdmissionAndRevocationRaceHasOneWinner(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	event := h.append(t, h.record(t, "overflow-admission"), outbox.EventRecordCreated)
+	newOverflow := func(id string) (*Connection, *subscription, Message) {
+		c := h.open(t)
+		h.subscribe(t, c, id, "", nil)
+		c.mu.Lock()
+		sub := c.subs[id]
+		c.mu.Unlock()
+		h.hub.overflow(c, sub, event)
+		return c, sub, readMessage(t, c)
+	}
+	// Revoke before the overflow marker's final admission transition.
+	c, _, marker := newOverflow("overflow-before")
+	entered, release := make(chan struct{}), make(chan struct{})
+	c.beforeAdmission = func() { close(entered); <-release }
+	called := false
+	result := make(chan bool, 1)
+	go func() {
+		ok, _ := c.WriteMessageIfCurrentContext(t.Context(), marker, func() error { called = true; return nil })
+		result <- ok
+	}()
+	<-entered
+	h.hub.markConnectionRevoked(c, true)
+	close(release)
+	if ok := <-result; ok || called {
+		t.Fatalf("overflow callback ran after revoke won admission: admitted=%v called=%v", ok, called)
+	}
+
+	// Revoke after the token is recorded but before the callback. Admission wins.
+	c2, _, marker2 := newOverflow("overflow-after")
+	entered2, release2 := make(chan struct{}), make(chan struct{})
+	c2.afterAdmission = func() { close(entered2); <-release2 }
+	called2 := false
+	result2 := make(chan bool, 1)
+	go func() {
+		ok, _ := c2.WriteMessageIfCurrentContext(t.Context(), marker2, func() error { called2 = true; return nil })
+		result2 <- ok
+	}()
+	<-entered2
+	c2.mu.Lock()
+	admitted := c2.admittedFrame != nil && *c2.admittedFrame == marker2
+	c2.mu.Unlock()
+	if !admitted {
+		t.Fatal("overflow marker did not record admission before callback")
+	}
+	h.hub.markConnectionRevoked(c2, true)
+	close(release2)
+	if ok := <-result2; !ok || !called2 {
+		t.Fatalf("revocation undid admitted overflow callback: admitted=%v called=%v", ok, called2)
+	}
+	c.Close()
+	c2.Close()
 }
 
 func TestOverflowMarkerUsesActualEventPolicyAndOwnerCollectionAccess(t *testing.T) {
@@ -955,6 +1131,84 @@ func TestHubResyncsForForeignAndPrunedCursors(t *testing.T) {
 	}
 }
 
+func TestRetentionBoundaryCursorResumesAfterAppendOnNewConnection(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	oldRecord := h.record(t, "old")
+	old := h.append(t, oldRecord, outbox.EventRecordCreated)
+	serviceScope, err := identity.NewServiceScope("retention-resume", h.scope.ProjectID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := h.events.Prune(t.Context(), serviceScope, time.Now().Add(time.Hour), outbox.MaxPruneBatch); err != nil || n != 1 {
+		t.Fatalf("prune = %d %v", n, err)
+	}
+	watermark, seq, ok, err := h.events.Watermark(t.Context(), serviceScope)
+	if err != nil || !ok || seq != old.Sequence {
+		t.Fatalf("watermark %q %d %v %v", watermark, seq, ok, err)
+	}
+	newRecord := h.record(t, "new")
+	newEvent := h.append(t, newRecord, outbox.EventRecordCreated)
+	c := h.open(t)
+	if err := c.SubscribeCursorRequest(t.Context(), "resume-after-restart", h.collection.ID, &watermark, nil, "resume-request"); err != nil {
+		t.Fatalf("subscribe at durable boundary: %v", err)
+	}
+	initial := readMessage(t, c)
+	if initial.Type != "subscribed" || initial.Sequence != 0 || initial.EventID != "" {
+		t.Fatalf("boundary cursor response exposed unrelated watermark: %+v", initial)
+	}
+	if err := h.hub.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := readMessage(t, c)
+	if got.EventID != newEvent.EventID || got.Sequence != newEvent.Sequence {
+		t.Fatalf("resumed event=%+v, want %+v", got, newEvent)
+	}
+	c.Close()
+}
+
+func TestRetentionMarkerAuthorizationFailureDoesNotAdvanceReplayCursor(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	first := h.record(t, "old-before-prune")
+	_ = h.append(t, first, outbox.EventRecordCreated)
+	second := h.record(t, "retained-after-prune")
+	_ = h.append(t, second, outbox.EventRecordCreated)
+	old := time.Now().UTC().Add(-48 * time.Hour).Format(time.RFC3339Nano)
+	if _, err := h.f.db.ExecContext(t.Context(), `UPDATE outbox SET created_at=? WHERE resource_id=?`, old, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	c := h.open(t)
+	zero := ""
+	if err := c.SubscribeCursorRequest(t.Context(), "retention-failure", h.collection.ID, &zero, nil, "retention-failure-request"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	scope, err := identity.NewServiceScope("retention-failure", h.scope.ProjectID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := h.events.Prune(t.Context(), scope, time.Now().UTC().Add(-time.Hour), outbox.MaxPruneBatch); err != nil || n != 1 {
+		t.Fatalf("prune = %d %v, want 1", n, err)
+	}
+	policies := &failOncePolicyRepository{base: policy.NewSQLiteRepository(h.f.db), failCollection: h.collection.ID}
+	policies.fail.Store(true)
+	h.hub.db = database.NewService(h.records, policies)
+	if err := h.hub.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	after := c.subs["retention-failure"].after
+	c.mu.Unlock()
+	if after != 0 {
+		t.Fatalf("replay advanced to %d after marker authorization failed", after)
+	}
+	select {
+	case m := <-c.Messages():
+		t.Fatalf("event delivered without resync marker authorization: %+v", m)
+	default:
+	}
+	c.Close()
+}
+
 func TestRetentionResyncAllowsOwnerScopedCollectionGrantWithoutForeignWatermark(t *testing.T) {
 	h := newHubHarness(t, DefaultConfig())
 	ownerCollection, err := h.records.CreateCollection(t.Context(), h.scope, "retention-owner", database.CollectionSchema{Fields: map[string]database.Field{"owner": {Type: database.FieldTypeString, Required: true}}})
@@ -987,6 +1241,52 @@ func TestRetentionResyncAllowsOwnerScopedCollectionGrantWithoutForeignWatermark(
 	}
 	if c.IsClosed() {
 		t.Fatal("authorized owner-scoped subscriber was closed during retention resync")
+	}
+	c.Close()
+}
+
+func TestRetentionOverflowKeepsAuthorizedEventlessMarker(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.QueueEvents = 1
+	h := newHubHarness(t, cfg)
+	other, err := h.records.CreateCollection(t.Context(), h.scope, "overflow-retention-target", database.CollectionSchema{Fields: map[string]database.Field{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,collection_id,resource_type,action,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),?,'record','record.read','allow','{"op":"true"}',1,?)`, h.scope.ProjectID(), other.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.record(t, "retained-from-another-collection")
+	c := h.open(t)
+	zero := ""
+	if err := c.SubscribeCursorRequest(t.Context(), "retention-overflow", other.ID, &zero, nil, "retention-overflow-request"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	c.mu.Lock()
+	sub := c.subs["retention-overflow"]
+	c.mu.Unlock()
+	if queued, current := h.hub.enqueueSubscription(c, sub, Message{Type: "queued-fill", SubscriptionID: sub.id}, nil); !queued || !current {
+		t.Fatal("could not fill test queue")
+	}
+	service, err := identity.NewServiceScope("retention-overflow", h.scope.ProjectID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.events.Prune(t.Context(), service, time.Now().Add(time.Hour), outbox.MaxPruneBatch); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hub.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	marker := readMessage(t, c)
+	if marker.Type != "resync_required" || marker.EventID != "" || marker.Sequence != 0 {
+		t.Fatalf("overflow replaced safe marker with project watermark: %+v", marker)
+	}
+	written := false
+	ok, err := c.WriteMessageIfCurrentContext(t.Context(), marker, func() error { written = true; return nil })
+	if err != nil || !ok || !written {
+		t.Fatalf("authorized eventless overflow marker rejected: admitted=%v written=%v err=%v", ok, written, err)
 	}
 	c.Close()
 }
@@ -1041,6 +1341,29 @@ func TestHubUsesCurrentPolicyFilterAndMembership(t *testing.T) {
 		case <-time.After(time.Millisecond):
 		}
 	}
+}
+
+func TestFilteredDeleteNeverExposesDeniedResourceCursor(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	show := policy.String("show")
+	filter := policy.Expression{Op: policy.OpEqual, Field: "record.label", Value: &show}
+	c := h.open(t)
+	h.subscribe(t, c, "filtered-delete", "", &filter)
+	hidden := h.record(t, "hidden")
+	if err := h.records.DeleteRecord(t.Context(), h.scope, h.collection.ID, hidden.ID, hidden.Version); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,resource_type,action,resource_id,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),'record','record.read',?,'deny','{"op":"true"}',1,?)`, h.scope.ProjectID(), hidden.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hub.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	marker := readMessage(t, c)
+	if marker.Type != "resync_required" || marker.EventID != "" || marker.Sequence != 0 {
+		t.Fatalf("filtered delete exposed denied row cursor: %+v", marker)
+	}
+	c.Close()
 }
 
 func TestHubRetriesTransientRecordAuthorizationFailureWithoutAdvancing(t *testing.T) {
@@ -1107,8 +1430,8 @@ func TestHubRetriesTransientFilteredDeleteListFailure(t *testing.T) {
 	default:
 	}
 	h.hub.poll(t.Context())
-	if m := readMessage(t, c); m.Type != "resync_required" || m.EventID != event.EventID {
-		t.Fatalf("retried delete resync=%+v, want event %s", m, event.EventID)
+	if m := readMessage(t, c); m.Type != "resync_required" || m.EventID != "" || m.Sequence != 0 {
+		t.Fatalf("retried delete resync exposed event metadata: %+v", m)
 	}
 }
 
@@ -1315,6 +1638,7 @@ func TestHubPruneEnumeratesProjectScopes(t *testing.T) {
 func TestHubPruneProcessesMoreThanOneBatchAndReportsMetrics(t *testing.T) {
 	h := newHubHarness(t, DefaultConfig())
 	h.hub.cfg.Retention = time.Hour
+	h.hub.cfg.PollInterval = 20 * time.Millisecond
 	tx, err := h.f.db.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1335,17 +1659,45 @@ func TestHubPruneProcessesMoreThanOneBatchAndReportsMetrics(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.hub.prune(t.Context()); err != nil {
-		t.Fatal(err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- h.hub.Run(ctx) }()
+	deadline := time.Now().Add(3 * time.Second)
+	for h.hub.Stats().RetentionRowsPruned < outbox.MaxPruneBatch+1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("hub did not stop after retention continuation")
 	}
 	if got := h.hub.Stats(); got.RetentionRowsPruned != outbox.MaxPruneBatch+1 || got.RetentionFailures != 0 {
-		t.Fatalf("retention metrics after bounded multi-batch pass = %+v", got)
+		t.Fatalf("scheduler did not continue full-batch backlog promptly: %+v", got)
 	}
 }
 
 type failingPruneOutbox struct {
 	outbox.Repository
 	err error
+}
+
+type blockingPruneOutbox struct {
+	*countingOutbox
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (r *blockingPruneOutbox) Prune(ctx context.Context, scope identity.ProjectScope, before time.Time, batch int) (int, error) {
+	r.once.Do(func() { close(r.started) })
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-r.release:
+		return 0, nil
+	}
 }
 
 func (r failingPruneOutbox) Prune(context.Context, identity.ProjectScope, time.Time, int) (int, error) {
@@ -1361,6 +1713,39 @@ func TestHubRetentionFailureIsReturnedAndCounted(t *testing.T) {
 	if got := h.hub.Stats().RetentionFailures; got != 1 {
 		t.Fatalf("retention failure metric=%d; want 1", got)
 	}
+}
+
+func TestRetentionCleanupDoesNotBlockRealtimePolling(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	h.hub.cfg.PollInterval = 20 * time.Millisecond
+	c := h.open(t)
+	h.subscribe(t, c, "cleanup-responsive", "", nil)
+	blocking := &blockingPruneOutbox{countingOutbox: h.events, started: make(chan struct{}), release: make(chan struct{})}
+	h.hub.events = blocking
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- h.hub.Run(ctx) }()
+	select {
+	case <-blocking.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("retention worker did not start")
+	}
+	deadline := time.Now().Add(time.Second)
+	for blocking.listAfterCalls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if blocking.listAfterCalls.Load() == 0 {
+		t.Fatal("poll loop stopped while retention prune was blocked")
+	}
+	close(blocking.release)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("hub Run did not stop after cleanup release")
+	}
+	c.Close()
 }
 
 func TestHubCursorLookupDoesNotLeakForeignProjectEvent(t *testing.T) {

@@ -117,7 +117,25 @@ func TestRealtimeRetentionMigrationRecoversPartiallyPrunedSchema13(t *testing.T)
 	if _, err := db.Exec(`INSERT INTO outbox_sequence(project_id,last_sequence) VALUES('partial',5)`); err != nil {
 		t.Fatal(err)
 	}
-	for sequence, eventID := range map[int]string{4: "b0c3cfd9-8abd-4c60-b3ed-d5dcb8c41f3e", 5: "c0c3cfd9-8abd-4c60-b3ed-d5dcb8c41f3e"} {
+	if _, err := db.Exec(`INSERT INTO projects(id,slug,name,status,created_at) VALUES('legacy-b','legacy-b','Legacy B','active','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO outbox_sequence(project_id,last_sequence) VALUES('legacy-b',5)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO projects(id,slug,name,status,created_at) VALUES('missing-head','missing-head','Missing Head','active','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO collections(project_id,id,name,schema_json,schema_version,created_at) VALUES('missing-head','items','items','{"fields":{}}',1,'2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO outbox_sequence(project_id,last_sequence) VALUES('missing-head',5)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES('missing-head',4,'f0c3cfd9-8abd-4c60-b3ed-d5dcb8c41f3e','record.created','items','r4',1,'2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	for sequence, eventID := range map[int]string{1: "d0c3cfd9-8abd-4c60-b3ed-d5dcb8c41f3e", 3: "e0c3cfd9-8abd-4c60-b3ed-d5dcb8c41f3e", 5: "c0c3cfd9-8abd-4c60-b3ed-d5dcb8c41f3e"} {
 		if _, err := db.Exec(`INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES('partial',?,?,'record.created','items','r',1,'2026-12-09T00:00:00Z')`, sequence, eventID); err != nil {
 			t.Fatal(err)
 		}
@@ -135,8 +153,8 @@ func TestRealtimeRetentionMigrationRecoversPartiallyPrunedSchema13(t *testing.T)
 	if err := db.QueryRow(`SELECT pruned_through FROM outbox_sequence WHERE project_id='partial'`).Scan(&pruned); err != nil {
 		t.Fatal(err)
 	}
-	if pruned != 3 {
-		t.Fatalf("partially pruned history watermark = %d, want 3", pruned)
+	if pruned != 5 {
+		t.Fatalf("partially pruned history watermark = %d, want 5", pruned)
 	}
 	scope, err := identity.NewServiceScope("migration-test", "legacy")
 	if err != nil {
@@ -147,8 +165,27 @@ func TestRealtimeRetentionMigrationRecoversPartiallyPrunedSchema13(t *testing.T)
 	if err != nil || !ok || sequence != 5 {
 		t.Fatalf("legacy watermark = %q %d %v %v", watermark, sequence, ok, err)
 	}
+	otherScope, err := identity.NewServiceScope("migration-test", "legacy-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherWatermark, _, otherOK, err := repo.Watermark(context.Background(), otherScope)
+	if err != nil || !otherOK || watermark == otherWatermark {
+		t.Fatalf("fully pruned projects share a watermark: %q %q %v", watermark, otherWatermark, err)
+	}
 	if got, err := repo.FindSequence(context.Background(), scope, watermark); err != nil || got != 5 {
 		t.Fatalf("legacy watermark cursor = %d %v", got, err)
+	}
+	missingScope, err := identity.NewServiceScope("migration-test", "missing-head")
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingID, missingSequence, missingOK, err := repo.Watermark(context.Background(), missingScope)
+	if err != nil || !missingOK || missingSequence != 5 || missingID == "f0c3cfd9-8abd-4c60-b3ed-d5dcb8c41f3e" {
+		t.Fatalf("missing-head watermark=%q %d %v %v", missingID, missingSequence, missingOK, err)
+	}
+	if got, err := repo.FindSequence(context.Background(), missingScope, missingID); err != nil || got != 5 {
+		t.Fatalf("missing-head synthetic cursor=%d %v", got, err)
 	}
 	tx, err := db.BeginTx(context.Background(), nil)
 	if err != nil {
@@ -173,5 +210,37 @@ func TestRealtimeRetentionMigrationRecoversPartiallyPrunedSchema13(t *testing.T)
 	repo = outbox.NewSQLiteRepository(db)
 	if got, err := repo.FindSequence(context.Background(), scope, watermark); err != nil || got != 5 {
 		t.Fatalf("legacy watermark after restart = %d %v", got, err)
+	}
+}
+
+func TestRealtimeRetentionCorrectionUpgradesAppliedSchema14(t *testing.T) {
+	db, err := Open(context.Background(), filepath.Join(t.TempDir(), "schema14.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	oldFS := fstest.MapFS{}
+	entries, err := migrationFiles.ReadDir("migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if len(entry.Name()) < 4 || entry.Name()[:4] > "0014" {
+			continue
+		}
+		data, err := migrationFiles.ReadFile("migrations/" + entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldFS["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
+	}
+	if err := migrate(context.Background(), db, oldFS); err != nil {
+		t.Fatalf("create schema-14 baseline: %v", err)
+	}
+	if err := Migrate(context.Background(), db); err != nil {
+		t.Fatalf("upgrade already-applied schema 14: %v", err)
+	}
+	if err := CheckMigrations(context.Background(), db); err != nil {
+		t.Fatalf("check upgraded catalog: %v", err)
 	}
 }

@@ -2,10 +2,10 @@
 
 ## Changes
 
-- Migration 0014 now recovers the retained-history boundary for schema-13 projects from the first retained sequence, and treats an empty outbox with a sequence row as fully pruned history. It seeds a project-scoped synthetic watermark for empty history and records cursor aliases.
-- Append and prune operations preserve prior watermark aliases, so the last retention cursor remains resolvable after append, later pruning, and restart.
+- Migration 0014 remains unchanged. Additive migration 0015 recovers a conservative retained-history boundary for schema-13 and schema-14 projects with missing history or a missing head.
+- Random UUID watermarks are persisted for empty/pruned heads; append and prune preserve known watermark aliases across restart, with a 256-entry per-project cap.
 - Replay candidates from all subscriptions are sorted by project sequence. A transient replay failure blocks only its own subscription.
-- Retention runs up to four bounded 10,000-row batches per project on each rotating project tick. It uses a safe collection resync marker when the retention watermark is synthetic or belongs outside the subscription collection; a current collection authorization is required before sending an empty marker.
+- Retention runs bounded 10,000-row batches for up to four projects per step on a rotating cursor. Full batches continue promptly on the background worker. It uses an authorized eventless collection resync marker when the project watermark is synthetic or belongs outside the subscription collection.
 - Added schema-13 all-pruned and partial-prune migration coverage, watermark continuity after append/reopen, a >10k multi-batch cleanup test, owner-scoped retention resync, cross-subscription replay ordering, and barriers on both sides of writer admission.
 
 ## Test-first evidence
@@ -91,5 +91,107 @@ The final writer validation records `admittedFrame` under the connection mutex w
 ## Remaining limits
 
 - Linux execution was not available in this Windows worktree.
-- Cleanup is capped at four batches per project per tick; a larger backlog continues on later rotating ticks.
-- Cursor aliases grow with retention watermark changes and are removed only with project deletion; long-lived projects may need a future bounded alias-retention policy compatible with cursor lifetime guarantees.
+- Cleanup is capped at four batches per step; a larger backlog continues after a short worker yield while the dispatcher remains available.
+- Watermarks older than the retained 256-alias window require resync.
+
+## Independent review fix round 1
+
+### Changes
+
+- Restored migration 0014 exactly to the pre-Task2 blob and moved compatibility corrections to additive migration 0015. Migration 0015 conservatively marks coverage through the sequence head whenever history has holes or a missing head; already-applied schema-14 databases now upgrade without a checksum change.
+- Replaced predictable project/sequence cursors with persisted random UUID watermarks. Watermarks are unique and opaque; unchanged heads reuse their watermark. Only synthetic watermark IDs enter the cursor-alias table, which is bounded to 256 rows per project. Pruned real event cursors expire instead of being mistaken for a durable boundary.
+- Subscription, retention, overflow and filtered-delete responses now authorize actual event resources before exposing IDs. Cross-collection and denied-resource cases use an eventless marker after current collection resync authorization. Filtered deletes use an eventless snapshot cue because the deleted row cannot be evaluated against the filter.
+- A transient retention-marker authorization failure blocks replay for that subscription during the poll, so the cursor cannot advance past an unannounced gap. Queue overflow preserves the sanitized marker fields.
+- Replay tracks a connection-wide highest queued sequence. A lagging subscription that retries an older event after a newer sequence was sent receives an authorized eventless resync instead of a regressing event.
+- Retention work now runs off the dispatcher loop. A step handles at most four projects with one bounded 10,000-row batch each; full batches continue after 100 ms, and the project cursor rotates between steps. The regular retention check starts every four poll intervals (bounded to 100 ms–5 s).
+- Added deterministic ordinary and overflow admission barriers. Tests assert the ordinary admitted token is recorded before callback, revoke-before-overflow-admission suppresses the callback, and revoke-after-admission observes the winning token.
+
+### Test-first findings
+
+Before the corresponding fixes, the new regressions observed:
+
+```text
+go test ./internal/database -run '^TestAuthorizeCollectionResyncAcceptsRecordScopedGrantButKeepsCollectionDeny$' -count=1
+--- FAIL: TestAuthorizeCollectionResyncAcceptsRecordScopedGrantButKeepsCollectionDeny
+    service_test.go:192: record-specific snapshot grant did not authorize resync: database access denied
+
+go test ./internal/realtime -run '^TestSubscribeNeverExposesProjectWideOrForeignCollectionCursor$' -count=1
+--- FAIL: TestSubscribeNeverExposesProjectWideOrForeignCollectionCursor
+    omitted-project-watermark response disclosed outbox metadata: ... EventID:<project event> Sequence:1 ...
+    same-project-other-collection response disclosed outbox metadata: ... EventID:<project event> Sequence:1 ...
+
+go test ./internal/persistence/sqlite -run '^TestRealtimeRetentionMigrationRecoversPartiallyPrunedSchema13$' -count=1
+--- FAIL: TestRealtimeRetentionMigrationRecoversPartiallyPrunedSchema13
+    outbox_migration_test.go:139: partially pruned history watermark = 0, want 5
+
+go test ./internal/persistence/sqlite -run '^TestRealtimeRetentionCorrectionUpgradesAppliedSchema14$' -count=1
+--- FAIL: TestRealtimeRetentionCorrectionUpgradesAppliedSchema14
+    outbox_migration_test.go:208: upgrade already-applied schema 14: applied migration 14 checksum mismatch
+
+go test ./internal/realtime -run '^TestFilteredDeleteNeverExposesDeniedResourceCursor$' -count=1
+--- FAIL: TestFilteredDeleteNeverExposesDeniedResourceCursor
+    hub_test.go:1325: filtered delete exposed denied row cursor: {Type:resync_required ... EventID:<deleted row event> Sequence:2 ...}
+```
+
+The new storage-error test confirms that a cursor lookup error is returned without creating a subscription or queueing a marker. The transient retention authorization test confirms the subscription cursor remains unchanged when marker authorization fails.
+
+### Verification after opaque cursor changes
+
+```text
+go test ./internal/persistence/sqlite -run 'TestRealtimeRetention(MigrationRecoversPartiallyPrunedSchema13|CorrectionUpgradesAppliedSchema14)' -count=1
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 0.102s
+
+go test ./internal/outbox -run 'TestOutboxPruneIsBoundedAndReportsOldestCursor|TestOutboxCursorAliasesStayBoundedAcrossRetentionCycles' -count=1
+ok   github.com/k18labs/nucleus/internal/outbox 0.415s
+
+go test ./internal/realtime -run 'TestRetentionBoundaryCursorResumesAfterAppendOnNewConnection|TestHubResyncsForForeignAndPrunedCursors|TestSubscribeCursorStorageErrorFailsWithoutCreatingSubscription' -count=1
+ok   github.com/k18labs/nucleus/internal/realtime 0.162s
+
+go test ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+ok   github.com/k18labs/nucleus/internal/realtime 2.198s
+ok   github.com/k18labs/nucleus/internal/outbox 0.757s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 0.726s
+ok   github.com/k18labs/nucleus/internal/database 0.858s
+ok   github.com/k18labs/nucleus/internal/core 75.129s
+
+go test -race ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+ok   github.com/k18labs/nucleus/internal/realtime 21.915s
+ok   github.com/k18labs/nucleus/internal/outbox 8.442s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 7.741s
+ok   github.com/k18labs/nucleus/internal/database 9.643s
+ok   github.com/k18labs/nucleus/internal/core 91.711s
+
+go vet ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+(exit 0; no output)
+
+git diff --check
+(exit 0; no whitespace errors; Git printed LF-to-CRLF working-copy notices)
+
+Migration compatibility blob check:
+git rev-parse 1db099bca8c92c605b57d685f629d30c99577429:internal/persistence/sqlite/migrations/0014_realtime_retention_watermark.sql
+80f5e4e44b471a88d097d786416bda4964b94012
+git hash-object internal/persistence/sqlite/migrations/0014_realtime_retention_watermark.sql
+80f5e4e44b471a88d097d786416bda4964b94012
+```
+
+The cleanup scheduler continuation was exercised repeatedly:
+
+```text
+go test ./internal/realtime -run 'TestHubPruneProcessesMoreThanOneBatchAndReportsMetrics|TestRetentionCleanupDoesNotBlockRealtimePolling' -count=3
+ok   github.com/k18labs/nucleus/internal/realtime 1.847s
+
+go test -race ./internal/realtime -run 'TestHubPruneProcessesMoreThanOneBatchAndReportsMetrics|TestRetentionCleanupDoesNotBlockRealtimePolling' -count=3
+ok   github.com/k18labs/nucleus/internal/realtime 25.060s
+
+go vet ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+(exit 0; no output)
+
+git diff --check
+(exit 0; no whitespace errors; Git printed LF-to-CRLF working-copy notices)
+```
+
+### Remaining limits
+
+- Linux execution was not available in this Windows worktree.
+- Older synthetic watermark aliases fall out of the retained 256-entry window and then require resync. Current and recent watermarks survive append/prune/restart.
+- Retention continuation uses a 100 ms yield and a four-project step. An exceptionally large backlog takes multiple steps, while normal polling continues concurrently.

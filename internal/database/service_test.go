@@ -181,6 +181,34 @@ func TestAuthorizeRecordEventReturnsOnlyCurrentDecision(t *testing.T) {
 	}
 }
 
+func TestAuthorizeCollectionResyncAcceptsRecordScopedGrantButKeepsCollectionDeny(t *testing.T) {
+	ctx := context.Background()
+	db, repo, scope, _ := setupRepository(t)
+	scope = grantScope(t, scope, "record.read", "record.write")
+	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	c := createTestCollection(t, repo, scope, "resync-row-grant", map[string]Field{"owner": {Type: FieldTypeString}})
+	allowedRow, err := repo.CreateRecord(ctx, scope, c.ID, map[string]json.RawMessage{"owner": json.RawMessage(`"principal"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = repo.CreateRecord(ctx, scope, c.ID, map[string]json.RawMessage{"owner": json.RawMessage(`"other"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addRule(t, db, scope, "record", "record.read", allowedRow.ID, "allow", always)
+	if err := svc.AuthorizeCollectionResync(ctx, scope, c.ID); err != nil {
+		t.Fatalf("record-specific snapshot grant did not authorize resync: %v", err)
+	}
+	rows, _, _, _, err := svc.ListRecords(ctx, scope, c.ID, nil, time.Time{}, "", 10)
+	if err != nil || len(rows) != 1 || rows[0].ID != allowedRow.ID {
+		t.Fatalf("row grant snapshot = %+v, %v; want only authorized row", rows, err)
+	}
+	addRule(t, db, scope, "record", "record.read", "", "deny", always)
+	if err := svc.AuthorizeCollectionResync(ctx, scope, c.ID); !errors.Is(err, ErrDenied) {
+		t.Fatalf("collection-wide deny was bypassed by row grant: %v", err)
+	}
+}
+
 func TestServiceListsAllowedCollectionBeyondFirstCandidateBatch(t *testing.T) {
 	ctx := context.Background()
 	db, repo, a, _ := setupRepository(t)
