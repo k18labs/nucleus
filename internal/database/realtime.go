@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/policy"
@@ -19,7 +20,10 @@ func (s *Service) AuthorizeRecordEvent(ctx context.Context, scope identity.Proje
 			return false, nil
 		}
 		op, _, err := s.recordOperation(ctx, scope, collectionID, "record.read", resourceSelector{id: recordID})
-		if errors.Is(err, ErrDenied) || errors.Is(err, ErrNotFound) {
+		if errors.Is(err, ErrDenied) {
+			return false, ErrDenied
+		}
+		if errors.Is(err, ErrNotFound) {
 			return false, nil
 		}
 		if err != nil {
@@ -31,7 +35,10 @@ func (s *Service) AuthorizeRecordEvent(ctx context.Context, scope identity.Proje
 		return false, ErrInvalid
 	}
 	record, err := s.GetRecord(ctx, scope, collectionID, recordID)
-	if errors.Is(err, ErrDenied) || errors.Is(err, ErrNotFound) {
+	if errors.Is(err, ErrDenied) {
+		return false, ErrDenied
+	}
+	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
@@ -52,6 +59,12 @@ func (s *Service) AuthorizeRecordEvent(ctx context.Context, scope identity.Proje
 	if err := collectValues(*filter, fields, record.Data, values); err != nil {
 		return false, ErrDenied
 	}
-	request := policy.Request{Scope: scope, CollectionID: collectionID, ResourceType: "record", ResourceID: recordID, Action: "record.read", AllowedFields: fields, Values: values}
-	return request.EvaluateCondition(*filter)
+	matches, err := policy.Evaluate(*filter, fields, values)
+	if errors.Is(err, policy.ErrMissingValue) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("%w: evaluate realtime filter: %w", ErrUnavailable, err)
+	}
+	return matches, nil
 }

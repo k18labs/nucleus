@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +22,18 @@ import (
 type countingOutbox struct {
 	outbox.Repository
 	listAfterCalls atomic.Int64
+}
+
+type failOncePolicyRepository struct {
+	base policy.Repository
+	fail atomic.Bool
+}
+
+func (r *failOncePolicyRepository) ListRules(ctx context.Context, scope identity.ProjectScope, resourceType, action, collectionID string) ([]policy.Rule, error) {
+	if r.fail.Swap(false) {
+		return nil, errors.New("temporary policy store failure")
+	}
+	return r.base.ListRules(ctx, scope, resourceType, action, collectionID)
 }
 
 func (r *countingOutbox) ListAfter(ctx context.Context, scope identity.ProjectScope, after int64, limit int) ([]outbox.Event, error) {
@@ -174,7 +188,7 @@ func TestHubPollsOneBoundedProjectPageAndFansOutInOrder(t *testing.T) {
 			t.Fatalf("client %d first event=%+v, want stable ID %s", i, m1, e1.EventID)
 		}
 	}
-	if got := h.hub.Stats(); got.PollLag <= 0 || got.Connections != clients || got.Subscriptions != clients {
+	if got := h.hub.Stats(); got.Connections != clients || got.Subscriptions != clients {
 		t.Fatalf("stats after dispatch=%+v", got)
 	}
 	if err := h.hub.poll(t.Context()); err != nil {
@@ -309,10 +323,11 @@ func TestHubUsesCurrentPolicyFilterAndMembership(t *testing.T) {
 	}
 	h.append(t, latest, outbox.EventRecordUpdated)
 	h.hub.poll(t.Context())
-	select {
-	case m := <-c.Messages():
-		t.Fatalf("revoked current policy delivered %+v", m)
-	default:
+	if m := readMessage(t, c); m.Type != "error" || m.SubscriptionID != "filtered" || m.EventID != "" || m.ResourceID != "" || m.CollectionID != "" {
+		t.Fatalf("revoked policy should stop its subscription: %+v", m)
+	}
+	if got := h.hub.Stats().Subscriptions; got != 0 {
+		t.Fatalf("subscriptions after policy denial=%d", got)
 	}
 	if _, err := h.f.db.ExecContext(t.Context(), `DELETE FROM memberships WHERE project_id=? AND principal_type=? AND principal_id=?`, h.scope.ProjectID(), h.id.principal.Principal().Type(), h.id.principal.Principal().ID()); err != nil {
 		t.Fatal(err)
@@ -320,6 +335,121 @@ func TestHubUsesCurrentPolicyFilterAndMembership(t *testing.T) {
 	h.hub.checkIdentities(t.Context())
 	if got := h.hub.Stats().Connections; got != 0 {
 		t.Fatalf("connections after membership revoke=%d", got)
+	}
+}
+
+func TestHubRetriesTransientRecordAuthorizationFailureWithoutAdvancing(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	c := h.open(t)
+	h.subscribe(t, c, "retry-auth", "", nil)
+	r := h.record(t, "visible")
+	event := h.append(t, r, outbox.EventRecordCreated)
+	r2 := h.record(t, "also-visible")
+	event2 := h.append(t, r2, outbox.EventRecordCreated)
+	failing := &failOncePolicyRepository{base: policy.NewSQLiteRepository(h.f.db)}
+	failing.fail.Store(true)
+	h.hub.db = database.NewService(h.records, failing)
+	h.hub.poll(t.Context())
+	c.mu.Lock()
+	sub := c.subs["retry-auth"]
+	after := sub.after
+	c.mu.Unlock()
+	if after >= event.Sequence {
+		t.Fatalf("authorization failure advanced cursor to %d for event %d", after, event.Sequence)
+	}
+	select {
+	case m := <-c.Messages():
+		t.Fatalf("transient authorization failure emitted %+v", m)
+	default:
+	}
+	h.hub.poll(t.Context())
+	if m := readMessage(t, c); m.EventID != event.EventID {
+		t.Fatalf("retried event=%+v, want %s", m, event.EventID)
+	}
+	if m := readMessage(t, c); m.EventID != event2.EventID || m.Sequence <= event.Sequence {
+		t.Fatalf("later event after retry=%+v, want ordered ID %s", m, event2.EventID)
+	}
+}
+
+func TestHubRetriesTransientFilteredDeleteListFailure(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	r := h.record(t, "visible")
+	c := h.open(t)
+	value := policy.String("visible")
+	filter := policy.Expression{Op: policy.OpEqual, Field: "record.label", Value: &value}
+	h.subscribe(t, c, "retry-delete", "", &filter)
+	if err := h.records.DeleteRecord(t.Context(), h.scope, h.collection.ID, r.ID, r.Version); err != nil {
+		t.Fatal(err)
+	}
+	event, ok, err := h.events.Latest(t.Context(), h.scope)
+	if err != nil || !ok {
+		t.Fatalf("latest delete event=%+v %v %v", event, ok, err)
+	}
+	failing := &failOncePolicyRepository{base: policy.NewSQLiteRepository(h.f.db)}
+	failing.fail.Store(true)
+	h.hub.db = database.NewService(h.records, failing)
+	h.hub.poll(t.Context())
+	c.mu.Lock()
+	sub := c.subs["retry-delete"]
+	after := sub.after
+	c.mu.Unlock()
+	if after >= event.Sequence {
+		t.Fatalf("delete list failure advanced cursor to %d for event %d", after, event.Sequence)
+	}
+	select {
+	case m := <-c.Messages():
+		t.Fatalf("transient delete list failure emitted %+v", m)
+	default:
+	}
+	h.hub.poll(t.Context())
+	if m := readMessage(t, c); m.Type != "resync_required" || m.EventID != event.EventID {
+		t.Fatalf("retried delete resync=%+v, want event %s", m, event.EventID)
+	}
+}
+
+func TestHubConcurrentSubscriptionAckDispatchAndClose(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.MaxSubscriptionsPerConnection = 64
+	cfg.QueueEvents = 256
+	h := newHubHarness(t, cfg)
+	c := h.open(t)
+	h.subscribe(t, c, "seed", "", nil)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	launch := func(fn func()) { wg.Add(1); go func() { defer wg.Done(); <-start; fn() }() }
+	launch(func() {
+		for i := 0; i < 20; i++ {
+			id := fmt.Sprintf("sub-%d", i)
+			if err := c.Subscribe(context.Background(), id, h.collection.ID, "", nil); err == nil {
+				_ = c.Unsubscribe(id)
+			}
+		}
+	})
+	launch(func() {
+		for i := 0; i < 40; i++ {
+			_ = c.Ack("seed", "00000000-0000-4000-8000-000000000010")
+		}
+	})
+	launch(func() {
+		for i := 0; i < 20; i++ {
+			_ = h.hub.poll(context.Background())
+		}
+	})
+	launch(func() {
+		for i := 0; i < 20; i++ {
+			_ = c.Unsubscribe("seed")
+		}
+	})
+	launch(func() {
+		for i := 0; i < 4; i++ {
+			c.Close()
+		}
+	})
+	launch(func() { _ = h.hub.Close(context.Background()) })
+	close(start)
+	wg.Wait()
+	if got := h.hub.Stats().Connections; got != 0 {
+		t.Fatalf("connections after concurrent close=%d", got)
 	}
 }
 

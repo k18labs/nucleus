@@ -115,14 +115,20 @@ func (h *Hub) Open(ctx context.Context, id ConnectionIdentity) (*Connection, err
 func (h *Hub) currentScope(ctx context.Context, id ConnectionIdentity) (identity.ProjectScope, error) {
 	p, err := h.auth.ValidateAccess(ctx, id.accessToken)
 	if err != nil {
-		return identity.ProjectScope{}, ErrInvalidTicket
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			return identity.ProjectScope{}, ErrInvalidTicket
+		}
+		return identity.ProjectScope{}, fmt.Errorf("revalidate realtime access: %w", err)
 	}
 	if p.SessionID() != id.principal.SessionID() || p.Principal() != id.principal.Principal() {
 		return identity.ProjectScope{}, ErrInvalidTicket
 	}
 	s, err := h.auth.ResolveProjectScope(ctx, p, id.scope.ProjectID())
 	if err != nil {
-		return identity.ProjectScope{}, ErrInvalidTicket
+		if errors.Is(err, auth.ErrInvalidCredentials) || errors.Is(err, auth.ErrProjectAccessDenied) {
+			return identity.ProjectScope{}, ErrInvalidTicket
+		}
+		return identity.ProjectScope{}, fmt.Errorf("revalidate realtime project membership: %w", err)
 	}
 	if !s.Valid() || s.ProjectID() != id.scope.ProjectID() || s.Principal() != id.scope.Principal() {
 		return identity.ProjectScope{}, ErrInvalidTicket
@@ -325,6 +331,7 @@ func (h *Hub) poll(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
+		blocked := make(map[*subscription]bool, len(targets))
 		for _, ev := range events {
 			lag := time.Since(ev.CreatedAt)
 			if lag < 0 {
@@ -335,6 +342,9 @@ func (h *Hub) poll(ctx context.Context) error {
 			}
 			for _, t := range targets {
 				c, s := t.conn, t.sub
+				if blocked[s] {
+					continue
+				}
 				c.mu.Lock()
 				live := c.subs[s.id] == s && !c.closed
 				alreadyAdvanced := ev.Sequence <= s.after
@@ -344,7 +354,11 @@ func (h *Hub) poll(ctx context.Context) error {
 				}
 				scope, err := h.currentScope(ctx, c.identitySnapshot())
 				if err != nil {
-					h.drop(c)
+					if errors.Is(err, ErrInvalidTicket) {
+						h.drop(c)
+					} else {
+						blocked[s] = true
+					}
 					continue
 				}
 				c.mu.Lock()
@@ -366,10 +380,18 @@ func (h *Hub) poll(ctx context.Context) error {
 								continue
 							}
 							c.mu.Unlock()
+						} else if errors.Is(e, database.ErrDenied) || errors.Is(e, database.ErrNotFound) {
+							h.stopSubscription(c, s, ev)
+						} else {
+							blocked[s] = true
 						}
 					} else {
 						ok, e := h.db.AuthorizeRecordEvent(ctx, scope, ev.CollectionID, ev.ResourceID, string(ev.Type), s.filter)
-						if e == nil && ok {
+						if errors.Is(e, database.ErrDenied) {
+							h.stopSubscription(c, s, ev)
+						} else if e != nil && !errors.Is(e, database.ErrNotFound) {
+							blocked[s] = true
+						} else if e == nil && ok {
 							m := Message{Type: string(ev.Type), SubscriptionID: s.id, EventID: ev.EventID, Sequence: ev.Sequence, CollectionID: ev.CollectionID, ResourceID: ev.ResourceID, Version: ev.Version}
 							c.mu.Lock()
 							select {
@@ -384,6 +406,9 @@ func (h *Hub) poll(ctx context.Context) error {
 						}
 					}
 				}
+				if blocked[s] {
+					continue
+				}
 				c.mu.Lock()
 				if ev.Sequence > s.after {
 					s.after = ev.Sequence
@@ -396,6 +421,21 @@ func (h *Hub) poll(ctx context.Context) error {
 	h.pollLag = latestLag
 	h.mu.Unlock()
 	return nil
+}
+func (h *Hub) stopSubscription(c *Connection, s *subscription, ev outbox.Event) {
+	c.mu.Lock()
+	if c.closed || c.subs[s.id] != s {
+		c.mu.Unlock()
+		return
+	}
+	select {
+	case c.messages <- Message{Type: "error", SubscriptionID: s.id}:
+		delete(c.subs, s.id)
+		c.mu.Unlock()
+	default:
+		c.mu.Unlock()
+		h.overflow(c, s.id, ev)
+	}
 }
 func (h *Hub) markSentLocked(s *subscription, eventID string, sequence int64) {
 	if _, exists := s.sent[eventID]; !exists {
@@ -434,7 +474,9 @@ func (h *Hub) checkIdentities(ctx context.Context) {
 	for _, c := range cs {
 		scope, err := h.currentScope(ctx, c.identitySnapshot())
 		if err != nil {
-			h.drop(c)
+			if errors.Is(err, ErrInvalidTicket) {
+				h.drop(c)
+			}
 		} else {
 			c.mu.Lock()
 			c.id.scope = scope

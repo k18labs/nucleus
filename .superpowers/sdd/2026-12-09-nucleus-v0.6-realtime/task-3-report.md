@@ -94,3 +94,237 @@ ok  github.com/k18labs/nucleus/internal/storage/local (cached)
 `go vet ./internal/...` — exit 0, no diagnostics.
 
 `git diff --check` — exit 0, no whitespace errors. Git emitted only its existing LF-to-CRLF working-copy notices.
+
+## Round 2/5 review fixes
+
+- **Durable retry on transient checks:** a transient failure in current identity lookup, `AuthorizeRecordEvent`, or filtered-delete `ListRecords` now blocks only that subscription for the remainder of the fetched page and leaves its sequence cursor unchanged. The next poll starts at that cursor and retries. Current credential or membership revocation still closes the connection.
+- **Policy denial stops the subscription:** `database.Service.AuthorizeRecordEvent` now returns `database.ErrDenied` when current `record.read` authorization is denied. The dispatcher removes only that subscription and queues a bounded `error` envelope without an event ID or resource metadata. Filter mismatches and missing rows still skip the event and advance normally. A denied filtered-delete list check also stops the subscription; transient errors retry.
+- **Failure injection and concurrency coverage:** `internal/realtime/hub_test.go` now includes `TestHubRetriesTransientRecordAuthorizationFailureWithoutAdvancing`, `TestHubRetriesTransientFilteredDeleteListFailure`, and `TestHubConcurrentSubscriptionAckDispatchAndClose`. The existing current-policy test asserts the denied subscription receives an error and is removed. The concurrent test races subscribe/unsubscribe/ack, dispatch, connection close, and hub close; race instrumentation passed.
+
+### Verification commands and output
+
+`go test ./internal/realtime ./internal/database -run 'TestHub|TestAuthorizeRecordEvent' -count=1 -v`
+
+```text
+=== RUN   TestHubPollsOneBoundedProjectPageAndFansOutInOrder
+--- PASS: TestHubPollsOneBoundedProjectPageAndFansOutInOrder (0.05s)
+=== RUN   TestHubAckRequiresSentCursorAndIsCumulative
+--- PASS: TestHubAckRequiresSentCursorAndIsCumulative (0.03s)
+=== RUN   TestHubResyncsForForeignAndPrunedCursors
+--- PASS: TestHubResyncsForForeignAndPrunedCursors (0.03s)
+=== RUN   TestHubUsesCurrentPolicyFilterAndMembership
+--- PASS: TestHubUsesCurrentPolicyFilterAndMembership (0.03s)
+=== RUN   TestHubRetriesTransientRecordAuthorizationFailureWithoutAdvancing
+--- PASS: TestHubRetriesTransientRecordAuthorizationFailureWithoutAdvancing (0.03s)
+=== RUN   TestHubRetriesTransientFilteredDeleteListFailure
+--- PASS: TestHubRetriesTransientFilteredDeleteListFailure (0.03s)
+=== RUN   TestHubConcurrentSubscriptionAckDispatchAndClose
+--- PASS: TestHubConcurrentSubscriptionAckDispatchAndClose (0.04s)
+=== RUN   TestHubSlowConsumerGetsResyncAndCountsDrop
+--- PASS: TestHubSlowConsumerGetsResyncAndCountsDrop (0.03s)
+=== RUN   TestHubGracefulCloseDoesNotCountAsDrop
+--- PASS: TestHubGracefulCloseDoesNotCountAsDrop (0.03s)
+=== RUN   TestHubPruneEnumeratesProjectScopes
+--- PASS: TestHubPruneEnumeratesProjectScopes (0.03s)
+=== RUN   TestHubCursorLookupDoesNotLeakForeignProjectEvent
+--- PASS: TestHubCursorLookupDoesNotLeakForeignProjectEvent (0.03s)
+=== RUN   TestHubBoundsConnectionsAndClosesCleanly
+--- PASS: TestHubBoundsConnectionsAndClosesCleanly (0.03s)
+PASS
+ok  github.com/k18labs/nucleus/internal/realtime 0.451s
+=== RUN   TestAuthorizeRecordEventReturnsOnlyCurrentDecision
+--- PASS: TestAuthorizeRecordEventReturnsOnlyCurrentDecision (0.02s)
+PASS
+ok  github.com/k18labs/nucleus/internal/database 0.087s
+```
+
+`go test ./internal/config ./internal/realtime ./internal/outbox ./internal/database ./internal/auth ./internal/projects`
+
+```text
+ok  github.com/k18labs/nucleus/internal/config (cached)
+ok  github.com/k18labs/nucleus/internal/realtime 0.658s
+ok  github.com/k18labs/nucleus/internal/outbox (cached)
+ok  github.com/k18labs/nucleus/internal/database (cached)
+ok  github.com/k18labs/nucleus/internal/auth (cached)
+ok  github.com/k18labs/nucleus/internal/projects (cached)
+```
+
+`go test -race ./internal/...`
+
+```text
+ok  github.com/k18labs/nucleus/internal/admin (cached)
+ok  github.com/k18labs/nucleus/internal/audit (cached)
+ok  github.com/k18labs/nucleus/internal/auth (cached)
+ok  github.com/k18labs/nucleus/internal/bootstrap (cached)
+ok  github.com/k18labs/nucleus/internal/config (cached)
+ok  github.com/k18labs/nucleus/internal/core 14.836s
+ok  github.com/k18labs/nucleus/internal/database 6.805s
+ok  github.com/k18labs/nucleus/internal/gateway (cached)
+ok  github.com/k18labs/nucleus/internal/gateway/grpc 1.220s
+ok  github.com/k18labs/nucleus/internal/gateway/rest (cached)
+ok  github.com/k18labs/nucleus/internal/identity (cached)
+ok  github.com/k18labs/nucleus/internal/outbox (cached)
+ok  github.com/k18labs/nucleus/internal/persistence/sqlite (cached)
+ok  github.com/k18labs/nucleus/internal/policy (cached)
+ok  github.com/k18labs/nucleus/internal/projects (cached)
+ok  github.com/k18labs/nucleus/internal/realtime 5.595s
+?   github.com/k18labs/nucleus/internal/scalar [no test files]
+ok  github.com/k18labs/nucleus/internal/storage (cached)
+ok  github.com/k18labs/nucleus/internal/storage/local (cached)
+```
+
+`go vet ./internal/...` — exit 0, no diagnostics.
+
+`git diff --check` — exit 0, no whitespace errors. Git emitted only its existing LF-to-CRLF working-copy notices.
+
+### Round 2 final verification rerun
+
+The commands below were rerun after the final round 2 test change.
+
+`go test ./internal/realtime ./internal/database -run 'TestHub|TestAuthorizeRecordEvent' -count=1 -v`
+
+```text
+=== RUN   TestHubPollsOneBoundedProjectPageAndFansOutInOrder
+--- PASS: TestHubPollsOneBoundedProjectPageAndFansOutInOrder (0.04s)
+=== RUN   TestHubAckRequiresSentCursorAndIsCumulative
+--- PASS: TestHubAckRequiresSentCursorAndIsCumulative (0.03s)
+=== RUN   TestHubResyncsForForeignAndPrunedCursors
+--- PASS: TestHubResyncsForForeignAndPrunedCursors (0.02s)
+=== RUN   TestHubUsesCurrentPolicyFilterAndMembership
+--- PASS: TestHubUsesCurrentPolicyFilterAndMembership (0.03s)
+=== RUN   TestHubRetriesTransientRecordAuthorizationFailureWithoutAdvancing
+--- PASS: TestHubRetriesTransientRecordAuthorizationFailureWithoutAdvancing (0.03s)
+=== RUN   TestHubRetriesTransientFilteredDeleteListFailure
+--- PASS: TestHubRetriesTransientFilteredDeleteListFailure (0.03s)
+=== RUN   TestHubConcurrentSubscriptionAckDispatchAndClose
+--- PASS: TestHubConcurrentSubscriptionAckDispatchAndClose (0.03s)
+=== RUN   TestHubSlowConsumerGetsResyncAndCountsDrop
+--- PASS: TestHubSlowConsumerGetsResyncAndCountsDrop (0.03s)
+=== RUN   TestHubGracefulCloseDoesNotCountAsDrop
+--- PASS: TestHubGracefulCloseDoesNotCountAsDrop (0.02s)
+=== RUN   TestHubPruneEnumeratesProjectScopes
+--- PASS: TestHubPruneEnumeratesProjectScopes (0.03s)
+=== RUN   TestHubCursorLookupDoesNotLeakForeignProjectEvent
+--- PASS: TestHubCursorLookupDoesNotLeakForeignProjectEvent (0.02s)
+=== RUN   TestHubBoundsConnectionsAndClosesCleanly
+--- PASS: TestHubBoundsConnectionsAndClosesCleanly (0.02s)
+PASS
+ok  github.com/k18labs/nucleus/internal/realtime 0.407s
+=== RUN   TestAuthorizeRecordEventReturnsOnlyCurrentDecision
+--- PASS: TestAuthorizeRecordEventReturnsOnlyCurrentDecision (0.01s)
+PASS
+ok  github.com/k18labs/nucleus/internal/database 0.086s
+```
+
+`go test ./internal/config ./internal/realtime ./internal/outbox ./internal/database ./internal/auth ./internal/projects`
+
+```text
+ok  github.com/k18labs/nucleus/internal/config (cached)
+ok  github.com/k18labs/nucleus/internal/realtime 0.624s
+ok  github.com/k18labs/nucleus/internal/outbox (cached)
+ok  github.com/k18labs/nucleus/internal/database (cached)
+ok  github.com/k18labs/nucleus/internal/auth (cached)
+ok  github.com/k18labs/nucleus/internal/projects (cached)
+```
+
+`go test -race ./internal/...`
+
+```text
+ok  github.com/k18labs/nucleus/internal/admin (cached)
+ok  github.com/k18labs/nucleus/internal/audit (cached)
+ok  github.com/k18labs/nucleus/internal/auth (cached)
+ok  github.com/k18labs/nucleus/internal/bootstrap (cached)
+ok  github.com/k18labs/nucleus/internal/config (cached)
+ok  github.com/k18labs/nucleus/internal/core (cached)
+ok  github.com/k18labs/nucleus/internal/database (cached)
+ok  github.com/k18labs/nucleus/internal/gateway (cached)
+ok  github.com/k18labs/nucleus/internal/gateway/grpc (cached)
+ok  github.com/k18labs/nucleus/internal/gateway/rest (cached)
+ok  github.com/k18labs/nucleus/internal/identity (cached)
+ok  github.com/k18labs/nucleus/internal/outbox (cached)
+ok  github.com/k18labs/nucleus/internal/persistence/sqlite (cached)
+ok  github.com/k18labs/nucleus/internal/policy (cached)
+ok  github.com/k18labs/nucleus/internal/projects (cached)
+ok  github.com/k18labs/nucleus/internal/realtime 5.577s
+?   github.com/k18labs/nucleus/internal/scalar [no test files]
+ok  github.com/k18labs/nucleus/internal/storage (cached)
+ok  github.com/k18labs/nucleus/internal/storage/local (cached)
+```
+
+`go vet ./internal/...` — exit 0, no diagnostics.
+
+`git diff --check` — exit 0, no whitespace errors (only existing LF-to-CRLF notices).
+
+### Round 2 final verification rerun (after last test assertion)
+
+`go test ./internal/realtime ./internal/database -run 'TestHub|TestAuthorizeRecordEvent' -count=1 -v`
+
+```text
+=== RUN   TestHubPollsOneBoundedProjectPageAndFansOutInOrder
+--- PASS: TestHubPollsOneBoundedProjectPageAndFansOutInOrder (0.04s)
+=== RUN   TestHubAckRequiresSentCursorAndIsCumulative
+--- PASS: TestHubAckRequiresSentCursorAndIsCumulative (0.03s)
+=== RUN   TestHubResyncsForForeignAndPrunedCursors
+--- PASS: TestHubResyncsForForeignAndPrunedCursors (0.03s)
+=== RUN   TestHubUsesCurrentPolicyFilterAndMembership
+--- PASS: TestHubUsesCurrentPolicyFilterAndMembership (0.03s)
+=== RUN   TestHubRetriesTransientRecordAuthorizationFailureWithoutAdvancing
+--- PASS: TestHubRetriesTransientRecordAuthorizationFailureWithoutAdvancing (0.03s)
+=== RUN   TestHubRetriesTransientFilteredDeleteListFailure
+--- PASS: TestHubRetriesTransientFilteredDeleteListFailure (0.03s)
+=== RUN   TestHubConcurrentSubscriptionAckDispatchAndClose
+--- PASS: TestHubConcurrentSubscriptionAckDispatchAndClose (0.03s)
+=== RUN   TestHubSlowConsumerGetsResyncAndCountsDrop
+--- PASS: TestHubSlowConsumerGetsResyncAndCountsDrop (0.03s)
+=== RUN   TestHubGracefulCloseDoesNotCountAsDrop
+--- PASS: TestHubGracefulCloseDoesNotCountAsDrop (0.03s)
+=== RUN   TestHubPruneEnumeratesProjectScopes
+--- PASS: TestHubPruneEnumeratesProjectScopes (0.03s)
+=== RUN   TestHubCursorLookupDoesNotLeakForeignProjectEvent
+--- PASS: TestHubCursorLookupDoesNotLeakForeignProjectEvent (0.03s)
+=== RUN   TestHubBoundsConnectionsAndClosesCleanly
+--- PASS: TestHubBoundsConnectionsAndClosesCleanly (0.02s)
+PASS
+ok  github.com/k18labs/nucleus/internal/realtime 0.418s
+=== RUN   TestAuthorizeRecordEventReturnsOnlyCurrentDecision
+--- PASS: TestAuthorizeRecordEventReturnsOnlyCurrentDecision (0.02s)
+PASS
+ok  github.com/k18labs/nucleus/internal/database 0.082s
+```
+
+`go test ./internal/config ./internal/realtime ./internal/outbox ./internal/database ./internal/auth ./internal/projects`
+
+```text
+ok  github.com/k18labs/nucleus/internal/config (cached)
+ok  github.com/k18labs/nucleus/internal/realtime 0.616s
+ok  github.com/k18labs/nucleus/internal/outbox (cached)
+ok  github.com/k18labs/nucleus/internal/database (cached)
+ok  github.com/k18labs/nucleus/internal/auth (cached)
+ok  github.com/k18labs/nucleus/internal/projects (cached)
+```
+
+`go test -race ./internal/...`
+
+```text
+ok  github.com/k18labs/nucleus/internal/admin (cached)
+ok  github.com/k18labs/nucleus/internal/audit (cached)
+ok  github.com/k18labs/nucleus/internal/auth (cached)
+ok  github.com/k18labs/nucleus/internal/bootstrap (cached)
+ok  github.com/k18labs/nucleus/internal/config (cached)
+ok  github.com/k18labs/nucleus/internal/core (cached)
+ok  github.com/k18labs/nucleus/internal/database (cached)
+ok  github.com/k18labs/nucleus/internal/gateway (cached)
+ok  github.com/k18labs/nucleus/internal/gateway/grpc (cached)
+ok  github.com/k18labs/nucleus/internal/gateway/rest (cached)
+ok  github.com/k18labs/nucleus/internal/identity (cached)
+ok  github.com/k18labs/nucleus/internal/outbox (cached)
+ok  github.com/k18labs/nucleus/internal/persistence/sqlite (cached)
+ok  github.com/k18labs/nucleus/internal/policy (cached)
+ok  github.com/k18labs/nucleus/internal/projects (cached)
+ok  github.com/k18labs/nucleus/internal/realtime 5.620s
+?   github.com/k18labs/nucleus/internal/scalar [no test files]
+ok  github.com/k18labs/nucleus/internal/storage (cached)
+ok  github.com/k18labs/nucleus/internal/storage/local (cached)
+```
+
+`go vet ./internal/...` — exit 0, no diagnostics. `git diff --check` — exit 0, no whitespace errors; Git reported only existing line-ending notices.
