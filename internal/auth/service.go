@@ -1,0 +1,818 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/mail"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/k18labs/nucleus/internal/audit"
+	"github.com/k18labs/nucleus/internal/bootstrap"
+	"github.com/k18labs/nucleus/internal/identity"
+)
+
+const (
+	accessLifetime      = 15 * time.Minute
+	refreshLifetime     = 30 * 24 * time.Hour
+	authTimeLayout      = "2006-01-02T15:04:05.000000000Z"
+	maxRoleMemberships  = 64
+	maxScopePermissions = 1024
+	maxRolePermissions  = 1024
+)
+
+var (
+	ErrInvalidCredentials  = errors.New("invalid credentials")
+	ErrInvalidEnrollment   = errors.New("invalid or expired enrollment credential")
+	ErrOperatorNotFound    = errors.New("operator not found")
+	ErrProjectAccessDenied = errors.New("project access denied")
+)
+
+const dummyPassword = "nucleus dummy account verification password"
+
+var permissionNamePattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
+
+// Credentials contains raw bearer credentials for the caller. Persisted rows
+// contain only hashes. Callers must never log these fields.
+type Credentials struct {
+	SessionID       string
+	FamilyID        string
+	Principal       identity.Principal
+	ProjectID       string
+	AccessToken     string
+	RefreshToken    string
+	AccessExpiresAt time.Time
+	ExpiresAt       time.Time
+	accessHash      [sha256.Size]byte
+	refreshHash     [sha256.Size]byte
+}
+
+// AuthenticatedPrincipal is a principal established from a live access token.
+type AuthenticatedPrincipal struct {
+	sessionID  string
+	accessHash [sha256.Size]byte
+	principal  identity.Principal
+	projectID  string
+}
+
+func (a AuthenticatedPrincipal) SessionID() string             { return a.sessionID }
+func (a AuthenticatedPrincipal) Principal() identity.Principal { return a.principal }
+func (a AuthenticatedPrincipal) ProjectID() string             { return a.projectID }
+
+type Service struct {
+	db        *sql.DB
+	passwords *PasswordManager
+	audit     *audit.Repository
+	now       func() time.Time
+	dummyHash string
+}
+
+func NewService(db *sql.DB, passwords *PasswordManager) (*Service, error) {
+	if db == nil {
+		return nil, fmt.Errorf("create auth service: database is nil")
+	}
+	if passwords == nil {
+		return nil, fmt.Errorf("create auth service: password manager is nil")
+	}
+	dummyHash, err := passwords.Hash(context.Background(), dummyPassword)
+	if err != nil {
+		return nil, fmt.Errorf("prepare generic credential verifier: %w", err)
+	}
+	return &Service{db: db, passwords: passwords, audit: audit.NewRepository(db), now: time.Now, dummyHash: dummyHash}, nil
+}
+
+// EnrollOperator atomically consumes the local one-time enrollment token,
+// creates the first operator, and records the event.
+func (s *Service) EnrollOperator(ctx context.Context, rawToken, email, password string) (identity.Principal, error) {
+	if s == nil || s.db == nil {
+		return identity.Principal{}, fmt.Errorf("enroll operator: auth service is unavailable")
+	}
+	normalized, err := NormalizeEmail(email)
+	if err != nil {
+		return identity.Principal{}, err
+	}
+	passwordHash, err := s.passwords.Hash(ctx, password)
+	if err != nil {
+		return identity.Principal{}, err
+	}
+	operatorID, err := newUUID()
+	if err != nil {
+		return identity.Principal{}, err
+	}
+	principal, err := identity.NewPrincipal(operatorID, identity.PrincipalOperator)
+	if err != nil {
+		return identity.Principal{}, err
+	}
+	platformScope, err := identity.NewPlatformScope(principal)
+	if err != nil {
+		return identity.Principal{}, err
+	}
+	requestID, err := newUUID()
+	if err != nil {
+		return identity.Principal{}, err
+	}
+	now := s.now().UTC()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return identity.Principal{}, fmt.Errorf("begin operator enrollment: %w", err)
+	}
+	defer tx.Rollback()
+	consumed, err := bootstrap.ConsumeTx(ctx, tx, rawToken)
+	if err != nil {
+		return identity.Principal{}, fmt.Errorf("consume enrollment credential: %w", err)
+	}
+	if !consumed {
+		if _, err := s.audit.AppendPlatformAttemptTx(ctx, tx, nil, audit.Metadata{Action: "operator.enroll", TargetType: "operator", TargetID: "unknown", Outcome: "failure", RequestID: requestID}); err != nil {
+			return identity.Principal{}, fmt.Errorf("audit failed operator enrollment: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return identity.Principal{}, fmt.Errorf("commit failed operator enrollment audit: %w", err)
+		}
+		return identity.Principal{}, ErrInvalidEnrollment
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO operators(id, normalized_email, password_hash, status, created_at) VALUES (?, ?, ?, 'active', ?)`, operatorID, normalized, passwordHash, formatAuthTime(now)); err != nil {
+		return identity.Principal{}, fmt.Errorf("create operator: %w", err)
+	}
+	if _, err := s.audit.AppendPlatformTx(ctx, tx, platformScope, audit.Metadata{Action: "operator.enroll", TargetType: "operator", TargetID: operatorID, Outcome: "success", RequestID: requestID}); err != nil {
+		return identity.Principal{}, fmt.Errorf("audit operator enrollment: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return identity.Principal{}, fmt.Errorf("commit operator enrollment: %w", err)
+	}
+	return principal, nil
+}
+
+// AuthenticateOperator verifies an active operator and creates one opaque
+// access/refresh credential pair. Invalid account/password combinations share
+// one error and create an audit event without recording the attempted email.
+func (s *Service) AuthenticateOperator(ctx context.Context, email, password string) (Credentials, error) {
+	if s == nil || s.db == nil {
+		return Credentials{}, fmt.Errorf("authenticate operator: auth service is unavailable")
+	}
+	normalized, emailErr := NormalizeEmail(email)
+	var operatorID, passwordHash, status string
+	var lookupErr error
+	if emailErr == nil {
+		lookupErr = s.db.QueryRowContext(ctx, `SELECT id, password_hash, status FROM operators WHERE normalized_email = ?`, normalized).Scan(&operatorID, &passwordHash, &status)
+	}
+	known := emailErr == nil && lookupErr == nil
+	if lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows) {
+		return Credentials{}, fmt.Errorf("read operator credentials: %w", lookupErr)
+	}
+	if !known {
+		passwordHash = s.dummyHash
+	}
+	validPasswordInput := len(password) >= 12 && len(password) <= maxPasswordBytes
+	candidate := password
+	if !validPasswordInput {
+		candidate = dummyPassword
+	}
+	valid, err := s.passwords.Verify(ctx, passwordHash, candidate)
+	if err != nil {
+		return Credentials{}, err
+	}
+	if !validPasswordInput || !known || status != "active" || !valid {
+		if err := s.recordAuthAttempt(ctx, "", nil, "auth.login", "failure", "unknown"); err != nil {
+			return Credentials{}, err
+		}
+		return Credentials{}, ErrInvalidCredentials
+	}
+	principal, err := identity.NewPrincipal(operatorID, identity.PrincipalOperator)
+	if err != nil {
+		return Credentials{}, fmt.Errorf("read operator identity: %w", err)
+	}
+	needsRehash, err := s.passwords.NeedsRehash(passwordHash)
+	if err != nil {
+		return Credentials{}, err
+	}
+	updatedPasswordHash := ""
+	if needsRehash {
+		updatedPasswordHash, err = s.passwords.Hash(ctx, password)
+		if err != nil {
+			return Credentials{}, err
+		}
+	}
+	credentials, err := s.newCredentials(principal, "")
+	if err != nil {
+		return Credentials{}, err
+	}
+	if err := s.createSession(ctx, credentials, updatedPasswordHash); err != nil {
+		return Credentials{}, err
+	}
+	return credentials, nil
+}
+
+// ValidateAccess resolves a live access credential to an active principal.
+func (s *Service) ValidateAccess(ctx context.Context, rawToken string) (AuthenticatedPrincipal, error) {
+	if s == nil || s.db == nil {
+		return AuthenticatedPrincipal{}, fmt.Errorf("validate access token: auth service is unavailable")
+	}
+	hash, err := credentialHash(rawToken)
+	if err != nil {
+		return AuthenticatedPrincipal{}, ErrInvalidCredentials
+	}
+	now := formatAuthTime(s.now().UTC())
+	var result AuthenticatedPrincipal
+	var sessionID, principalID string
+	var principalType string
+	var projectID sql.NullString
+	var status sql.NullString
+	var verifiedAt sql.NullString
+	err = s.db.QueryRowContext(ctx, `SELECT s.id, s.principal_id, s.principal_type, s.project_id,
+		CASE WHEN s.principal_type = 'operator' THEN o.status ELSE u.status END,
+		u.verified_at
+		FROM sessions s
+		LEFT JOIN operators o ON s.principal_type = 'operator' AND s.principal_id = o.id
+		LEFT JOIN users u ON s.principal_type = 'user' AND s.project_id = u.project_id AND s.principal_id = u.id
+		WHERE s.access_hash = ? AND s.access_expires_at > ? AND s.revoked_at IS NULL`, hash[:], now).
+		Scan(&sessionID, &principalID, &principalType, &projectID, &status, &verifiedAt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return AuthenticatedPrincipal{}, ErrInvalidCredentials
+		}
+		return AuthenticatedPrincipal{}, fmt.Errorf("read access session: %w", err)
+	}
+	result.principal, err = identity.NewPrincipal(principalID, identity.PrincipalType(principalType))
+	if err != nil || !status.Valid || status.String != "active" {
+		return AuthenticatedPrincipal{}, ErrInvalidCredentials
+	}
+	result.sessionID = sessionID
+	result.accessHash = hash
+	if result.principal.Type() == identity.PrincipalUser {
+		if !projectID.Valid || !verifiedAt.Valid {
+			return AuthenticatedPrincipal{}, ErrInvalidCredentials
+		}
+		result.projectID = projectID.String
+	} else if projectID.Valid {
+		return AuthenticatedPrincipal{}, ErrInvalidCredentials
+	}
+	return result, nil
+}
+
+// ResolveProjectScope verifies that an access token is still live and that
+// its principal has at least one explicit membership in projectID. User
+// sessions cannot be moved to a different project.
+func (s *Service) ResolveProjectScope(ctx context.Context, authenticated AuthenticatedPrincipal, projectID string) (identity.ProjectScope, error) {
+	if s == nil || s.db == nil || authenticated.sessionID == "" || !authenticated.principal.Valid() || projectID == "" {
+		return identity.ProjectScope{}, ErrProjectAccessDenied
+	}
+	if authenticated.principal.Type() == identity.PrincipalUser && authenticated.projectID != projectID {
+		return identity.ProjectScope{}, ErrProjectAccessDenied
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return identity.ProjectScope{}, fmt.Errorf("begin project scope resolution: %w", err)
+	}
+	defer tx.Rollback()
+	var principalID, principalType, accessExpires string
+	var storedProject sql.NullString
+	var revokedAt sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT principal_id, principal_type, project_id, access_expires_at, revoked_at
+		FROM sessions WHERE id = ? AND access_hash = ?`, authenticated.sessionID, authenticated.accessHash[:]).
+		Scan(&principalID, &principalType, &storedProject, &accessExpires, &revokedAt)
+	if errors.Is(err, sql.ErrNoRows) || revokedAt.Valid {
+		return identity.ProjectScope{}, ErrInvalidCredentials
+	}
+	if err != nil {
+		return identity.ProjectScope{}, fmt.Errorf("read access session for project scope: %w", err)
+	}
+	resolvedPrincipal, err := identity.NewPrincipal(principalID, identity.PrincipalType(principalType))
+	if err != nil || resolvedPrincipal != authenticated.principal {
+		return identity.ProjectScope{}, ErrInvalidCredentials
+	}
+	expires, err := time.Parse(authTimeLayout, accessExpires)
+	if err != nil || !expires.After(s.now().UTC()) {
+		return identity.ProjectScope{}, ErrInvalidCredentials
+	}
+	if resolvedPrincipal.Type() == identity.PrincipalUser && (!storedProject.Valid || storedProject.String != projectID) {
+		return identity.ProjectScope{}, ErrProjectAccessDenied
+	}
+	active, err := s.principalActive(ctx, tx, resolvedPrincipal, storedProject)
+	if err != nil {
+		return identity.ProjectScope{}, err
+	}
+	if !active {
+		return identity.ProjectScope{}, ErrInvalidCredentials
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT r.id, r.permissions_json FROM memberships m
+		JOIN roles r ON r.project_id = m.project_id AND r.id = m.role_id
+		WHERE m.project_id = ? AND m.principal_type = ? AND m.principal_id = ? ORDER BY r.id`, projectID, resolvedPrincipal.Type(), resolvedPrincipal.ID())
+	if err != nil {
+		return identity.ProjectScope{}, fmt.Errorf("read project memberships: %w", err)
+	}
+	defer rows.Close()
+	roleIDs := make([]string, 0, 2)
+	permissionSet := make(map[string]struct{})
+	for rows.Next() {
+		var roleID, rawPermissions string
+		if err := rows.Scan(&roleID, &rawPermissions); err != nil {
+			return identity.ProjectScope{}, fmt.Errorf("read project role: %w", err)
+		}
+		if len(rawPermissions) == 0 || len(rawPermissions) > 16*1024 {
+			return identity.ProjectScope{}, fmt.Errorf("project role permissions exceed the supported size")
+		}
+		if len(roleIDs) >= maxRoleMemberships {
+			return identity.ProjectScope{}, fmt.Errorf("project scope exceeds the %d-role limit", maxRoleMemberships)
+		}
+		var permissions []string
+		if err := json.Unmarshal([]byte(rawPermissions), &permissions); err != nil || permissions == nil {
+			return identity.ProjectScope{}, fmt.Errorf("project role permissions are invalid")
+		}
+		if len(permissions) > maxRolePermissions {
+			return identity.ProjectScope{}, fmt.Errorf("project role exceeds the %d-permission limit", maxRolePermissions)
+		}
+		roleIDs = append(roleIDs, roleID)
+		for _, permission := range permissions {
+			if !permissionNamePattern.MatchString(permission) {
+				return identity.ProjectScope{}, fmt.Errorf("project role contains an invalid permission")
+			}
+			if _, exists := permissionSet[permission]; !exists && len(permissionSet) >= maxScopePermissions {
+				return identity.ProjectScope{}, fmt.Errorf("project scope exceeds the %d-permission limit", maxScopePermissions)
+			}
+			permissionSet[permission] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return identity.ProjectScope{}, fmt.Errorf("read project memberships: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return identity.ProjectScope{}, fmt.Errorf("close project memberships: %w", err)
+	}
+	if len(roleIDs) == 0 {
+		return identity.ProjectScope{}, ErrProjectAccessDenied
+	}
+	permissions := make([]string, 0, len(permissionSet))
+	for permission := range permissionSet {
+		permissions = append(permissions, permission)
+	}
+	sort.Strings(permissions)
+	scope, err := identity.NewProjectScopeWithRoles(resolvedPrincipal, projectID, roleIDs, permissions)
+	if err != nil {
+		return identity.ProjectScope{}, fmt.Errorf("construct project scope: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return identity.ProjectScope{}, fmt.Errorf("commit project scope resolution: %w", err)
+	}
+	return scope, nil
+}
+
+// Refresh rotates the refresh credential transactionally. Any replay of a
+// previously consumed token revokes the complete session family.
+func (s *Service) Refresh(ctx context.Context, rawToken string) (Credentials, error) {
+	if s == nil || s.db == nil {
+		return Credentials{}, fmt.Errorf("refresh session: auth service is unavailable")
+	}
+	oldHash, err := credentialHash(rawToken)
+	if err != nil {
+		if auditErr := s.recordAuthAttempt(ctx, "", nil, "auth.refresh", "failure", "unknown"); auditErr != nil {
+			return Credentials{}, auditErr
+		}
+		return Credentials{}, ErrInvalidCredentials
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Credentials{}, fmt.Errorf("begin session refresh: %w", err)
+	}
+	defer tx.Rollback()
+	// Obtain SQLite's write lock before reading token state. A concurrent refresh
+	// then observes the first transaction's consumed marker instead of rotating
+	// the same credential twice.
+	if _, err := tx.ExecContext(ctx, `UPDATE session_refresh_tokens SET consumed_at = consumed_at WHERE token_hash = ?`, oldHash[:]); err != nil {
+		return Credentials{}, fmt.Errorf("serialize session refresh: %w", err)
+	}
+	var sessionID, familyID, principalID, principalType, expires string
+	var projectID sql.NullString
+	var consumedAt, revokedAt sql.NullString
+	var currentRefreshHash []byte
+	err = tx.QueryRowContext(ctx, `SELECT r.session_id, r.family_id, r.expires_at, r.consumed_at,
+		s.principal_id, s.principal_type, s.project_id, s.refresh_hash, s.revoked_at
+		FROM session_refresh_tokens r JOIN sessions s ON r.session_id = s.id
+		WHERE r.token_hash = ?`, oldHash[:]).Scan(&sessionID, &familyID, &expires, &consumedAt, &principalID, &principalType, &projectID, &currentRefreshHash, &revokedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		if auditErr := s.appendRefreshAudit(ctx, tx, "", nil, "failure", "unknown"); auditErr != nil {
+			return Credentials{}, auditErr
+		}
+		if err := tx.Commit(); err != nil {
+			return Credentials{}, fmt.Errorf("commit invalid refresh audit: %w", err)
+		}
+		return Credentials{}, ErrInvalidCredentials
+	}
+	if err != nil {
+		return Credentials{}, fmt.Errorf("read refresh token: %w", err)
+	}
+	if consumedAt.Valid || string(currentRefreshHash) != string(oldHash[:]) {
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL`, formatAuthTime(s.now().UTC()), familyID); err != nil {
+			return Credentials{}, fmt.Errorf("revoke replayed session family: %w", err)
+		}
+		if err := s.appendRefreshAudit(ctx, tx, nullableString(projectID), nil, "denied", sessionID); err != nil {
+			return Credentials{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return Credentials{}, fmt.Errorf("commit replay response: %w", err)
+		}
+		return Credentials{}, ErrInvalidCredentials
+	}
+	now := s.now().UTC()
+	parsedExpiry, parseErr := time.Parse(authTimeLayout, expires)
+	if parseErr != nil || !parsedExpiry.After(now) || revokedAt.Valid {
+		if err := s.appendRefreshAudit(ctx, tx, nullableString(projectID), nil, "denied", sessionID); err != nil {
+			return Credentials{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return Credentials{}, fmt.Errorf("commit expired refresh audit: %w", err)
+		}
+		return Credentials{}, ErrInvalidCredentials
+	}
+	principal, err := identity.NewPrincipal(principalID, identity.PrincipalType(principalType))
+	if err != nil {
+		return Credentials{}, fmt.Errorf("read session principal: %w", err)
+	}
+	active, err := s.principalActive(ctx, tx, principal, projectID)
+	if err != nil {
+		return Credentials{}, err
+	}
+	if !active {
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL`, formatAuthTime(now), familyID); err != nil {
+			return Credentials{}, fmt.Errorf("revoke inactive principal session family: %w", err)
+		}
+		if err := s.appendRefreshAudit(ctx, tx, nullableString(projectID), nil, "denied", sessionID); err != nil {
+			return Credentials{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return Credentials{}, fmt.Errorf("commit inactive refresh audit: %w", err)
+		}
+		return Credentials{}, ErrInvalidCredentials
+	}
+	rotated, err := s.newCredentials(principal, nullableString(projectID))
+	if err != nil {
+		return Credentials{}, err
+	}
+	rotated.SessionID = sessionID
+	rotated.FamilyID = familyID
+	accessHash := rotated.accessHash
+	refreshHash := rotated.refreshHash
+	result, err := tx.ExecContext(ctx, `UPDATE session_refresh_tokens SET consumed_at = ? WHERE token_hash = ? AND consumed_at IS NULL`, formatAuthTime(now), oldHash[:])
+	if err != nil {
+		return Credentials{}, fmt.Errorf("mark refresh token consumed: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil || updated != 1 {
+		return Credentials{}, fmt.Errorf("mark refresh token consumed: expected one row, updated %d: %w", updated, err)
+	}
+	result, err = tx.ExecContext(ctx, `UPDATE sessions SET access_hash = ?, refresh_hash = ?, access_expires_at = ?, expires_at = ? WHERE id = ? AND revoked_at IS NULL`, accessHash[:], refreshHash[:], formatAuthTime(rotated.AccessExpiresAt), formatAuthTime(rotated.ExpiresAt), sessionID)
+	if err != nil {
+		return Credentials{}, fmt.Errorf("rotate session credentials: %w", err)
+	}
+	updated, err = result.RowsAffected()
+	if err != nil || updated != 1 {
+		return Credentials{}, fmt.Errorf("rotate session credentials: expected one row, updated %d: %w", updated, err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO session_refresh_tokens(token_hash, session_id, family_id, issued_at, expires_at, consumed_at) VALUES (?, ?, ?, ?, ?, NULL)`, refreshHash[:], sessionID, familyID, formatAuthTime(now), formatAuthTime(rotated.ExpiresAt)); err != nil {
+		return Credentials{}, fmt.Errorf("record rotated refresh token: %w", err)
+	}
+	if err := s.appendRefreshAudit(ctx, tx, nullableString(projectID), &principal, "success", sessionID); err != nil {
+		return Credentials{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Credentials{}, fmt.Errorf("commit session refresh: %w", err)
+	}
+	return rotated, nil
+}
+
+// Revoke ends the session associated with a still-recognized access token.
+func (s *Service) Revoke(ctx context.Context, rawToken string) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("revoke session: auth service is unavailable")
+	}
+	hash, err := credentialHash(rawToken)
+	if err != nil {
+		return ErrInvalidCredentials
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin session revocation: %w", err)
+	}
+	defer tx.Rollback()
+	var sessionID, principalID, principalType string
+	var projectID sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT id, principal_id, principal_type, project_id FROM sessions WHERE access_hash = ? AND revoked_at IS NULL`, hash[:]).Scan(&sessionID, &principalID, &principalType, &projectID); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read session for revocation: %w", err)
+		}
+		return ErrInvalidCredentials
+	}
+	principal, err := identity.NewPrincipal(principalID, identity.PrincipalType(principalType))
+	if err != nil {
+		return fmt.Errorf("read session principal: %w", err)
+	}
+	requestID, err := newUUID()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, formatAuthTime(s.now().UTC()), sessionID); err != nil {
+		return fmt.Errorf("revoke session: %w", err)
+	}
+	if projectID.Valid {
+		if _, err := s.audit.AppendProjectAttemptTx(ctx, tx, projectID.String, &principal, audit.Metadata{Action: "auth.logout", TargetType: "session", TargetID: sessionID, Outcome: "success", RequestID: requestID}); err != nil {
+			return fmt.Errorf("audit session revocation: %w", err)
+		}
+	} else {
+		scope, err := identity.NewPlatformScope(principal)
+		if err != nil {
+			return ErrInvalidCredentials
+		}
+		if _, err := s.audit.AppendPlatformTx(ctx, tx, scope, audit.Metadata{Action: "auth.logout", TargetType: "session", TargetID: sessionID, Outcome: "success", RequestID: requestID}); err != nil {
+			return fmt.Errorf("audit session revocation: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit session revocation: %w", err)
+	}
+	return nil
+}
+
+// DisableOperator disables one platform operator and revokes every session.
+func (s *Service) DisableOperator(ctx context.Context, scope identity.PlatformScope, operatorID string) error {
+	if s == nil || s.db == nil || !scope.Valid() {
+		return fmt.Errorf("disable operator: invalid platform scope")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin operator disable: %w", err)
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE operators SET status = 'disabled' WHERE id = ? AND status = 'active'`, operatorID)
+	if err != nil {
+		return fmt.Errorf("disable operator: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if updated != 1 {
+		return ErrOperatorNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE principal_type = 'operator' AND principal_id = ? AND revoked_at IS NULL`, formatAuthTime(s.now().UTC()), operatorID); err != nil {
+		return fmt.Errorf("revoke disabled operator sessions: %w", err)
+	}
+	requestID, err := newUUID()
+	if err != nil {
+		return err
+	}
+	if _, err := s.audit.AppendPlatformTx(ctx, tx, scope, audit.Metadata{Action: "operator.disable", TargetType: "operator", TargetID: operatorID, Outcome: "success", RequestID: requestID}); err != nil {
+		return fmt.Errorf("audit operator disable: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit operator disable: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) createSession(ctx context.Context, credentials Credentials, updatedPasswordHash string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin session creation: %w", err)
+	}
+	defer tx.Rollback()
+	var currentStatus string
+	var verifiedAt sql.NullString
+	switch credentials.Principal.Type() {
+	case identity.PrincipalOperator:
+		if credentials.ProjectID != "" {
+			return ErrInvalidCredentials
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT status FROM operators WHERE id = ?`, credentials.Principal.ID()).Scan(&currentStatus); err != nil {
+			return ErrInvalidCredentials
+		}
+	case identity.PrincipalUser:
+		if credentials.ProjectID == "" {
+			return ErrInvalidCredentials
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT status,verified_at FROM users WHERE project_id = ? AND id = ?`, credentials.ProjectID, credentials.Principal.ID()).Scan(&currentStatus, &verifiedAt); err != nil {
+			return ErrInvalidCredentials
+		}
+		if !verifiedAt.Valid {
+			return ErrInvalidCredentials
+		}
+	default:
+		return ErrInvalidCredentials
+	}
+	if currentStatus != "active" {
+		return ErrInvalidCredentials
+	}
+	if updatedPasswordHash != "" && credentials.Principal.Type() == identity.PrincipalOperator {
+		result, err := tx.ExecContext(ctx, `UPDATE operators SET password_hash = ? WHERE id = ? AND status = 'active'`, updatedPasswordHash, credentials.Principal.ID())
+		if err != nil {
+			return fmt.Errorf("rehash operator password: %w", err)
+		}
+		updated, err := result.RowsAffected()
+		if err != nil || updated != 1 {
+			return ErrInvalidCredentials
+		}
+	} else if updatedPasswordHash != "" {
+		result, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = ? WHERE project_id = ? AND id = ? AND status = 'active' AND verified_at IS NOT NULL`, updatedPasswordHash, credentials.ProjectID, credentials.Principal.ID())
+		if err != nil {
+			return fmt.Errorf("rehash user password: %w", err)
+		}
+		updated, err := result.RowsAffected()
+		if err != nil || updated != 1 {
+			return ErrInvalidCredentials
+		}
+	}
+	accessHash := credentials.accessHash
+	refreshHash := credentials.refreshHash
+	now := s.now().UTC()
+	var projectID any
+	if credentials.ProjectID != "" {
+		projectID = credentials.ProjectID
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id, family_id, principal_type, principal_id, project_id, access_hash, refresh_hash, access_expires_at, expires_at, revoked_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`, credentials.SessionID, credentials.FamilyID, credentials.Principal.Type(), credentials.Principal.ID(), projectID, accessHash[:], refreshHash[:], formatAuthTime(credentials.AccessExpiresAt), formatAuthTime(credentials.ExpiresAt), formatAuthTime(now)); err != nil {
+		return fmt.Errorf("create session: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO session_refresh_tokens(token_hash, session_id, family_id, issued_at, expires_at, consumed_at) VALUES (?, ?, ?, ?, ?, NULL)`, refreshHash[:], credentials.SessionID, credentials.FamilyID, formatAuthTime(now), formatAuthTime(credentials.ExpiresAt)); err != nil {
+		return fmt.Errorf("record refresh credential: %w", err)
+	}
+	requestID, err := newUUID()
+	if err != nil {
+		return err
+	}
+	metadata := audit.Metadata{Action: "auth.login", TargetType: "session", TargetID: credentials.SessionID, Outcome: "success", RequestID: requestID}
+	if credentials.ProjectID != "" {
+		if _, err := s.audit.AppendProjectAttemptTx(ctx, tx, credentials.ProjectID, &credentials.Principal, metadata); err != nil {
+			return fmt.Errorf("audit user login: %w", err)
+		}
+	} else {
+		scope, err := identity.NewPlatformScope(credentials.Principal)
+		if err != nil {
+			return err
+		}
+		if _, err := s.audit.AppendPlatformTx(ctx, tx, scope, metadata); err != nil {
+			return fmt.Errorf("audit operator login: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit session creation: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) recordAuthAttempt(ctx context.Context, projectID string, actor *identity.Principal, action, outcome, targetID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin login audit: %w", err)
+	}
+	defer tx.Rollback()
+	if err := s.appendAuthAudit(ctx, tx, projectID, actor, action, outcome, targetID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit login audit: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) appendRefreshAudit(ctx context.Context, tx *sql.Tx, projectID string, actor *identity.Principal, outcome, targetID string) error {
+	return s.appendAuthAudit(ctx, tx, projectID, actor, "auth.refresh", outcome, targetID)
+}
+
+func (s *Service) appendAuthAudit(ctx context.Context, tx *sql.Tx, projectID string, actor *identity.Principal, action, outcome, targetID string) error {
+	requestID, err := newUUID()
+	if err != nil {
+		return err
+	}
+	targetType := "session"
+	switch action {
+	case "operator.enroll", "operator.disable":
+		targetType = "operator"
+	case "auth.register", "auth.verify_email":
+		targetType = "user"
+	case "auth.login":
+		if projectID != "" {
+			targetType = "user"
+		} else {
+			targetType = "operator"
+		}
+	}
+	metadata := audit.Metadata{Action: action, TargetType: targetType, TargetID: targetID, Outcome: outcome, RequestID: requestID}
+	if projectID != "" {
+		_, err = s.audit.AppendProjectAttemptTx(ctx, tx, projectID, actor, metadata)
+	} else {
+		_, err = s.audit.AppendPlatformAttemptTx(ctx, tx, actor, metadata)
+	}
+	if err != nil {
+		return fmt.Errorf("audit authentication attempt: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) principalActive(ctx context.Context, tx *sql.Tx, principal identity.Principal, projectID sql.NullString) (bool, error) {
+	var status string
+	if principal.Type() == identity.PrincipalOperator {
+		if projectID.Valid {
+			return false, nil
+		}
+		err := tx.QueryRowContext(ctx, `SELECT status FROM operators WHERE id = ?`, principal.ID()).Scan(&status)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("check operator status: %w", err)
+		}
+		return status == "active", nil
+	}
+	if !projectID.Valid {
+		return false, nil
+	}
+	var verified sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT status, verified_at FROM users WHERE project_id = ? AND id = ?`, projectID.String, principal.ID()).Scan(&status, &verified)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check user status: %w", err)
+	}
+	return status == "active" && verified.Valid, nil
+}
+
+func (s *Service) newCredentials(principal identity.Principal, projectID string) (Credentials, error) {
+	sessionID, err := newUUID()
+	if err != nil {
+		return Credentials{}, err
+	}
+	familyID, err := newUUID()
+	if err != nil {
+		return Credentials{}, err
+	}
+	access, accessHash, err := newOpaqueCredential()
+	if err != nil {
+		return Credentials{}, err
+	}
+	refresh, refreshHash, err := newOpaqueCredential()
+	if err != nil {
+		return Credentials{}, err
+	}
+	now := s.now().UTC()
+	return Credentials{SessionID: sessionID, FamilyID: familyID, Principal: principal, ProjectID: projectID, AccessToken: access, RefreshToken: refresh, AccessExpiresAt: now.Add(accessLifetime), ExpiresAt: now.Add(refreshLifetime), accessHash: accessHash, refreshHash: refreshHash}, nil
+}
+
+func newOpaqueCredential() (string, [sha256.Size]byte, error) {
+	var value [32]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return "", [sha256.Size]byte{}, fmt.Errorf("generate opaque credential: %w", err)
+	}
+	raw := base64.RawURLEncoding.EncodeToString(value[:])
+	return raw, sha256.Sum256([]byte(raw)), nil
+}
+
+func credentialHash(raw string) ([sha256.Size]byte, error) {
+	if len(raw) != 43 {
+		return [sha256.Size]byte{}, fmt.Errorf("credential must be 43-character base64url")
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil || len(decoded) != 32 || base64.RawURLEncoding.EncodeToString(decoded) != raw {
+		return [sha256.Size]byte{}, fmt.Errorf("credential is not canonical base64url")
+	}
+	return sha256.Sum256([]byte(raw)), nil
+}
+
+func NormalizeEmail(raw string) (string, error) {
+	if raw == "" || len(raw) > 254 || strings.TrimSpace(raw) != raw {
+		return "", fmt.Errorf("email address is invalid")
+	}
+	parsed, err := mail.ParseAddress(raw)
+	if err != nil || parsed.Address != raw || strings.Count(raw, "@") != 1 {
+		return "", fmt.Errorf("email address is invalid")
+	}
+	local, domain, ok := strings.Cut(raw, "@")
+	if !ok || local == "" || domain == "" || strings.ContainsAny(raw, "\r\n\x00") {
+		return "", fmt.Errorf("email address is invalid")
+	}
+	return strings.ToLower(raw), nil
+}
+
+func newUUID() (string, error) {
+	value, err := uuid.NewRandom()
+	if err != nil {
+		return "", fmt.Errorf("generate identifier: %w", err)
+	}
+	return value.String(), nil
+}
+
+func formatAuthTime(value time.Time) string { return value.UTC().Format(authTimeLayout) }
+
+func nullableString(value sql.NullString) string {
+	if value.Valid {
+		return value.String
+	}
+	return ""
+}

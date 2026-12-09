@@ -277,6 +277,18 @@ func TestIdentityMigrationEnforcesTenantRelationsAndAuditAppendOnly(t *testing.T
 	if _, err := db.ExecContext(ctx, `INSERT INTO memberships(project_id,principal_type,principal_id,role_id,created_at) VALUES('project-b','user','user-a','role-a','2026-12-09T00:00:00Z')`); err == nil {
 		t.Fatal("membership accepted a role from another project")
 	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO memberships(project_id,principal_type,principal_id,role_id,created_at) VALUES('project-a','user','missing-user','role-a','2026-12-09T00:00:00Z')`); err == nil {
+		t.Fatal("membership accepted a missing principal")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO policies(project_id,id,resource_type,action,effect,expression_json,version,created_at) VALUES('project-a','policy-allow','record','record.read','allow','{"op":"true"}',1,'2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatalf("insert allow policy: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO policies(project_id,id,resource_type,action,effect,expression_json,version,created_at) VALUES('project-a','policy-deny','record','record.read','deny','{"op":"true"}',1,'2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatalf("insert deny policy: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO policies(project_id,id,resource_type,action,effect,expression_json,version,created_at) VALUES('project-a','policy-invalid','record','record.read','permit','{"op":"true"}',1,'2026-12-09T00:00:00Z')`); err == nil {
+		t.Fatal("policy accepted unsupported effect")
+	}
 	accessHash := make([]byte, 32)
 	refreshHash := make([]byte, 32)
 	accessHash[0], refreshHash[0] = 1, 2

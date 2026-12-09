@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -44,6 +45,18 @@ func TestAuthorizeRequiresMatchingProjectRuleAndAllow(t *testing.T) {
 				t.Fatal("Authorize() allowed without a matching project allow")
 			}
 		})
+	}
+}
+
+func TestAuthorizeUsesCurrentPolicyRulesWithoutCachedDecision(t *testing.T) {
+	req := Request{Scope: testScope(t), ResourceType: "record", ResourceID: "r-1", Action: "record.read"}
+	rule := Rule{ProjectID: "project-1", ResourceType: "record", Action: "record.read", Effect: EffectAllow, Condition: Expression{Op: OpTrue}}
+	if allowed, err := Authorize(req, []Rule{rule}); err != nil || !allowed {
+		t.Fatalf("Authorize(initial) = %v, %v; want allow", allowed, err)
+	}
+	rule.Condition = Expression{Op: OpFalse}
+	if allowed, err := Authorize(req, []Rule{rule}); err != nil || allowed {
+		t.Fatalf("Authorize(updated policy) = %v, %v; want deny", allowed, err)
 	}
 }
 
@@ -110,6 +123,36 @@ func TestEvaluateRejectsTypeConfusionAndMissingValues(t *testing.T) {
 	}
 	if _, err := Evaluate(expr, allowed, nil); err == nil {
 		t.Fatal("Evaluate() accepted a missing field value")
+	}
+	membership := Expression{Op: OpIn, Field: "record.score", Values: []Value{Integer(3)}}
+	if _, err := Evaluate(membership, allowed, map[string]Value{"record.score": String("3")}); err == nil {
+		t.Fatal("Evaluate() accepted a type-confused membership value")
+	}
+}
+
+func TestAuthorizeBoundsAndValidatesTrustedAttributes(t *testing.T) {
+	base := Request{Scope: testScope(t), ResourceType: "record", ResourceID: "r-1", Action: "record.read"}
+	allow := Rule{ProjectID: "project-1", ResourceType: "record", Action: "record.read", Effect: EffectAllow, Condition: Expression{Op: OpTrue}}
+	if _, err := Authorize(base, make([]Rule, MaxRules+1)); err == nil {
+		t.Fatal("Authorize() accepted too many rules")
+	}
+	base.AllowedFields = make(map[string]Kind, MaxFields+1)
+	for i := 0; i <= MaxFields; i++ {
+		base.AllowedFields[fmt.Sprintf("record.field_%03d", i)] = KindString
+	}
+	if _, err := Authorize(base, []Rule{allow}); err == nil {
+		t.Fatal("Authorize() accepted too many record fields")
+	}
+	base.AllowedFields = nil
+	base.PrincipalAttributes = map[string]Value{"email.verified": Boolean(true)}
+	if _, err := Authorize(base, []Rule{allow}); err == nil {
+		t.Fatal("Authorize() accepted a principal attribute name outside the restricted grammar")
+	}
+	base.PrincipalAttributes = map[string]Value{"email_verified": Boolean(true)}
+	rule := Rule{ProjectID: "project-1", ResourceType: "record", Action: "record.read", Effect: EffectAllow,
+		Condition: Expression{Op: OpEqual, Field: "principal.attributes.email_verified", Value: valuePtr(Boolean(true))}}
+	if allowed, err := Authorize(base, []Rule{rule}); err != nil || !allowed {
+		t.Fatalf("Authorize() trusted attribute = %v, %v; want allow", allowed, err)
 	}
 }
 

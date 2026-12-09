@@ -52,6 +52,40 @@ CREATE TABLE memberships (
     FOREIGN KEY (project_id, role_id) REFERENCES roles(project_id, id) ON DELETE CASCADE
 );
 
+CREATE TRIGGER memberships_principal_exists_insert
+BEFORE INSERT ON memberships
+WHEN (NEW.principal_type = 'operator' AND NOT EXISTS (
+        SELECT 1 FROM operators WHERE id = NEW.principal_id
+    )) OR (NEW.principal_type = 'user' AND NOT EXISTS (
+        SELECT 1 FROM users WHERE project_id = NEW.project_id AND id = NEW.principal_id
+    ))
+BEGIN
+    SELECT RAISE(ABORT, 'membership principal does not exist in scope');
+END;
+
+CREATE TRIGGER memberships_principal_exists_update
+BEFORE UPDATE OF project_id, principal_type, principal_id ON memberships
+WHEN (NEW.principal_type = 'operator' AND NOT EXISTS (
+        SELECT 1 FROM operators WHERE id = NEW.principal_id
+    )) OR (NEW.principal_type = 'user' AND NOT EXISTS (
+        SELECT 1 FROM users WHERE project_id = NEW.project_id AND id = NEW.principal_id
+    ))
+BEGIN
+    SELECT RAISE(ABORT, 'membership principal does not exist in scope');
+END;
+
+CREATE TRIGGER memberships_operator_cleanup
+AFTER DELETE ON operators
+BEGIN
+    DELETE FROM memberships WHERE principal_type = 'operator' AND principal_id = OLD.id;
+END;
+
+CREATE TRIGGER memberships_user_cleanup
+AFTER DELETE ON users
+BEGIN
+    DELETE FROM memberships WHERE principal_type = 'user' AND principal_id = OLD.id AND project_id = OLD.project_id;
+END;
+
 CREATE INDEX memberships_principal ON memberships(principal_type, principal_id, project_id);
 
 CREATE TABLE policies (
@@ -60,6 +94,7 @@ CREATE TABLE policies (
     resource_type TEXT NOT NULL,
     resource_id TEXT,
     action TEXT NOT NULL,
+    effect TEXT NOT NULL CHECK (effect IN ('allow', 'deny')),
     expression_json TEXT NOT NULL CHECK (length(expression_json) BETWEEN 2 AND 16384),
     version INTEGER NOT NULL CHECK (version > 0),
     created_at TEXT NOT NULL,

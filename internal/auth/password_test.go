@@ -98,3 +98,36 @@ func TestPasswordHashHonorsCanceledContextBeforeWork(t *testing.T) {
 		t.Fatal("Hash() ignored canceled context while waiting for capacity")
 	}
 }
+
+func BenchmarkPasswordHash(b *testing.B) {
+	manager, err := NewDefaultPasswordManager(1)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := manager.Hash(context.Background(), "correct horse battery staple"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkPasswordVerify(b *testing.B) {
+	manager, err := NewDefaultPasswordManager(1)
+	if err != nil {
+		b.Fatal(err)
+	}
+	encoded, err := manager.Hash(context.Background(), "correct horse battery staple")
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		valid, err := manager.Verify(context.Background(), encoded, "correct horse battery staple")
+		if err != nil || !valid {
+			b.Fatalf("Verify() = %v, %v", valid, err)
+		}
+	}
+}

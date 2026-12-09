@@ -143,6 +143,34 @@ func TestConsumeIsSingleUseAndRejectsExpiredToken(t *testing.T) {
 	}
 }
 
+func TestConsumeTxAllowsAtomicEnrollmentRollback(t *testing.T) {
+	ctx := context.Background()
+	db := openBootstrapDB(t)
+	path := filepath.Join(t.TempDir(), "bootstrap.token")
+	if _, err := Ensure(ctx, db, path, time.Hour); err != nil {
+		t.Fatalf("Ensure() error = %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumed, err := ConsumeTx(ctx, tx, string(raw))
+	if err != nil || !consumed {
+		t.Fatalf("ConsumeTx() = %v, %v; want true, nil", consumed, err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	consumed, err = Consume(ctx, db, string(raw))
+	if err != nil || !consumed {
+		t.Fatalf("Consume() after rollback = %v, %v; want true, nil", consumed, err)
+	}
+}
+
 func TestConsumeRejectsMalformedAndOversizedTokensBeforeDatabaseLookup(t *testing.T) {
 	db := openBootstrapDB(t)
 	for _, raw := range []string{
@@ -162,7 +190,7 @@ func TestConsumeRejectsExpiryAtWholeSecondBoundary(t *testing.T) {
 	raw := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	hash := sha256.Sum256([]byte(raw))
 	boundary := time.Now().UTC().Truncate(time.Second)
-	if _, err := db.ExecContext(ctx, `INSERT INTO bootstrap_tokens(token_hash, created_at, expires_at, consumed_at) VALUES (?, ?, ?, NULL)`, hash[:], boundary.Add(-time.Hour).Format(time.RFC3339Nano), boundary.Format(time.RFC3339Nano)); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO bootstrap_tokens(token_hash, created_at, expires_at, consumed_at) VALUES (?, ?, ?, NULL)`, hash[:], formatTimestamp(boundary.Add(-time.Hour)), formatTimestamp(boundary)); err != nil {
 		t.Fatalf("insert boundary token: %v", err)
 	}
 	if ok, err := Consume(ctx, db, raw); err != nil || ok {

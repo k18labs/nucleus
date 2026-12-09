@@ -39,18 +39,30 @@ func (p Principal) Valid() bool {
 type ProjectScope struct {
 	principal   Principal
 	projectID   string
-	roleID      string
+	roleIDs     []string
 	permissions map[string]struct{}
 }
 
 // NewProjectScope should be called only after checking that principal is
 // active and has the selected role in projectID.
 func NewProjectScope(principal Principal, projectID, roleID string, permissions []string) (ProjectScope, error) {
+	return NewProjectScopeWithRoles(principal, projectID, []string{roleID}, permissions)
+}
+
+// NewProjectScopeWithRoles constructs a scope after all memberships for the
+// principal/project pair have been resolved by the trusted auth layer.
+func NewProjectScopeWithRoles(principal Principal, projectID string, roleIDs, permissions []string) (ProjectScope, error) {
 	if !principal.Valid() {
 		return ProjectScope{}, fmt.Errorf("project scope requires a valid authenticated principal")
 	}
-	if projectID == "" || roleID == "" {
+	if projectID == "" || len(roleIDs) == 0 {
 		return ProjectScope{}, fmt.Errorf("project scope requires project and role IDs")
+	}
+	roles := append([]string(nil), roleIDs...)
+	for _, roleID := range roles {
+		if roleID == "" {
+			return ProjectScope{}, fmt.Errorf("project scope contains an empty role ID")
+		}
 	}
 	set := make(map[string]struct{}, len(permissions))
 	for _, permission := range permissions {
@@ -59,12 +71,18 @@ func NewProjectScope(principal Principal, projectID, roleID string, permissions 
 		}
 		set[permission] = struct{}{}
 	}
-	return ProjectScope{principal: principal, projectID: projectID, roleID: roleID, permissions: set}, nil
+	return ProjectScope{principal: principal, projectID: projectID, roleIDs: roles, permissions: set}, nil
 }
 
 func (s ProjectScope) Principal() Principal { return s.principal }
 func (s ProjectScope) ProjectID() string    { return s.projectID }
-func (s ProjectScope) RoleID() string       { return s.roleID }
+func (s ProjectScope) RoleID() string {
+	if len(s.roleIDs) == 0 {
+		return ""
+	}
+	return s.roleIDs[0]
+}
+func (s ProjectScope) RoleIDs() []string { return append([]string(nil), s.roleIDs...) }
 
 func (s ProjectScope) HasPermission(permission string) bool {
 	_, ok := s.permissions[permission]
@@ -72,7 +90,7 @@ func (s ProjectScope) HasPermission(permission string) bool {
 }
 
 func (s ProjectScope) Valid() bool {
-	return s.principal.Valid() && s.projectID != "" && s.roleID != ""
+	return s.principal.Valid() && s.projectID != "" && len(s.roleIDs) > 0
 }
 
 // PlatformScope identifies an authenticated platform operator. It conveys no

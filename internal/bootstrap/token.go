@@ -76,6 +76,28 @@ func Consume(ctx context.Context, db *sql.DB, rawToken string) (bool, error) {
 	if db == nil {
 		return false, fmt.Errorf("consume bootstrap token: database is nil")
 	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin bootstrap token consumption: %w", err)
+	}
+	defer tx.Rollback()
+	consumed, err := ConsumeTx(ctx, tx, rawToken)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit bootstrap token consumption: %w", err)
+	}
+	return consumed, nil
+}
+
+// ConsumeTx consumes a matching enrollment token inside the caller's
+// transaction. The caller must commit only after the related enrollment work
+// succeeds, or roll back to leave the token available.
+func ConsumeTx(ctx context.Context, tx *sql.Tx, rawToken string) (bool, error) {
+	if tx == nil {
+		return false, fmt.Errorf("consume bootstrap token: transaction is nil")
+	}
 	if len(rawToken) != encodedTokenLength {
 		return false, fmt.Errorf("consume bootstrap token: token must be a %d-character base64url value", encodedTokenLength)
 	}
@@ -85,10 +107,10 @@ func Consume(ctx context.Context, db *sql.DB, rawToken string) (bool, error) {
 	}
 	hash := sha256.Sum256([]byte(rawToken))
 	now := formatTimestamp(time.Now().UTC())
-	result, err := db.ExecContext(ctx, `UPDATE bootstrap_tokens
+	result, err := tx.ExecContext(ctx, `UPDATE bootstrap_tokens
 		SET consumed_at = ?
 		WHERE token_hash = ? AND consumed_at IS NULL
-		  AND julianday(expires_at) > julianday(?)`, now, hash[:], now)
+		  AND expires_at > ?`, now, hash[:], now)
 	if err != nil {
 		return false, fmt.Errorf("consume bootstrap token: %w", err)
 	}

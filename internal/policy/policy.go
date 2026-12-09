@@ -16,6 +16,9 @@ const (
 	MaxDepth       = 8
 	MaxNodes       = 64
 	MaxPolicyBytes = 16 * 1024
+	MaxRules       = 256
+	MaxFields      = 256
+	MaxAttributes  = 32
 	maxSetValues   = 32
 	maxTextBytes   = 1024
 	maxFieldBytes  = 256
@@ -92,6 +95,9 @@ type Request struct {
 	Action        string
 	AllowedFields map[string]Kind
 	Values        map[string]Value
+	// PrincipalAttributes must contain only validated, approved identity
+	// attributes loaded by the trusted authentication layer.
+	PrincipalAttributes map[string]Value
 }
 
 // Decode parses a stored policy expression and validates its shape and field
@@ -254,8 +260,20 @@ func isOrdered(op Op) bool {
 // Evaluate validates and evaluates one expression. Missing fields, malformed
 // values, or type mismatches return an error so callers can fail closed.
 func Evaluate(expression Expression, allowedFields map[string]Kind, values map[string]Value) (bool, error) {
+	if len(allowedFields) > MaxFields || len(values) > MaxFields {
+		return false, fmt.Errorf("policy evaluation exceeds the %d-field limit", MaxFields)
+	}
 	if err := Validate(expression, allowedFields); err != nil {
 		return false, err
+	}
+	for field, value := range values {
+		kind, ok := allowedFields[field]
+		if !ok {
+			return false, fmt.Errorf("policy value field %q is not allowed", field)
+		}
+		if err := validateValue(value); err != nil || value.Kind != kind {
+			return false, fmt.Errorf("policy value for field %q does not match its validated type", field)
+		}
 	}
 	return evaluateNode(expression, values)
 }
@@ -401,6 +419,9 @@ func Authorize(request Request, rules []Rule) (bool, error) {
 	if !request.Scope.HasPermission(request.Action) {
 		return false, nil
 	}
+	if len(rules) > MaxRules || len(request.AllowedFields) > MaxFields || len(request.Values) > MaxFields || len(request.PrincipalAttributes) > MaxAttributes {
+		return false, fmt.Errorf("authorization input exceeds configured policy bounds")
+	}
 	allowedFields := make(map[string]Kind, len(request.AllowedFields)+4)
 	for name, kind := range request.AllowedFields {
 		if !strings.HasPrefix(name, "record.") {
@@ -417,6 +438,17 @@ func Authorize(request Request, rules []Rule) (bool, error) {
 			return false, fmt.Errorf("caller supplied a reserved policy field %q", name)
 		}
 		values[name] = value
+	}
+	for name, value := range request.PrincipalAttributes {
+		field := "principal.attributes." + name
+		if !validAttributeName(name) || len(field) > maxFieldBytes {
+			return false, fmt.Errorf("caller supplied an invalid principal attribute name")
+		}
+		if err := validateValue(value); err != nil {
+			return false, fmt.Errorf("caller supplied an invalid principal attribute value")
+		}
+		allowedFields[field] = value.Kind
+		values[field] = value
 	}
 	principal := request.Scope.Principal()
 	values["principal.id"] = String(principal.ID())
@@ -444,4 +476,17 @@ func Authorize(request Request, rules []Rule) (bool, error) {
 		}
 	}
 	return allowed, nil
+}
+
+func validAttributeName(name string) bool {
+	if len(name) == 0 || len(name) > 128 || name[0] < 'a' || name[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		ch := name[i]
+		if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '_' {
+			return false
+		}
+	}
+	return true
 }

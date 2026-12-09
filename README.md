@@ -3,9 +3,10 @@
 nucleus is a self-hosted backend platform under active development. The v0.1
 foundation is a local, modular Go monolith with strict configuration, SQLite
 persistence, a project catalog, lifecycle commands, and an expiring local
-enrollment credential. Authentication, public project APIs, the administration
-console, storage APIs, realtime, queues, secrets, and functions are not enabled
-in v0.1.
+enrollment credential. The v0.2 branch adds internal authentication, project
+scopes, policy evaluation, and audit services, but that milestone is still under
+review and is not a supported release. Public project APIs, the administration
+console, storage, realtime, queues, secrets, and functions are not enabled.
 
 ## Local quick start
 
@@ -41,9 +42,9 @@ configuration.
 - `nucleus serve` starts loopback-only HTTP health endpoints.
 - `nucleus version` prints the CLI version.
 
-The only v0.1 HTTP routes are `GET /health/live` and `GET /health/ready`.
-Project data is deliberately not exposed before authenticated scope middleware
-exists.
+The only HTTP routes are `GET /health/live` and `GET /health/ready`. There are
+no public authentication or project-data routes. v0.2 internal services are
+being validated before transports are added in v0.3.
 
 ## Enforced v0.1 limits
 
@@ -59,7 +60,9 @@ These are implementation limits, not performance claims:
 - 30-second bounds on init, migration, and doctor work;
 - at most 5 seconds to drain HTTP work during shutdown.
 
-No benchmark targets in `design.md` have been measured yet. Network filesystems,
+The v0.2 Argon2id microbenchmark is recorded in
+[`docs/performance/v0.2-argon2id-baseline.md`](docs/performance/v0.2-argon2id-baseline.md).
+It does not measure the design's service performance targets. Network filesystems,
 distributed failover, PostgreSQL, backups, public enrollment, authentication,
 and external key providers remain later design and implementation decisions.
 See [the single-server lock ADR](docs/adr/0002-single-server-lock.md) for the
