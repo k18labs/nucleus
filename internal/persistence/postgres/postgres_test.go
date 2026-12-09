@@ -3,12 +3,16 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/k18labs/nucleus/internal/persistence/testdb"
 )
 
@@ -199,5 +203,83 @@ func TestOpenRedactsURLOnFailure(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestOpenRedactsFailedReplacementConnection(t *testing.T) {
+	admin := testdb.OpenPostgres(t)
+	ctx := t.Context()
+	user := "nucleus_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	password := "test-password-" + user
+	role := pgx.Identifier{user}.Sanitize()
+	// The generated password contains only ASCII letters, digits, and hyphens/underscores.
+	if _, err := admin.ExecContext(ctx, "CREATE ROLE "+role+" LOGIN PASSWORD '"+password+"'"); err != nil {
+		t.Fatal("could not create temporary connection test role")
+	}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := admin.ExecContext(cleanup, "DROP ROLE "+role); err != nil {
+			t.Error("could not drop temporary connection test role")
+		}
+	})
+
+	dsn, err := url.Parse(testdb.PostgresDSN(t))
+	if err != nil {
+		t.Fatal("invalid fixture DSN")
+	}
+	dsn.User = url.UserPassword(user, password)
+	db, err := Open(ctx, testConfig(dsn.String()))
+	if err != nil {
+		t.Fatal("could not open a pool for the temporary test role")
+	}
+	defer db.Close()
+	if _, err := admin.ExecContext(ctx, "ALTER ROLE "+role+" NOLOGIN"); err != nil {
+		t.Fatal("could not disable the temporary connection test role")
+	}
+	// Close the successful idle connection so the next query must authenticate again.
+	db.SetMaxIdleConns(0)
+	var value int
+	err = db.QueryRowContext(ctx, "SELECT 1").Scan(&value)
+	if err == nil {
+		t.Fatal("a replacement connection unexpectedly succeeded")
+	}
+	var raw *pgconn.ConnectError
+	if errors.As(err, &raw) {
+		t.Fatal("the replacement query exposed a raw connection error")
+	}
+	for _, setting := range []string{user, password, strings.TrimPrefix(dsn.Path, "/"), dsn.String()} {
+		if strings.Contains(err.Error(), setting) {
+			t.Fatal("the replacement query exposed connection details")
+		}
+	}
+}
+
+func TestTLSRequiringModesRejectUnixSocketEndpoints(t *testing.T) {
+	base, err := url.Parse(testdb.PostgresDSN(t))
+	if err != nil {
+		t.Fatal("invalid fixture DSN")
+	}
+	for _, mode := range []string{"default", "require", "verify-ca", "verify-full"} {
+		for _, tc := range []struct{ name, host string }{
+			{"primary", "/var/run/postgresql"},
+			{"fallback", "127.0.0.1,/var/run/postgresql"},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				query := base.Query()
+				query.Set("host", tc.host)
+				if mode == "default" {
+					query.Del("sslmode")
+				} else {
+					query.Set("sslmode", mode)
+				}
+				target := *base
+				target.RawQuery = query.Encode()
+				_, err := parseConfig(testConfig(target.String()))
+				if err == nil || !strings.Contains(err.Error(), "TCP endpoints") {
+					t.Fatalf("expected TLS endpoint validation to reject the socket, got %v", err)
+				}
+			})
+		}
 	}
 }

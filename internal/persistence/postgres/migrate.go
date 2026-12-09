@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 //go:embed migrations/*.sql
@@ -51,14 +53,18 @@ func migrate(ctx context.Context, db *sql.DB, migrationFS fs.FS) error {
 	if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.pg_advisory_xact_lock($1)", migrationLockKey); err != nil {
 		return fmt.Errorf("lock PostgreSQL migrations: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+	catalog, err := currentMigrationCatalog(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS `+catalog+` (
 		version integer PRIMARY KEY CHECK (version >= 20),
 		checksum bytea NOT NULL CHECK (octet_length(checksum) = 32),
 		applied_at timestamptz NOT NULL
 	)`); err != nil {
 		return fmt.Errorf("create PostgreSQL migration catalog: %w", err)
 	}
-	applied, err := checkedMigrations(ctx, tx, migrations)
+	applied, err := checkedMigrations(ctx, tx, catalog, migrations)
 	if err != nil {
 		return err
 	}
@@ -66,7 +72,7 @@ func migrate(ctx context.Context, db *sql.DB, migrationFS fs.FS) error {
 		if _, err := tx.ExecContext(ctx, string(m.contents)); err != nil {
 			return fmt.Errorf("apply PostgreSQL migration %s: %w", m.name, err)
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations(version, checksum, applied_at) VALUES ($1, $2, clock_timestamp())", m.version, m.checksum[:]); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO "+catalog+"(version, checksum, applied_at) VALUES ($1, $2, clock_timestamp())", m.version, m.checksum[:]); err != nil {
 			return fmt.Errorf("record PostgreSQL migration %s: %w", m.name, err)
 		}
 	}
@@ -86,7 +92,16 @@ func CheckMigrations(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	applied, err := checkedMigrations(ctx, db, migrations)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("connect to check PostgreSQL migrations: %w", err)
+	}
+	defer conn.Close()
+	catalog, err := currentMigrationCatalog(ctx, conn)
+	if err != nil {
+		return err
+	}
+	applied, err := checkedMigrations(ctx, conn, catalog, migrations)
 	if err != nil {
 		return err
 	}
@@ -96,10 +111,23 @@ func CheckMigrations(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
+func currentMigrationCatalog(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (string, error) {
+	var schema sql.NullString
+	if err := db.QueryRowContext(ctx, "SELECT pg_catalog.current_schema()").Scan(&schema); err != nil {
+		return "", fmt.Errorf("identify PostgreSQL application schema: %w", err)
+	}
+	if !schema.Valid {
+		return "", fmt.Errorf("PostgreSQL search path does not resolve an application schema")
+	}
+	return pgx.Identifier{schema.String, "schema_migrations"}.Sanitize(), nil
+}
+
 func checkedMigrations(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, migrations []migration) (int, error) {
-	rows, err := db.QueryContext(ctx, "SELECT version, checksum FROM schema_migrations ORDER BY version")
+}, catalog string, migrations []migration) (int, error) {
+	rows, err := db.QueryContext(ctx, "SELECT version, checksum FROM "+catalog+" ORDER BY version")
 	if err != nil {
 		return 0, fmt.Errorf("read PostgreSQL migration catalog: %w", err)
 	}

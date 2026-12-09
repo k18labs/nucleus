@@ -254,3 +254,43 @@ func TestBaselineMembershipAndBootstrapConstraints(t *testing.T) {
 		t.Fatalf("user deletion left membership types %q, %v; want operator only", types, err)
 	}
 }
+
+func TestCheckMigrationsUsesOnlyCurrentSchemaCatalog(t *testing.T) {
+	ctx := t.Context()
+	other := testdb.OpenPostgres(t)
+	if err := Migrate(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	var otherSchema string
+	if err := other.QueryRowContext(ctx, "SELECT current_schema()").Scan(&otherSchema); err != nil {
+		t.Fatal(err)
+	}
+
+	dsn, err := url.Parse(testdb.PostgresDSN(t))
+	if err != nil {
+		t.Fatal("invalid fixture DSN")
+	}
+	params := dsn.Query()
+	params.Set("search_path", params.Get("search_path")+","+otherSchema)
+	dsn.RawQuery = params.Encode()
+	app, err := Open(ctx, testConfig(dsn.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	err = CheckMigrations(ctx, app)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "42P01" {
+		t.Fatalf("check in the empty application schema returned %v; want undefined catalog", err)
+	}
+	if err := Migrate(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckMigrations(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckMigrations(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+}

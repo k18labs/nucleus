@@ -4,6 +4,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -31,12 +33,13 @@ func Open(ctx context.Context, cfg Config) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db := stdlib.OpenDB(*connConfig, stdlib.OptionAfterConnect(func(_ context.Context, conn *pgx.Conn) error {
-		if conn.PgConn().ParameterStatus("standard_conforming_strings") != "on" {
+	connConfig.AfterConnect = func(_ context.Context, conn *pgconn.PgConn) error {
+		if conn.ParameterStatus("standard_conforming_strings") != "on" {
 			return errors.New("PostgreSQL requires standard_conforming_strings=on")
 		}
 		return nil
-	}))
+	}
+	db := sql.OpenDB(redactingConnector{stdlib.GetConnector(*connConfig)})
 	db.SetMaxOpenConns(cfg.MaxOpenConns)
 	db.SetMaxIdleConns(cfg.MaxIdleConns)
 	db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
@@ -45,18 +48,35 @@ func Open(ctx context.Context, cfg Config) (*sql.DB, error) {
 	defer cancel()
 	if err := db.PingContext(pingCtx); err != nil {
 		_ = db.Close()
-		// Driver errors may contain connection details. Keep the context
-		// status available without retaining or exposing those errors.
-		switch {
-		case errors.Is(err, context.Canceled):
-			return nil, fmt.Errorf("connect to PostgreSQL: %w", context.Canceled)
-		case errors.Is(err, context.DeadlineExceeded):
-			return nil, fmt.Errorf("connect to PostgreSQL: %w", context.DeadlineExceeded)
-		default:
-			return nil, errors.New("connect to PostgreSQL: could not establish a connection")
-		}
+		return nil, safeConnectError(err)
 	}
 	return db, nil
+}
+
+// database/sql calls Connect again when it grows or replaces pool connections.
+type redactingConnector struct {
+	driver.Connector
+}
+
+func (c redactingConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, safeConnectError(err)
+	}
+	return conn, nil
+}
+
+func safeConnectError(err error) error {
+	// pgx connection errors may expose credentials even through errors.As.
+	// Retain only the context status and never wrap the driver error.
+	switch {
+	case errors.Is(err, context.Canceled):
+		return fmt.Errorf("connect to PostgreSQL: %w", context.Canceled)
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("connect to PostgreSQL: %w", context.DeadlineExceeded)
+	default:
+		return errors.New("connect to PostgreSQL: could not establish a connection")
+	}
 }
 
 func parseConfig(cfg Config) (*pgx.ConnConfig, error) {
@@ -94,11 +114,31 @@ func parseConfig(cfg Config) (*pgx.ConnConfig, error) {
 	if err != nil {
 		return nil, errors.New("could not parse PostgreSQL connection configuration")
 	}
+	switch query.Get("sslmode") {
+	case "require", "verify-ca", "verify-full":
+		if err := validateTLSEndpoints(parsed); err != nil {
+			return nil, err
+		}
+	}
 	parsed.RuntimeParams["standard_conforming_strings"] = "on"
 	if parsed.ConnectTimeout <= 0 || parsed.ConnectTimeout > connectTimeout {
 		parsed.ConnectTimeout = connectTimeout
 	}
 	return parsed, nil
+}
+
+func validateTLSEndpoints(cfg *pgx.ConnConfig) error {
+	// pgx deliberately skips TLS for a Unix socket, including a fallback.
+	const message = "PostgreSQL TLS mode requires TCP endpoints with TLS"
+	if network, _ := pgconn.NetworkAddress(cfg.Host, cfg.Port); network != "tcp" || cfg.TLSConfig == nil {
+		return errors.New(message)
+	}
+	for _, fallback := range cfg.Fallbacks {
+		if network, _ := pgconn.NetworkAddress(fallback.Host, fallback.Port); network != "tcp" || fallback.TLSConfig == nil {
+			return errors.New(message)
+		}
+	}
+	return nil
 }
 
 func supportedTLSMode(mode string) bool {
