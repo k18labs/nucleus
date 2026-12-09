@@ -35,12 +35,14 @@ export function segment(id: string): string {
     throw new TypeError("A resource ID is required.");
   return encodeURIComponent(id);
 }
-export type Method = "GET" | "POST" | "PATCH" | "DELETE";
+export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export type Request = {
   path: string;
   method: Method;
   signal: AbortSignal;
   body?: unknown;
+  rawBody?: boolean;
+  responseType?: "json" | "blob";
   headers?: Record<string, string>;
 };
 export type Call = <T>(request: Request) => Promise<T>;
@@ -64,15 +66,23 @@ export function transport(origin: string, browser: boolean): Call {
     method,
     signal,
     body,
+    rawBody,
+    responseType,
     headers: extra,
   }: Request): Promise<T> => {
     const url = new URL(path, origin);
     if (url.origin !== origin || !url.pathname.startsWith("/v1/"))
       throw new TypeError("Invalid nucleus URL.");
     const headers = new Headers(extra);
-    const raw = body === undefined ? undefined : encodeJSON(body);
-    if (raw !== undefined) headers.set("Content-Type", "application/json");
-    const init: RequestInit = {
+    const raw =
+      body === undefined
+        ? undefined
+        : rawBody
+          ? (body as BodyInit)
+          : encodeJSON(body);
+    if (raw !== undefined && !rawBody)
+      headers.set("Content-Type", "application/json");
+    const init: RequestInit & { duplex?: "half" } = {
       method,
       headers,
       body: raw,
@@ -82,6 +92,7 @@ export function transport(origin: string, browser: boolean): Call {
       credentials: browser ? "same-origin" : "omit",
       mode: "same-origin",
     };
+    if (rawBody && body instanceof ReadableStream) init.duplex = "half";
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
       const retry = method === "GET" && attempt === 0;
@@ -113,6 +124,7 @@ export function transport(origin: string, browser: boolean): Call {
       }
       if (res.status === 204) return undefined as T;
       const id = res.headers.get("X-Request-ID") ?? undefined;
+      if (responseType === "blob" && res.ok) return (await res.blob()) as T;
       const rawBody = await res.text();
       signal.throwIfAborted();
       let result: unknown;

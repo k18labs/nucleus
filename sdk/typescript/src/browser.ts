@@ -7,15 +7,20 @@ import {
 } from "./browser-refresh.mjs";
 import { NucleusError, type CallOptions } from "./types.js";
 import type { components } from "./generated/openapi.js";
+import { storageAPI, storageLimit } from "./storage.js";
 
 type Probe = components["schemas"]["SessionCSRF"];
 export interface BrowserOptions {
   projectId: string;
+  maxStorageUploadBytes?: number;
 }
 function signedOut() {
   return new NucleusError(401, "UNAUTHENTICATED", "Sign in to this project.");
 }
-export function createBrowserClient({ projectId }: BrowserOptions) {
+export function createBrowserClient({
+  projectId,
+  maxStorageUploadBytes,
+}: BrowserOptions) {
   const origin = originOf(location.origin),
     auth = "/v1/projects/" + segment(projectId) + "/auth",
     base = auth + "/browser/session";
@@ -60,6 +65,7 @@ export function createBrowserClient({ projectId }: BrowserOptions) {
   };
   return {
     ...projectAPI(projectId, call),
+    ...storageAPI(projectId, call, storageLimit(maxStorageUploadBytes)),
     async restore(o?: CallOptions) {
       const signal = signalFor(o);
       const p = await inBrowserSessionLock(

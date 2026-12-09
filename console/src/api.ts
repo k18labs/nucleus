@@ -73,6 +73,45 @@ export async function request<T>(
     ? (undefined as T)
     : (parse(await response.text()) as T);
 }
+async function requestBinary<T>(
+  path: string,
+  method: string,
+  body: BodyInit | undefined,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  asBlob = false,
+): Promise<T> {
+  if (
+    !path.startsWith("/") ||
+    new URL(path, location.origin).origin !== location.origin
+  )
+    throw new Error("Invalid server address.");
+  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+  requestSignal.throwIfAborted();
+  const init: RequestInit & { duplex?: "half" } = {
+    method,
+    mode: "same-origin",
+    credentials: "same-origin",
+    cache: "no-store",
+    redirect: "error",
+    headers,
+    body,
+    signal: requestSignal,
+  };
+  if (body instanceof ReadableStream) init.duplex = "half";
+  const response = await fetch(path, init);
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new APIError(
+      response.status,
+      error.code,
+      error.message || "The request failed.",
+      error.request_id,
+    );
+  }
+  if (asBlob) return (await response.blob()) as T;
+  return parse(await response.text()) as T;
+}
 export type Probe = {
   csrf_token: string;
   session_id?: string;
@@ -139,6 +178,79 @@ export class Client {
         ...extra,
       },
       signal,
+    );
+  }
+  async uploadObject<T>(
+    projectId: string,
+    bucketId: string,
+    file: File,
+    objectKey: string,
+    progress: (sent: number, total: number) => void,
+    signal: AbortSignal,
+  ): Promise<T> {
+    if (
+      !(file instanceof Blob) ||
+      !Number.isSafeInteger(file.size) ||
+      file.size > 64 * 1024 * 1024
+    )
+      throw new Error("File exceeds the 64 MiB console upload limit.");
+    if (new TextEncoder().encode(objectKey).length > 1024)
+      throw new Error("Object display key exceeds 1024 UTF-8 bytes.");
+    const current = await this.current(signal);
+    const reader = file.stream().getReader();
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (signal.aborted) {
+          await reader.cancel(signal.reason);
+          controller.error(signal.reason);
+          return;
+        }
+        const part = await reader.read();
+        if (part.done) return controller.close();
+        sent += part.value.byteLength;
+        progress(sent, file.size);
+        controller.enqueue(part.value);
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    });
+    return requestBinary<T>(
+      projectPath(projectId) +
+        "/buckets/" +
+        encodeURIComponent(bucketId) +
+        "/uploads",
+      "POST",
+      body,
+      {
+        "X-Nucleus-Session": this.session.session_id,
+        "X-Nucleus-CSRF": current.csrf_token,
+        "Content-Type": "application/octet-stream",
+        "X-Upload-Size": String(file.size),
+        ...(objectKey ? { "X-Object-Key": objectKey } : {}),
+      },
+      signal,
+    );
+  }
+  async downloadObject<T = Blob>(
+    projectId: string,
+    bucketId: string,
+    objectId: string,
+    signal = AbortSignal.timeout(30_000),
+  ) {
+    const current = await this.current(signal);
+    return requestBinary<T>(
+      projectPath(projectId) +
+        "/buckets/" +
+        encodeURIComponent(bucketId) +
+        "/objects/" +
+        encodeURIComponent(objectId),
+      "GET",
+      undefined,
+      { "X-Nucleus-Session": this.session.session_id },
+      signal,
+      true,
     );
   }
   logout() {

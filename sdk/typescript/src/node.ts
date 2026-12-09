@@ -1,6 +1,7 @@
 import { projectAPI } from "./database.js";
 import { originOf, segment, signalFor, transport, type Call } from "./http.js";
 import { NucleusError, type CallOptions, type Credentials } from "./types.js";
+import { storageAPI, storageLimit } from "./storage.js";
 
 export interface TokenProvider {
   read(scope: string): Credentials | null | Promise<Credentials | null>;
@@ -21,6 +22,7 @@ export interface NodeOptions {
   origin: string;
   projectId: string;
   tokens: TokenProvider;
+  maxStorageUploadBytes?: number;
 }
 const locks = new WeakMap<TokenProvider, Map<string, Promise<void>>>();
 // All clients sharing one provider serialize rotation, sign-in and sign-out
@@ -65,6 +67,7 @@ export function createNodeClient({
   origin: input,
   projectId,
   tokens,
+  maxStorageUploadBytes,
 }: NodeOptions) {
   const origin = originOf(input),
     base = "/v1/projects/" + segment(projectId) + "/auth";
@@ -126,6 +129,7 @@ export function createNodeClient({
   };
   return {
     ...projectAPI(projectId, call),
+    ...storageAPI(projectId, call, storageLimit(maxStorageUploadBytes)),
     login(email: string, password: string, o?: CallOptions) {
       const signal = signalFor(o);
       return run(signal, async () => {

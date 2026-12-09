@@ -1,6 +1,6 @@
 # nucleus TypeScript SDK
 
-The `@k18labs/nucleus` package provides project-user authentication, project discovery, typed collection creation and record CRUD over REST. A project administrator must invite and verify the user, grant a project role and configure applicable data policies. See the [REST contract](https://github.com/k18labs/nucleus/blob/main/api/openapi.yaml).
+The `@k18labs/nucleus` package provides project-user authentication, project discovery, typed collection creation and record CRUD, and project-scoped object storage over REST. A project administrator must invite and verify the user, grant a project role and configure applicable data and storage policies. See the [REST contract](https://github.com/k18labs/nucleus/blob/main/api/openapi.yaml).
 
 ## Browser
 
@@ -38,6 +38,14 @@ await db.logout();
 
 On both clients `refresh()` ensures access is current. It rotates when access expires. Normal requests call it as needed. Node clears the previous refresh credential before sending a rotation, so a lost response requires a new login. This avoids replaying a token the server may already have consumed. A rate-limit rejection before rotation preserves the old pair. Once rotation is in flight, it can finish under its own 30-second deadline if a caller cancels. The cancelled data request exits immediately. The project-user password check is available through `stepUp(password)`.
 
+## Object storage
+
+Browser and Node project clients provide bucket and object listing, bucket creation, bounded binary upload, authorized download, delete, signed URL creation, and bucket policy methods. Storage calls use the same project-bound session, CSRF protection and refresh coordination as database calls.
+
+Upload a `Blob` or `File` with `uploadObject(bucketId, file, options)`. The client sends raw bytes with `application/octet-stream` and never uses a display key as a path. The optional `sha256` value must be 64 lowercase hexadecimal characters. Upload progress reports bytes supplied to Fetch's request stream; it does not mean the server has committed the object. Pass an `AbortSignal` to cancel; the server then cleans up the reservation and staging bytes. Upload mutations are never retried. Client uploads default to 64 MiB; set `maxStorageUploadBytes` on `createBrowserClient` or `createNodeClient` to match a server configured with a different object limit.
+
+`downloadObject(bucketId, objectId)` returns a `Blob` from the authorized attachment route. `createDownloadURL` requests a short-lived signed capability; treat the returned URL as a bearer secret and do not log or share it. `listBucketPolicies` and `replaceBucketPolicies` operate on the complete versioned bucket rule set; replacement requires a recent password proof and the expected policy version.
+
 ## Data, errors and cancellation
 
 All numbers from a dynamic JSON response, including record and schema versions, are `LosslessNumber` objects. Use `.toString()` for the original token. Pass `bigint` for large integers and construct fixed-point decimals from strings. The client sends bare numeric JSON tokens and rejects unsafe JavaScript integer inputs. A stale version on update or delete produces a `NucleusError` with HTTP status 412. Pass the version received from the server to generate the quoted `If-Match` header.
@@ -70,7 +78,7 @@ Each call defaults to a 30-second deadline. Iteration gives each page its own de
 | Browser | Tested on Chromium 159 on Windows. Same-origin Fetch, Web Locks and AbortSignal.any are required. |
 | TypeScript | Package declarations compiled in a clean ESM consumer with TypeScript 5.9.3, strict mode, ES2022 and NodeNext. |
 
-The root entry exports public types, `LosslessNumber`, `NucleusError` and `paginate`. The `/openapi` entry exports generated wire types, including `paths` and `components`. The `/protobuf` entry exports generated message interfaces with `bigint` for int64 fields and `Uint8Array` for bytes. The client uses REST. Go and Python SDKs are later deliverables.
+The root entry exports public types, `LosslessNumber`, `NucleusError` and `paginate`. Browser and Node project clients also expose storage methods. The `/openapi` entry exports generated wire types, including `paths` and `components`. The `/protobuf` entry exports generated message interfaces with `bigint` for int64 fields and `Uint8Array` for bytes. The client uses REST. Go and Python SDKs are later deliverables.
 
 From the repository root:
 

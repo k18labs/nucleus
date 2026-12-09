@@ -253,6 +253,170 @@ async function confirm(p, action) {
   await button(dialog(p), action).click();
   await expect(dialog(p).getByLabel("Confirm your password")).toHaveCount(0);
 }
+test("storage browser uploads, downloads, deletes and edits scoped policies", async ({
+  page,
+}) => {
+  await login(page);
+  await create(page, "StorageUI");
+  let uploaded = false,
+    policyVersion = 1,
+    conflictNext = false;
+  const object = {
+    id: "object-1",
+    object_key: "reports/index.html",
+    size: 4,
+    sha256: "a".repeat(64),
+    created_at: "2026-12-09T00:00:00Z",
+  };
+  await page.route(
+    /\/v1\/projects\/[^/]+\/buckets(?:\/.*)?(?:\?.*)?$/,
+    async (route) => {
+      const request = route.request(),
+        url = new URL(request.url()),
+        method = request.method();
+      if (url.pathname.endsWith("/buckets") && method === "GET")
+        return route.fulfill({
+          json: {
+            items: [
+              {
+                id: "bucket-1",
+                name: "Files",
+                quota_bytes: 1000,
+                policy_version: 1,
+              },
+            ],
+            next_cursor: null,
+          },
+        });
+      if (url.pathname.endsWith("/buckets") && method === "POST")
+        return route.fulfill({
+          status: 201,
+          json: {
+            id: "bucket-1",
+            name: "Files",
+            quota_bytes: 1000,
+            policy_version: 1,
+          },
+        });
+      if (url.pathname.endsWith("/objects") && method === "GET")
+        return route.fulfill({
+          json: { items: uploaded ? [object] : [], next_cursor: null },
+        });
+      if (url.pathname.endsWith("/uploads") && method === "POST") {
+        expect(request.headers()["x-upload-size"]).toBe("4");
+        expect(request.headers()["content-type"]).toBe(
+          "application/octet-stream",
+        );
+        uploaded = true;
+        return route.fulfill({
+          status: 201,
+          json: {
+            ...object,
+            project_id: "p",
+            bucket_id: "bucket-1",
+            content_type: "application/octet-stream",
+          },
+        });
+      }
+      if (url.pathname.endsWith("/objects/object-1") && method === "GET")
+        return route.fulfill({
+          status: 200,
+          contentType: "application/octet-stream",
+          headers: {
+            "Content-Disposition": "attachment; filename=object",
+            "X-Content-Type-Options": "nosniff",
+          },
+          body: "data",
+        });
+      if (url.pathname.endsWith("/objects/object-1") && method === "DELETE") {
+        uploaded = false;
+        return route.fulfill({ status: 204 });
+      }
+      if (url.pathname.endsWith("/policies") && method === "GET")
+        return route.fulfill({ json: { version: policyVersion, rules: [] } });
+      if (url.pathname.endsWith("/policies") && method === "PUT") {
+        expect(JSON.parse(request.postData() || "{}").expected_version).toBe(
+          policyVersion,
+        );
+        if (conflictNext) {
+          conflictNext = false;
+          policyVersion++;
+          return route.fulfill({
+            status: 409,
+            json: {
+              code: "ABORTED",
+              message: "Resource conflict.",
+              request_id: "conflict-test",
+            },
+          });
+        }
+        policyVersion++;
+        return route.fulfill({ json: { version: policyVersion, rules: [] } });
+      }
+      throw new Error(
+        "Unexpected storage request " + method + " " + url.pathname,
+      );
+    },
+  );
+  await button(page, "Storage").click();
+  await expect(page.getByRole("heading", { name: "Buckets" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Files/ })).toBeVisible();
+  await page
+    .getByLabel("File to upload")
+    .setInputFiles({
+      name: "index.html",
+      mimeType: "text/html",
+      buffer: Buffer.from("data"),
+    });
+  await page.getByLabel("Display key (optional)").fill("reports/index.html");
+  await button(page, "Upload object").click();
+  await expect(page.getByText("object-1", { exact: true })).toBeVisible();
+  const download = page.waitForEvent("download");
+  await button(page, "Download").click();
+  expect((await download).suggestedFilename()).toBe("object");
+  await button(page, "Edit object access").click();
+  await page.getByLabel("Policy rules JSON").fill("[]");
+  await confirm(page, "Replace policies");
+  await expect(page.getByText("Storage policies updated.")).toBeVisible();
+  conflictNext = true;
+  await button(page, "Edit object access").click();
+  await page.getByLabel("Policy rules JSON").fill("[]");
+  await confirm(page, "Replace policies");
+  await expect(
+    page.getByText(
+      "Policies changed in another session. The current version has been reloaded.",
+    ),
+  ).toBeVisible();
+  await expect(page.getByText("Policy version 3")).toBeVisible();
+  await button(page, "Delete").click();
+  await expect(
+    page.getByRole("dialog").getByText(/permanently removes/),
+  ).toBeVisible();
+  await button(page.getByRole("dialog"), "Delete object").click();
+  await expect(
+    page.getByText("No visible objects in this bucket."),
+  ).toBeVisible();
+});
+
+test("storage browser shows denied access without exposing bucket data", async ({
+  page,
+}) => {
+  await login(page);
+  await create(page, "StorageDenied");
+  await page.route(/\/v1\/projects\/[^/]+\/buckets(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      status: 403,
+      json: {
+        code: "PERMISSION_DENIED",
+        message: "Permission denied.",
+        request_id: "test",
+      },
+    }),
+  );
+  await button(page, "Storage").click();
+  await expect(page.getByText("Permission denied.")).toBeVisible();
+  await expect(page.getByText("Secret Bucket")).toHaveCount(0);
+});
 async function policy(
   p,
   action,

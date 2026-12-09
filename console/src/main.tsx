@@ -24,6 +24,7 @@ import {
 } from "./ui";
 import { Database } from "./database";
 import { Authentication } from "./users";
+import { Storage } from "./storage";
 import "./style.css";
 
 const invitation =
@@ -360,8 +361,21 @@ function Audit({ client, project }: { client: Client; project?: Project }) {
     </Section>
   );
 }
-const screens = ["Overview", "Database", "Authentication", "Audit"] as const;
+const screens = [
+  "Overview",
+  "Database",
+  "Authentication",
+  "Storage",
+  "Audit",
+] as const;
 type Screen = (typeof screens)[number];
+const icons: Record<Screen, string> = {
+  Overview: "◫",
+  Database: "▤",
+  Authentication: "♙",
+  Storage: "▣",
+  Audit: "≡",
+};
 function Workspace({ client, reset }: { client: Client; reset: () => void }) {
   const [screen, setScreen] = useState<Screen>("Overview"),
     [error, setError] = useState(""),
@@ -413,18 +427,20 @@ function Workspace({ client, reset }: { client: Client; reset: () => void }) {
       <aside>
         <Brand />
         <nav aria-label="Console">
-          {screens.map((name, i) => (
-            <button
-              key={name}
-              aria-current={screen === name ? "page" : undefined}
-              onClick={() => setScreen(name)}
-            >
-              <span className="nav-icon" aria-hidden="true">
-                {["◫", "▤", "♙", "≡"][i]}
-              </span>
-              {name}
-            </button>
-          ))}
+          {screens
+            .filter((name) => name !== "Storage" || !!project)
+            .map((name) => (
+              <button
+                key={name}
+                aria-current={screen === name ? "page" : undefined}
+                onClick={() => setScreen(name)}
+              >
+                <span className="nav-icon" aria-hidden="true">
+                  {icons[name]}
+                </span>
+                {name}
+              </button>
+            ))}
         </nav>
         <div className="account">
           <a href="/console/licenses">Software licenses</a>
@@ -476,6 +492,8 @@ function Workspace({ client, reset }: { client: Client; reset: () => void }) {
             </p>
           ) : screen === "Database" ? (
             <Database client={client} project={project} />
+          ) : screen === "Storage" ? (
+            <Storage client={client} project={project} />
           ) : (
             <Authentication client={client} project={project} />
           )}
