@@ -214,6 +214,7 @@ func testConfig(t *testing.T) config.Config {
 	t.Helper()
 	cfg := config.Default()
 	cfg.Server.Listen = "127.0.0.1:0"
+	cfg.Server.GRPCListen = "127.0.0.1:0"
 	cfg.Database.Path = filepath.Join(t.TempDir(), "data", "nucleus.db")
 	return cfg
 }

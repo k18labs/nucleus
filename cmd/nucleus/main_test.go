@@ -196,6 +196,7 @@ func TestRunServeStopsCleanlyOnCancellation(t *testing.T) {
 		t.Fatalf("ReadFile() error = %v", err)
 	}
 	contents = bytes.Replace(contents, []byte(`listen = "127.0.0.1:8080"`), []byte(`listen = "127.0.0.1:0"`), 1)
+	contents = bytes.Replace(contents, []byte(`grpc_listen = "127.0.0.1:9090"`), []byte(`grpc_listen = "127.0.0.1:0"`), 1)
 	if err := os.WriteFile(configPath, contents, 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}

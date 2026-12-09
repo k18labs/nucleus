@@ -236,7 +236,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "serve: listening on %s\n", app.Addr())
+	fmt.Fprintf(stdout, "serve: listening on %s (gRPC %s)\n", app.Addr(), app.GRPCAddr())
 	return app.Serve(ctx)
 }
 

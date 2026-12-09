@@ -2,16 +2,12 @@
 package rest
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"slices"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/k18labs/nucleus/internal/auth"
@@ -78,18 +74,18 @@ func (h *Handler) route(method, path string, protected bool, call endpoint) {
 			return
 		}
 		if path == loginPath && !h.limiter.Allow(r.RemoteAddr, time.Now()) {
-			writeError(w, errLoginLimit)
+			writeError(w, gateway.ErrLoginLimit)
 			return
 		}
 		if r.ContentLength > h.maxBytes {
-			writeError(w, errBodySize)
+			writeError(w, gateway.ErrBodySize)
 			return
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, h.maxBytes))
 		if err != nil {
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
-				err = errBodySize
+				err = gateway.ErrBodySize
 			} else {
 				err = database.ErrInvalid
 			}
@@ -110,12 +106,8 @@ func (h *Handler) route(method, path string, protected bool, call endpoint) {
 }
 
 func (h *Handler) authenticate(r *request) error {
-	headers := r.Header.Values("Authorization")
-	if len(headers) != 1 {
-		return auth.ErrInvalidCredentials
-	}
-	scheme, token, ok := strings.Cut(headers[0], " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" || strings.ContainsAny(token, " \t,") {
+	token, ok := gateway.Authorization(r.Header.Values("Authorization"), "Bearer")
+	if !ok {
 		return auth.ErrInvalidCredentials
 	}
 	p, err := h.auth.ValidateAccess(r.Context(), token)
@@ -130,49 +122,6 @@ func (h *Handler) authenticate(r *request) error {
 	return nil
 }
 
-// object rejects duplicate and unknown property names before decoding values.
-// An empty allowed list accepts arbitrary keys (the record's schema owns them).
-func object(raw []byte, allowed ...string) (map[string]json.RawMessage, error) {
-	if !utf8.Valid(raw) {
-		return nil, database.ErrInvalid
-	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	first, err := d.Token()
-	if err != nil || first != json.Delim('{') {
-		return nil, database.ErrInvalid
-	}
-	result := make(map[string]json.RawMessage)
-	for d.More() {
-		key, err := d.Token()
-		name, ok := key.(string)
-		if err != nil || !ok {
-			return nil, database.ErrInvalid
-		}
-		if _, exists := result[name]; exists {
-			return nil, database.ErrInvalid
-		}
-		if len(allowed) != 0 && !slices.Contains(allowed, name) {
-			return nil, database.ErrInvalid
-		}
-		var value json.RawMessage
-		if d.Decode(&value) != nil {
-			return nil, database.ErrInvalid
-		}
-		result[name] = value
-	}
-	end, err := d.Token()
-	if err != nil || end != json.Delim('}') {
-		return nil, database.ErrInvalid
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return nil, database.ErrInvalid
-	}
-	return result, nil
-}
-
-var errBodySize = errors.New("request too large")
-var errLoginLimit = errors.New("too many login attempts")
-
 type failure struct {
 	Code      string `json:"code"`
 	Message   string `json:"message"`
@@ -180,29 +129,11 @@ type failure struct {
 }
 
 func writeError(w http.ResponseWriter, err error) {
-	status, code, message := 503, "UNAVAILABLE", "Service unavailable."
-	switch {
-	case errors.Is(err, database.ErrInvalid):
-		status, code, message = 400, "INVALID_ARGUMENT", "Invalid request."
-	case errors.Is(err, auth.ErrInvalidCredentials):
-		status, code, message = 401, "UNAUTHENTICATED", "Authentication required."
-	case errors.Is(err, database.ErrDenied):
-		status, code, message = 403, "PERMISSION_DENIED", "Permission denied."
-	case errors.Is(err, database.ErrNotFound), errors.Is(err, auth.ErrProjectAccessDenied):
-		status, code, message = 404, "NOT_FOUND", "Resource not found."
-	case errors.Is(err, database.ErrStaleVersion):
-		status, code, message = 412, "ABORTED", "Record version has changed."
-	case errors.Is(err, database.ErrConflict):
-		status, code, message = 409, "ABORTED", "Resource conflict."
-	case errors.Is(err, errBodySize):
-		status, code, message = 413, "RESOURCE_EXHAUSTED", "Request body too large."
-	case errors.Is(err, errLoginLimit):
-		status, code, message = 429, "RESOURCE_EXHAUSTED", "Too many login attempts."
-	}
-	if status == 401 {
+	f := gateway.ClassifyError(err)
+	if f.HTTPStatus == 401 {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
-	respond(w, status, failure{code, message, w.Header().Get("X-Request-ID")})
+	respond(w, f.HTTPStatus, failure{f.Code, f.Message, w.Header().Get("X-Request-ID")})
 }
 
 func respond(w http.ResponseWriter, status int, v any) {
@@ -212,7 +143,7 @@ func respond(w http.ResponseWriter, status int, v any) {
 }
 
 func (h *Handler) login(w http.ResponseWriter, r request) error {
-	fields, err := object(r.body, "email", "password")
+	fields, err := gateway.Object(r.body, "email", "password")
 	if err != nil {
 		return err
 	}
@@ -228,7 +159,7 @@ func (h *Handler) login(w http.ResponseWriter, r request) error {
 }
 
 func (h *Handler) refresh(w http.ResponseWriter, r request) error {
-	fields, err := object(r.body, "refresh_token")
+	fields, err := gateway.Object(r.body, "refresh_token")
 	if err != nil {
 		return err
 	}

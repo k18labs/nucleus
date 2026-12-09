@@ -1,9 +1,7 @@
 package rest
 
 import (
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -17,7 +15,7 @@ import (
 )
 
 func (h *Handler) createCollection(w http.ResponseWriter, r request) error {
-	fields, err := object(r.body, "name", "schema")
+	fields, err := gateway.Object(r.body, "name", "schema")
 	if err != nil {
 		return err
 	}
@@ -38,11 +36,11 @@ func (h *Handler) createCollection(w http.ResponseWriter, r request) error {
 }
 
 func recordData(body []byte) (map[string]json.RawMessage, error) {
-	fields, err := object(body, "data")
+	fields, err := gateway.Object(body, "data")
 	if err != nil {
 		return nil, err
 	}
-	return object(fields["data"])
+	return gateway.Object(fields["data"])
 }
 
 func (h *Handler) createRecord(w http.ResponseWriter, r request) error {
@@ -119,15 +117,8 @@ func (h *Handler) deleteRecord(w http.ResponseWriter, r request) error {
 	return nil
 }
 
-type pageRequest struct {
-	query  gateway.PageQuery
-	filter *policy.Expression
-	after  time.Time
-	id     string
-}
-
-func (h *Handler) page(r request, records bool) (pageRequest, error) {
-	var p pageRequest
+func (h *Handler) page(r request, records bool) (gateway.Page, error) {
+	var p gateway.Page
 	enc := base64.RawURLEncoding.Strict()
 	if len(r.URL.RawQuery) > enc.EncodedLen(policy.MaxPolicyBytes)+gateway.MaxCursorBytes+128 {
 		return p, database.ErrInvalid
@@ -141,13 +132,14 @@ func (h *Handler) page(r request, records bool) (pageRequest, error) {
 			return p, database.ErrInvalid
 		}
 	}
-	limit := 50
+	var limit *int64
 	if v := params.Get("limit"); v != "" {
 		n, err := strconv.ParseUint(v, 10, 63)
 		if err != nil || n == 0 {
 			return p, database.ErrInvalid
 		}
-		limit = int(min(n, database.MaxListLimit))
+		v64 := int64(n)
+		limit = &v64
 	}
 	var raw []byte
 	if v := params.Get("filter"); v != "" {
@@ -158,28 +150,12 @@ func (h *Handler) page(r request, records bool) (pageRequest, error) {
 		if err != nil {
 			return p, database.ErrInvalid
 		}
-		expr, err := policy.DecodeUnbound(raw)
-		if err != nil {
-			return p, database.ErrInvalid
-		}
-		p.filter = &expr
 	}
-	sum := sha256.Sum256(raw)
-	principal := r.scope.Principal()
-	p.query = gateway.PageQuery{
-		Project:    r.scope.ProjectID(),
-		Principal:  string(principal.Type()) + "/" + principal.ID(),
-		Path:       r.URL.EscapedPath(),
-		FilterHash: hex.EncodeToString(sum[:]),
-		Limit:      limit,
+	var cursor *string
+	if v := params.Get("cursor"); v != "" {
+		cursor = &v
 	}
-	if token := params.Get("cursor"); token != "" {
-		p.after, p.id, err = h.cursors.Decode(token, p.query, time.Now())
-		if err != nil {
-			return p, database.ErrInvalid
-		}
-	}
-	return p, nil
+	return h.cursors.Page(r.scope, r.URL.EscapedPath(), limit, cursor, raw)
 }
 
 func (h *Handler) listCollections(w http.ResponseWriter, r request) error {
@@ -187,7 +163,7 @@ func (h *Handler) listCollections(w http.ResponseWriter, r request) error {
 	if err != nil {
 		return err
 	}
-	items, at, id, more, err := h.data.ListCollectionsPage(r.Context(), r.scope, p.after, p.id, p.query.Limit)
+	items, at, id, more, err := h.data.ListCollectionsPage(r.Context(), r.scope, p.After, p.ID, p.Query.Limit)
 	if err != nil {
 		return err
 	}
@@ -199,21 +175,17 @@ func (h *Handler) listRecords(w http.ResponseWriter, r request) error {
 	if err != nil {
 		return err
 	}
-	items, at, id, more, err := h.data.ListRecords(r.Context(), r.scope, r.PathValue("id"), p.filter, p.after, p.id, p.query.Limit)
+	items, at, id, more, err := h.data.ListRecords(r.Context(), r.scope, r.PathValue("id"), p.Filter, p.After, p.ID, p.Query.Limit)
 	if err != nil {
 		return err
 	}
 	return h.sendPage(w, p, items, at, id, more)
 }
 
-func (h *Handler) sendPage(w http.ResponseWriter, p pageRequest, items any, at time.Time, id string, more bool) error {
-	var next *string
-	if more {
-		token, err := h.cursors.Encode(p.query, at, id, time.Now())
-		if err != nil {
-			return err
-		}
-		next = &token
+func (h *Handler) sendPage(w http.ResponseWriter, p gateway.Page, items any, at time.Time, id string, more bool) error {
+	next, err := h.cursors.Next(p, at, id, more)
+	if err != nil {
+		return err
 	}
 	respond(w, 200, map[string]any{"items": items, "next_cursor": next})
 	return nil

@@ -1,0 +1,58 @@
+package grpc
+
+import (
+	"context"
+	"encoding/base64"
+	"strings"
+
+	v1 "github.com/k18labs/nucleus/api/proto/nucleus/v1"
+	"github.com/k18labs/nucleus/internal/auth"
+	"github.com/k18labs/nucleus/internal/gateway"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/types/known/emptypb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+func (s *service) Login(ctx context.Context, r *v1.ProjectRequest) (*v1.Credentials, error) {
+	value, ok := gateway.Authorization(metadata.ValueFromIncomingContext(ctx, "authorization"), "Basic")
+	if !ok {
+		return nil, auth.ErrInvalidCredentials
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(value)
+	if err != nil {
+		return nil, auth.ErrInvalidCredentials
+	}
+	email, password, ok := strings.Cut(string(raw), ":")
+	if !ok || email == "" || password == "" {
+		return nil, auth.ErrInvalidCredentials
+	}
+	return credentialsResponse(s.auth.AuthenticateUser(ctx, r.ProjectId, email, password))
+}
+
+func (s *service) Refresh(ctx context.Context, r *v1.ProjectRequest) (*v1.Credentials, error) {
+	token, ok := gateway.Authorization(metadata.ValueFromIncomingContext(ctx, "authorization"), "Bearer")
+	if !ok {
+		return nil, auth.ErrInvalidCredentials
+	}
+	return credentialsResponse(s.auth.RefreshProject(ctx, r.ProjectId, token))
+}
+
+func credentialsResponse(c auth.Credentials, err error) (*v1.Credentials, error) {
+	if err != nil {
+		return nil, err
+	}
+	return &v1.Credentials{AccessToken: c.AccessToken, RefreshToken: c.RefreshToken, AccessExpiresAt: timestamppb.New(c.AccessExpiresAt), RefreshExpiresAt: timestamppb.New(c.ExpiresAt), TokenType: "Bearer"}, nil
+}
+
+func (s *service) Logout(ctx context.Context, _ *v1.ProjectRequest) (*emptypb.Empty, error) {
+	if err := s.auth.Revoke(ctx, state(ctx).token); err != nil {
+		return nil, err
+	}
+	return &emptypb.Empty{}, nil
+}
+
+func (s *service) GetMe(ctx context.Context, _ *v1.ProjectRequest) (*v1.Identity, error) {
+	scope := state(ctx).scope
+	p := scope.Principal()
+	return &v1.Identity{ProjectId: scope.ProjectID(), PrincipalId: p.ID(), PrincipalType: string(p.Type()), RoleIds: scope.RoleIDs()}, nil
+}

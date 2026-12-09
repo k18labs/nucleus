@@ -23,10 +23,12 @@ import (
 	"github.com/k18labs/nucleus/internal/config"
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/gateway"
+	grpcapi "github.com/k18labs/nucleus/internal/gateway/grpc"
 	"github.com/k18labs/nucleus/internal/gateway/rest"
 	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/projects"
+	"google.golang.org/grpc"
 )
 
 const shutdownTimeout = 5 * time.Second
@@ -109,21 +111,23 @@ func canonicalDatabasePath(path string) (string, error) {
 	return absPath, nil
 }
 
-// App owns the standalone listener, database, repositories, and instance lock.
+// App owns the standalone listeners, database, repositories, and instance lock.
 type App struct {
-	server   *http.Server
-	listener net.Listener
-	db       *sql.DB
-	projects projects.Repository
-	lock     *DatabaseLock
-	logger   *slog.Logger
-	ready    atomic.Bool
-	close    sync.Once
-	closeErr error
+	server       *http.Server
+	grpcServer   *grpc.Server
+	grpcListener net.Listener
+	listener     net.Listener
+	db           *sql.DB
+	projects     projects.Repository
+	lock         *DatabaseLock
+	logger       *slog.Logger
+	ready        atomic.Bool
+	close        sync.Once
+	closeErr     error
 }
 
 // Start validates the listener, exclusively opens and migrates the database,
-// wires local services, then opens the HTTP listener.
+// wires local services, then opens the REST and gRPC listeners.
 func Start(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -135,6 +139,10 @@ func Start(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, e
 		return nil, fmt.Errorf("request byte limit must be positive")
 	}
 	tlsConfig, err := cfg.Server.ListenerTLS(cfg.Server.Listen)
+	if err != nil {
+		return nil, err
+	}
+	grpcTLS, err := cfg.Server.ListenerTLS(cfg.Server.GRPCListen)
 	if err != nil {
 		return nil, err
 	}
@@ -176,23 +184,29 @@ func Start(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, e
 	if err != nil {
 		return nil, err
 	}
-	api := rest.New(authService, dataService, cursors, new(gateway.LoginLimiter), cfg.Limits.RequestBytes)
-	listener, err := net.Listen("tcp", cfg.Server.Listen)
+	limiter := new(gateway.LoginLimiter)
+	api := rest.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes)
+	listener, err := listen(cfg.Server.Listen, tlsConfig)
 	if err != nil {
-		return nil, fmt.Errorf("listen on %q: %w", cfg.Server.Listen, err)
+		return nil, err
+	}
+	grpcListener, err := listen(cfg.Server.GRPCListen, grpcTLS)
+	if err != nil {
+		_ = listener.Close()
+		return nil, err
 	}
 	if tlsConfig != nil {
 		listener = tls.NewListener(listener, tlsConfig)
-	} else if !listener.Addr().(*net.TCPAddr).IP.IsLoopback() {
-		_ = listener.Close()
-		return nil, fmt.Errorf("cleartext listener resolved outside loopback")
 	}
+	grpcServer := grpcapi.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, grpcTLS, logger)
 	app := &App{
-		listener: listener,
-		db:       db,
-		projects: projects.NewSQLiteRepository(db),
-		lock:     lock,
-		logger:   logger,
+		listener:     listener,
+		grpcListener: grpcListener,
+		grpcServer:   grpcServer,
+		db:           db,
+		projects:     projects.NewSQLiteRepository(db),
+		lock:         lock,
+		logger:       logger,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", api)
@@ -208,8 +222,28 @@ func Start(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, e
 	app.ready.Store(true)
 	cleanupDB = false
 	cleanupLock = false
-	logger.Info("nucleus started", "operation", "start", "outcome", "ready", "listen", listener.Addr().String())
+	logger.Info("nucleus started", "operation", "start", "outcome", "ready", "listen", listener.Addr().String(), "grpc_listen", grpcListener.Addr().String())
 	return app, nil
+}
+
+func listen(address string, security *tls.Config) (net.Listener, error) {
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, fmt.Errorf("listen on %q: %w", address, err)
+	}
+	if security == nil && !listener.Addr().(*net.TCPAddr).IP.IsLoopback() {
+		_ = listener.Close()
+		return nil, fmt.Errorf("cleartext listener resolved outside loopback")
+	}
+	return listener, nil
+}
+
+// GRPCAddr is the bound gRPC listener address, including its assigned port.
+func (a *App) GRPCAddr() net.Addr {
+	if a == nil || a.grpcListener == nil {
+		return nil
+	}
+	return a.grpcListener.Addr()
 }
 
 // Addr is the actual HTTP listener address. It is useful when port zero
@@ -238,24 +272,24 @@ func (a *App) Serve(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cancelWatch := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = a.Close()
-		case <-cancelWatch:
-		}
-	}()
-	err := a.server.Serve(a.listener)
-	close(cancelWatch)
+	stopWatch := context.AfterFunc(ctx, func() { _ = a.Close() })
+	defer stopWatch()
+	results := make(chan error, 2)
+	go func() { results <- serveError("HTTP", a.server.Serve(a.listener)) }()
+	go func() { results <- serveError("gRPC", a.grpcServer.Serve(a.grpcListener)) }()
+	first := <-results
 	closeErr := a.Close()
-	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
-		return closeErr
-	}
-	return errors.Join(fmt.Errorf("serve HTTP: %w", err), closeErr)
+	return errors.Join(first, <-results, closeErr)
 }
 
-// Close stops accepting requests, drains HTTP work for at most five seconds,
+func serveError(transport string, err error) error {
+	if err == nil || errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) || errors.Is(err, grpc.ErrServerStopped) {
+		return nil
+	}
+	return fmt.Errorf("serve %s: %w", transport, err)
+}
+
+// Close stops accepting requests, drains both transports for at most five seconds,
 // then closes SQLite and releases the single-server lock.
 func (a *App) Close() error {
 	if a == nil {
@@ -265,20 +299,36 @@ func (a *App) Close() error {
 		a.ready.Store(false)
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
+		grpcStopped := make(chan struct{})
+		go func() {
+			a.grpcServer.GracefulStop()
+			close(grpcStopped)
+		}()
 		shutdownErr := a.server.Shutdown(shutdownCtx)
 		if shutdownErr != nil {
 			shutdownErr = errors.Join(shutdownErr, a.server.Close())
 		}
-		listenerErr := a.listener.Close()
-		if errors.Is(listenerErr, net.ErrClosed) {
-			listenerErr = nil
+		select {
+		case <-grpcStopped:
+		case <-shutdownCtx.Done():
+			a.grpcServer.Stop()
+			<-grpcStopped
 		}
+		listenerErr := errors.Join(closeListener(a.listener), closeListener(a.grpcListener))
 		dbErr := a.db.Close()
 		lockErr := a.lock.Close()
 		a.closeErr = errors.Join(shutdownErr, listenerErr, dbErr, lockErr)
 		a.logger.Info("nucleus stopped", "operation", "shutdown", "outcome", outcome(a.closeErr))
 	})
 	return a.closeErr
+}
+
+func closeListener(listener net.Listener) error {
+	err := listener.Close()
+	if errors.Is(err, net.ErrClosed) {
+		return nil
+	}
+	return err
 }
 
 func healthHandler(healthy func() bool) http.HandlerFunc {

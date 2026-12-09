@@ -1,0 +1,126 @@
+syntax = "proto3";
+
+package nucleus.v1;
+option go_package = "github.com/k18labs/nucleus/api/proto/nucleus/v1;nucleusv1";
+
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+
+// Login uses Basic authorization metadata (email:password). Refresh uses a
+// Bearer refresh token. All other calls use a Bearer access token.
+service AuthService {
+  rpc Login(ProjectRequest) returns (Credentials);
+  rpc Refresh(ProjectRequest) returns (Credentials);
+  rpc Logout(ProjectRequest) returns (google.protobuf.Empty);
+  rpc GetMe(ProjectRequest) returns (Identity);
+}
+
+service DatabaseService {
+  rpc ListCollections(ListCollectionsRequest) returns (ListCollectionsResponse);
+  rpc CreateCollection(CreateCollectionRequest) returns (Collection);
+  rpc ListRecords(ListRecordsRequest) returns (ListRecordsResponse);
+  rpc GetRecord(GetRecordRequest) returns (Record);
+  rpc CreateRecord(CreateRecordRequest) returns (Record);
+  rpc UpdateRecord(UpdateRecordRequest) returns (Record);
+  rpc DeleteRecord(DeleteRecordRequest) returns (google.protobuf.Empty);
+}
+
+message ProjectRequest {
+  string project_id = 1;
+}
+
+message Credentials {
+  string access_token = 1;
+  string refresh_token = 2;
+  google.protobuf.Timestamp access_expires_at = 3;
+  google.protobuf.Timestamp refresh_expires_at = 4;
+  string token_type = 5;
+}
+
+message Identity {
+  string principal_id = 1;
+  string principal_type = 2;
+  string project_id = 3;
+  repeated string role_ids = 4;
+}
+
+// JSON fields contain UTF-8 documents matching the REST schema, preserving
+// integer and decimal precision for schema constraints and record data.
+message Collection {
+  string id = 1;
+  string project_id = 2;
+  string name = 3;
+  bytes schema_json = 4;
+  int64 schema_version = 5;
+  google.protobuf.Timestamp created_at = 6;
+}
+
+message Record {
+  string id = 1;
+  string project_id = 2;
+  string collection_id = 3;
+  bytes data_json = 4;
+  int64 version = 5;
+  google.protobuf.Timestamp created_at = 6;
+  google.protobuf.Timestamp updated_at = 7;
+}
+
+message CreateCollectionRequest {
+  string project_id = 1;
+  string name = 2;
+  bytes schema_json = 3;
+}
+
+message ListCollectionsRequest {
+  string project_id = 1;
+  optional int64 limit = 2;
+  optional string cursor = 3;
+}
+
+message ListCollectionsResponse {
+  repeated Collection items = 1;
+  optional string next_cursor = 2;
+}
+
+message ListRecordsRequest {
+  string project_id = 1;
+  string collection_id = 2;
+  optional int64 limit = 3;
+  optional string cursor = 4;
+  // UTF-8 JSON bounded filter AST, as described in the REST contract.
+  optional bytes filter_json = 5;
+}
+
+message ListRecordsResponse {
+  repeated Record items = 1;
+  optional string next_cursor = 2;
+}
+
+message GetRecordRequest {
+  string project_id = 1;
+  string collection_id = 2;
+  string record_id = 3;
+}
+
+message CreateRecordRequest {
+  string project_id = 1;
+  string collection_id = 2;
+  bytes data_json = 3;
+}
+
+message UpdateRecordRequest {
+  string project_id = 1;
+  string collection_id = 2;
+  string record_id = 3;
+  // Required positive version of the record to patch.
+  optional int64 expected_version = 4;
+  bytes data_json = 5;
+}
+
+message DeleteRecordRequest {
+  string project_id = 1;
+  string collection_id = 2;
+  string record_id = 3;
+  // Required positive version of the record to delete.
+  optional int64 expected_version = 4;
+}

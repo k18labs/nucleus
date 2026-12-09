@@ -162,6 +162,9 @@ func (cfg Config) validate() error {
 	if _, err := cfg.Server.ListenerTLS(cfg.Server.Listen); err != nil {
 		return err
 	}
+	if _, err := cfg.Server.ListenerTLS(cfg.Server.GRPCListen); err != nil {
+		return err
+	}
 	if cfg.Database.Driver != "sqlite" {
 		return fmt.Errorf("validate config: unsupported database.driver %q", cfg.Database.Driver)
 	}

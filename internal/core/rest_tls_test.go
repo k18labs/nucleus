@@ -15,10 +15,15 @@ import (
 	"testing"
 	"time"
 
+	v1 "github.com/k18labs/nucleus/api/proto/nucleus/v1"
 	"github.com/k18labs/nucleus/internal/config"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
-func TestExternalRESTRequiresWorkingTLS(t *testing.T) {
+func TestExternalTransportsRequireWorkingTLS(t *testing.T) {
 	seed := httptest.NewTLSServer(http.NotFoundHandler())
 	pair := seed.TLS.Certificates[0]
 	seed.Close()
@@ -37,7 +42,7 @@ func TestExternalRESTRequiresWorkingTLS(t *testing.T) {
 		}
 	}
 	configText := func(public, cert, key string) string {
-		return fmt.Sprintf("[server]\nlisten='0.0.0.0:0'\npublic_url='%s'\ntls_cert_file='%s'\ntls_key_file='%s'", public, cert, key)
+		return fmt.Sprintf("[server]\nlisten='0.0.0.0:0'\ngrpc_listen='0.0.0.0:0'\npublic_url='%s'\ntls_cert_file='%s'\ntls_key_file='%s'", public, cert, key)
 	}
 	for _, bad := range []string{configText("http://example.test", certPath, keyPath), configText("https://example.test", certPath, ""), configText("https://example.test", certPath, certPath)} {
 		if _, err := config.Load(strings.NewReader(bad)); err == nil {
@@ -77,5 +82,42 @@ func TestExternalRESTRequiresWorkingTLS(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != 401 {
 		t.Fatalf("TLS project route returned %d", resp.StatusCode)
+	}
+
+	_, grpcPort, err := net.SplitHostPort(app.GRPCAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := net.JoinHostPort("127.0.0.1", grpcPort)
+	for _, tc := range []struct {
+		creds credentials.TransportCredentials
+		code  codes.Code
+	}{
+		{credentials.NewTLS(&tls.Config{RootCAs: pool}), codes.Unauthenticated},
+		{insecure.NewCredentials(), codes.Unavailable},
+	} {
+		conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(tc.creds))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_, err = v1.NewAuthServiceClient(conn).GetMe(reqCtx, &v1.ProjectRequest{ProjectId: "alpha"})
+		cancel()
+		conn.Close()
+		requireCode(t, err, tc.code)
+	}
+}
+
+func TestPublicGRPCRejectsCleartextBeforeOpeningDatabase(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Server.GRPCListen = "0.0.0.0:0"
+	if _, err := Start(t.Context(), cfg, discardLogger()); err == nil {
+		t.Fatal("public gRPC started without TLS")
+	}
+	if _, err := os.Stat(cfg.Database.Path); !os.IsNotExist(err) {
+		t.Fatalf("unexpected database file: %v", err)
+	}
+	if _, err := config.Load(strings.NewReader("[server]\ngrpc_listen='0.0.0.0:0'")); err == nil {
+		t.Fatal("cleartext public gRPC config accepted")
 	}
 }

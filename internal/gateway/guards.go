@@ -112,3 +112,15 @@ func (l *LoginLimiter) Allow(peer string, now time.Time) bool {
 	l.counts[ip] = count + 1
 	return true
 }
+
+// Authorization accepts one credential in the indicated authorization scheme.
+func Authorization(values []string, scheme string) (string, bool) {
+	if len(values) != 1 {
+		return "", false
+	}
+	actual, token, found := strings.Cut(values[0], " ")
+	if !found || !strings.EqualFold(scheme, actual) || token == "" || strings.ContainsAny(token, " \t,\r\n") {
+		return "", false
+	}
+	return token, true
+}
