@@ -89,6 +89,7 @@ func TestLoadDesignExample(t *testing.T) {
 			RequestBytes: 1_048_576, StorageMaxObjectBytes: 64 << 20, StorageBucketQuotaBytes: 1 << 30,
 			StorageProjectQuotaBytes: 4 << 30, StorageMaxConcurrentUploads: 4, StorageReservationTTL: 15 * time.Minute,
 		},
+		Realtime: RealtimeConfig{TicketTTL: 60 * time.Second, TicketLimit: 1024, TicketsPerSession: 4},
 	}
 	if cfg != want {
 		t.Fatalf("Load() = %#v, want %#v", cfg, want)
@@ -195,6 +196,39 @@ func TestLoadRejectsNonPositiveRequestLimit(t *testing.T) {
 			document := "[limits]\nrequest_bytes = " + value + "\n"
 			if _, err := Load(strings.NewReader(document)); err == nil {
 				t.Fatal("Load() error = nil, want request-limit error")
+			}
+		})
+	}
+}
+
+func TestLoadRealtimeTicketBounds(t *testing.T) {
+	cfg, err := Load(strings.NewReader(`[realtime]
+ticket_ttl = "30s"
+ticket_limit = 200
+tickets_per_session = 3
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := RealtimeConfig{TicketTTL: 30 * time.Second, TicketLimit: 200, TicketsPerSession: 3}
+	if cfg.Realtime != want {
+		t.Fatalf("realtime config = %+v, want %+v", cfg.Realtime, want)
+	}
+}
+
+func TestLoadRejectsRealtimeTicketBounds(t *testing.T) {
+	for _, setting := range []string{
+		"ticket_ttl = \"0s\"",
+		"ticket_ttl = \"61s\"",
+		"ticket_limit = 0",
+		"ticket_limit = 4097",
+		"tickets_per_session = 0",
+		"tickets_per_session = 17",
+		"ticket_limit = 2\ntickets_per_session = 3",
+	} {
+		t.Run(setting, func(t *testing.T) {
+			if _, err := Load(strings.NewReader("[realtime]\n" + setting + "\n")); err == nil {
+				t.Fatal("accepted realtime ticket bounds outside limits")
 			}
 		})
 	}

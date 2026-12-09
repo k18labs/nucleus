@@ -65,6 +65,7 @@ type Config struct {
 	Functions FunctionsConfig `toml:"functions"`
 	Security  SecurityConfig  `toml:"security"`
 	Limits    LimitsConfig    `toml:"limits"`
+	Realtime  RealtimeConfig  `toml:"realtime"`
 }
 
 type ServerConfig struct {
@@ -100,6 +101,14 @@ type LimitsConfig struct {
 	StorageProjectQuotaBytes    int64         `toml:"storage_project_quota_bytes"`
 	StorageMaxConcurrentUploads int           `toml:"storage_max_concurrent_uploads"`
 	StorageReservationTTL       time.Duration `toml:"storage_reservation_ttl"`
+}
+
+// RealtimeConfig bounds short-lived tickets used to open WebSocket sessions.
+// Additional dispatcher limits are added with the realtime hub implementation.
+type RealtimeConfig struct {
+	TicketTTL         time.Duration `toml:"ticket_ttl"`
+	TicketLimit       int           `toml:"ticket_limit"`
+	TicketsPerSession int           `toml:"tickets_per_session"`
 }
 
 // Load decodes one strict TOML document and validates the supported
@@ -178,6 +187,11 @@ func defaultConfig() Config {
 			StorageMaxConcurrentUploads: 4,
 			StorageReservationTTL:       15 * time.Minute,
 		},
+		Realtime: RealtimeConfig{
+			TicketTTL:         60 * time.Second,
+			TicketLimit:       1024,
+			TicketsPerSession: 4,
+		},
 	}
 }
 
@@ -218,7 +232,23 @@ func (cfg Config) validate() error {
 	if cfg.Limits.RequestBytes <= 0 {
 		return fmt.Errorf("validate config: limits.request_bytes must be positive")
 	}
-	return cfg.Limits.validateStorage()
+	if err := cfg.Limits.validateStorage(); err != nil {
+		return err
+	}
+	return cfg.Realtime.validate()
+}
+
+func (r RealtimeConfig) validate() error {
+	if r.TicketTTL < time.Second || r.TicketTTL > 60*time.Second {
+		return fmt.Errorf("validate config: realtime.ticket_ttl must be between 1s and 60s")
+	}
+	if r.TicketLimit < 1 || r.TicketLimit > 4096 {
+		return fmt.Errorf("validate config: realtime.ticket_limit must be between 1 and 4096")
+	}
+	if r.TicketsPerSession < 1 || r.TicketsPerSession > 16 || r.TicketsPerSession > r.TicketLimit {
+		return fmt.Errorf("validate config: realtime.tickets_per_session must be between 1 and 16 and no greater than realtime.ticket_limit")
+	}
+	return nil
 }
 
 func (l LimitsConfig) validateStorage() error {
