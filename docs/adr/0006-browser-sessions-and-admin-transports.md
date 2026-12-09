@@ -7,7 +7,9 @@ operator session resolves a platform role for platform actions and an explicit
 membership for project actions. The project list uses the authenticated user's
 original project binding. Access-token rotation invalidates password proof, and
 sensitive administrative writes require a proof at most five minutes old.
-Collection policy replacement rechecks the proof inside its write transaction.
+Each public administration mutation acquires the database writer lock, then
+rechecks the same live session, proof and current platform permission or
+project membership before writing.
 
 Browser login starts with a same-origin CSRF read and a random host-only
 pre-session cookie. After login the CSRF token binds to the access and refresh

@@ -14,9 +14,9 @@ export async function refreshBrowserSession(
     const probe = await fetch("/v1/auth/browser/csrf", options);
     if (!probe.ok) throw new Error("Could not check the browser session.");
     const current = await probe.json();
-    if (current.session_id && current.session_id !== previous.session_id) throw new Error("The signed-in account changed.");
-    if (current.csrf_token !== previous.csrf_token) {
-      if (current.session_id !== previous.session_id) throw new Error("Sign in again.");
+    if (!current.session_id) throw new Error("Sign in again.");
+    if (current.session_id !== previous.session_id) throw new Error("The signed-in account changed.");
+    if (current.access_current === true) {
       return { session_id: current.session_id, csrf_token: current.csrf_token };
     }
     const path = projectId === undefined

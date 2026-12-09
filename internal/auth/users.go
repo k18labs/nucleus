@@ -71,9 +71,9 @@ func (s *Service) RegisterUser(ctx context.Context, projectID, email, password s
 // CreateInvitation issues a challenge for a pending project user with no
 // stored password, or replaces an expired challenge for the same account.
 // Token is returned only after the invitation is committed.
-func (s *Service) CreateInvitation(ctx context.Context, scope identity.ProjectScope, email string) (VerificationChallenge, error) {
+func (s *Service) CreateInvitation(ctx context.Context, actor *AuthenticatedPrincipal, scope identity.ProjectScope, email string) (VerificationChallenge, error) {
 	var challenge VerificationChallenge
-	err := s.manageProject(ctx, scope, "user.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
+	err := s.manageProject(ctx, actor, scope, "user.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
 		normalized, err := NormalizeEmail(email)
 		if err != nil {
 			return err

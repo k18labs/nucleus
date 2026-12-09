@@ -8,7 +8,7 @@ import (
 	"github.com/k18labs/nucleus/internal/admin"
 	"io"
 	"net/http"
-	"net/url"
+
 	"strings"
 
 	"github.com/google/uuid"
@@ -46,9 +46,9 @@ const base = "/v1/projects/{project_id}"
 const loginPath = base + "/auth/login"
 const refreshPath = base + "/auth/refresh"
 
-func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, administration *admin.Service, publicURL string) *Handler {
-	origin, _ := url.Parse(publicURL)
-	h := &Handler{admin: administration, origin: origin.Scheme + "://" + origin.Host, auth: a, data: d, cursors: c, limiter: l, maxBytes: maxBytes, mux: http.NewServeMux()}
+func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, administration *admin.Service, publicOrigin string) *Handler {
+
+	h := &Handler{admin: administration, origin: publicOrigin, auth: a, data: d, cursors: c, limiter: l, maxBytes: maxBytes, mux: http.NewServeMux()}
 	h.route("POST", loginPath, false, h.login)
 	h.route("POST", refreshPath, false, h.refresh)
 	h.route("POST", base+"/auth/logout", true, h.logout)

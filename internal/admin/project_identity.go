@@ -77,7 +77,11 @@ func (s *Service) ListUsers(ctx context.Context, scope identity.ProjectScope, af
 }
 
 func (s *Service) CreateInvitation(ctx context.Context, scope identity.ProjectScope, email string) (auth.VerificationChallenge, error) {
-	challenge, err := s.auth.CreateInvitation(ctx, scope, email)
+	return (SessionWrites{service: s}).CreateInvitation(ctx, scope, email)
+}
+
+func (w SessionWrites) CreateInvitation(ctx context.Context, scope identity.ProjectScope, email string) (auth.VerificationChallenge, error) {
+	challenge, err := w.service.auth.CreateInvitation(ctx, w.actor, scope, email)
 	return challenge, projectAdministrationError(err)
 }
 
@@ -102,15 +106,27 @@ func (s *Service) ListMemberships(ctx context.Context, scope identity.ProjectSco
 }
 
 func (s *Service) GrantRole(ctx context.Context, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleName string) error {
-	return projectAdministrationError(s.auth.GrantRoleByName(ctx, scope, principalType, principalID, roleName))
+	return (SessionWrites{service: s}).GrantRole(ctx, scope, principalType, principalID, roleName)
+}
+
+func (w SessionWrites) GrantRole(ctx context.Context, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleName string) error {
+	return projectAdministrationError(w.service.auth.GrantRoleByName(ctx, w.actor, scope, principalType, principalID, roleName))
 }
 
 func (s *Service) RevokeRole(ctx context.Context, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleName string) error {
-	return projectAdministrationError(s.auth.RevokeRoleByName(ctx, scope, principalType, principalID, roleName))
+	return (SessionWrites{service: s}).RevokeRole(ctx, scope, principalType, principalID, roleName)
+}
+
+func (w SessionWrites) RevokeRole(ctx context.Context, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleName string) error {
+	return projectAdministrationError(w.service.auth.RevokeRoleByName(ctx, w.actor, scope, principalType, principalID, roleName))
 }
 
 func (s *Service) DisableUser(ctx context.Context, scope identity.ProjectScope, userID string) error {
-	return projectAdministrationError(s.auth.DisableUser(ctx, scope, userID))
+	return (SessionWrites{service: s}).DisableUser(ctx, scope, userID)
+}
+
+func (w SessionWrites) DisableUser(ctx context.Context, scope identity.ProjectScope, userID string) error {
+	return projectAdministrationError(w.service.auth.DisableUser(ctx, w.actor, scope, userID))
 }
 
 func (s *Service) ListSessions(ctx context.Context, scope identity.ProjectScope, after string, limit int) (Page[ProjectSession, string], error) {
@@ -139,7 +155,11 @@ func (s *Service) ListSessions(ctx context.Context, scope identity.ProjectScope,
 }
 
 func (s *Service) RevokeSession(ctx context.Context, scope identity.ProjectScope, sessionID string) error {
-	return projectAdministrationError(s.auth.RevokeProjectSession(ctx, scope, sessionID))
+	return (SessionWrites{service: s}).RevokeSession(ctx, scope, sessionID)
+}
+
+func (w SessionWrites) RevokeSession(ctx context.Context, scope identity.ProjectScope, sessionID string) error {
+	return projectAdministrationError(w.service.auth.RevokeProjectSession(ctx, w.actor, scope, sessionID))
 }
 
 func projectAdministrationError(err error) error {

@@ -82,7 +82,7 @@ and [transport conformance tests](tests/conformance/README.md).
 
 Configure `server.public_url` as the exact origin used to open the console. The
 REST API issues host-only, Secure, HttpOnly, SameSite=Strict cookies. All cookie
-mutations require this Origin and the `X-Nucleus-CSRF` header. Obtain the initial
+mutations require this browser-serialized Origin and the `X-Nucleus-CSRF` header. Obtain the initial
 token from `GET /v1/auth/browser/csrf` on the same origin. After login, the header
 token binds to both opaque session credentials and changes on refresh. Cookies
 expire together so a client can refresh an expired access credential. The server
@@ -90,7 +90,8 @@ enforces access expiry on every protected request. Bearer and cookie credentials
 cannot be combined.
 
 Sensitive administrative writes require password verification on the current
-live access credential within five minutes. Rotation clears the proof. A client
+live access credential within five minutes. Each administrative mutation
+rechecks the session, password proof and current permission after taking the writer lock. Rotation clears the proof. A client
 receiving `STEP_UP_REQUIRED` can prompt for the password and submit it to the
 matching step-up route. Verify the intended mutation before resubmitting it.
 The only response containing an invitation credential is the authorized invite

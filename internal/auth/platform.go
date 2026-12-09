@@ -144,3 +144,19 @@ func insertOperator(ctx context.Context, tx *sql.Tx, id, email, passwordHash str
 	}
 	return nil
 }
+
+// AuthorizePlatformWriteTx takes the writer lock before checking the live
+// account, current role, access hash and age of the session's password proof.
+func (s *Service) AuthorizePlatformWriteTx(ctx context.Context, tx *sql.Tx, actor AuthenticatedPrincipal, permission string) (identity.PlatformScope, error) {
+	if err := lockOperatorWrites(ctx, tx); err != nil {
+		return identity.PlatformScope{}, err
+	}
+	scope, err := s.resolvePlatformScope(ctx, tx, actor, platformPasswordProofLifetime)
+	if err != nil {
+		return identity.PlatformScope{}, err
+	}
+	if !scope.HasPermission(permission) {
+		return identity.PlatformScope{}, ErrPlatformAccessDenied
+	}
+	return scope, nil
+}

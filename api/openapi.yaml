@@ -177,7 +177,10 @@ paths:
       security:
       - bearerAuth: []
       - browserAccess: []
+        browserRefresh: []
       parameters:
+      - $ref: '#/components/parameters/BrowserOrigin'
+      - $ref: '#/components/parameters/BrowserCSRF'
       - $ref: '#/components/parameters/Project'
       requestBody:
         required: true
@@ -244,7 +247,10 @@ paths:
       security:
       - bearerAuth: []
       - browserAccess: []
+        browserRefresh: []
       parameters:
+      - $ref: '#/components/parameters/BrowserOrigin'
+      - $ref: '#/components/parameters/BrowserCSRF'
       - $ref: '#/components/parameters/Project'
       - $ref: '#/components/parameters/Collection'
       requestBody:
@@ -318,7 +324,10 @@ paths:
       security:
       - bearerAuth: []
       - browserAccess: []
+        browserRefresh: []
       parameters:
+      - $ref: '#/components/parameters/BrowserOrigin'
+      - $ref: '#/components/parameters/BrowserCSRF'
       - $ref: '#/components/parameters/Project'
       - $ref: '#/components/parameters/Collection'
       - $ref: '#/components/parameters/Record'
@@ -363,7 +372,10 @@ paths:
       security:
       - bearerAuth: []
       - browserAccess: []
+        browserRefresh: []
       parameters:
+      - $ref: '#/components/parameters/BrowserOrigin'
+      - $ref: '#/components/parameters/BrowserCSRF'
       - $ref: '#/components/parameters/Project'
       - $ref: '#/components/parameters/Collection'
       - $ref: '#/components/parameters/Record'
@@ -643,7 +655,7 @@ paths:
   "/v1/auth/browser/operator/refresh":
     "post":
       "operationId": "browserOperatorRefresh"
-      "security": [{"browserRefresh": []}]
+      "security": [{"browserAccess": [], "browserRefresh": []}]
       "parameters": [{"name": "Origin", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
       "responses":
         "200":
@@ -673,7 +685,7 @@ paths:
   "/v1/auth/browser/operator/logout":
     "post":
       "operationId": "browserOperatorLogout"
-      "security": [{"browserRefresh": []}]
+      "security": [{"browserAccess": [], "browserRefresh": []}]
       "parameters": [{"name": "Origin", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
       "responses":
         "204":
@@ -699,7 +711,7 @@ paths:
   "/v1/auth/browser/operator/step-up":
     "post":
       "operationId": "browserOperatorStepUp"
-      "security": [{"browserAccess": []}]
+      "security": [{"browserAccess": [], "browserRefresh": []}]
       "parameters": [{"name": "Origin", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
       "requestBody":
         "required": true
@@ -767,7 +779,7 @@ paths:
   "/v1/projects/{project_id}/auth/browser/session/refresh":
     "post":
       "operationId": "browserUserRefresh"
-      "security": [{"browserRefresh": []}]
+      "security": [{"browserAccess": [], "browserRefresh": []}]
       "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "Origin", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
       "responses":
         "200":
@@ -797,7 +809,7 @@ paths:
   "/v1/projects/{project_id}/auth/browser/session/logout":
     "post":
       "operationId": "browserUserLogout"
-      "security": [{"browserRefresh": []}]
+      "security": [{"browserAccess": [], "browserRefresh": []}]
       "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "Origin", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
       "responses":
         "204":
@@ -823,7 +835,7 @@ paths:
   "/v1/projects/{project_id}/auth/browser/session/step-up":
     "post":
       "operationId": "browserUserStepUp"
-      "security": [{"browserAccess": []}]
+      "security": [{"browserAccess": [], "browserRefresh": []}]
       "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "Origin", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
       "requestBody":
         "required": true
@@ -884,7 +896,7 @@ paths:
           "$ref": "#/components/responses/Unavailable"
     "post":
       "operationId": "createProject"
-      "security": [{"bearerAuth": []}, {"browserAccess": []}]
+      "security": [{"bearerAuth": []}, {"browserAccess": [], "browserRefresh": []}]
       "parameters": [{"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
       "requestBody":
         "required": true
@@ -920,7 +932,7 @@ paths:
   "/v1/projects/{project_id}/adopt-starter":
     "post":
       "operationId": "adoptStarter"
-      "security": [{"bearerAuth": []}, {"browserAccess": []}]
+      "security": [{"bearerAuth": []}, {"browserAccess": [], "browserRefresh": []}]
       "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
       "responses":
         "200":
@@ -980,7 +992,7 @@ paths:
   "/v1/projects/{project_id}/invitations":
     "post":
       "operationId": "inviteUser"
-      "security": [{"bearerAuth": []}, {"browserAccess": []}]
+      "security": [{"bearerAuth": []}, {"browserAccess": [], "browserRefresh": []}]
       "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
       "requestBody":
         "required": true
@@ -1048,7 +1060,7 @@ paths:
   "/v1/projects/{project_id}/users/{user_id}/disable":
     "post":
       "operationId": "disableUser"
-      "security": [{"bearerAuth": []}, {"browserAccess": []}]
+      "security": [{"bearerAuth": []}, {"browserAccess": [], "browserRefresh": []}]
       "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "user_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
       "responses":
         "204":
@@ -1104,7 +1116,7 @@ paths:
   "/v1/projects/{project_id}/memberships/grant":
     "post":
       "operationId": "grantRole"
-      "security": [{"bearerAuth": []}, {"browserAccess": []}]
+      "security": [{"bearerAuth": []}, {"browserAccess": [], "browserRefresh": []}]
       "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
       "requestBody":
         "required": true
@@ -1136,7 +1148,7 @@ paths:
   "/v1/projects/{project_id}/memberships/revoke":
     "post":
       "operationId": "revokeRole"
-      "security": [{"bearerAuth": []}, {"browserAccess": []}]
+      "security": [{"bearerAuth": []}, {"browserAccess": [], "browserRefresh": []}]
       "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
       "requestBody":
         "required": true
@@ -1198,7 +1210,7 @@ paths:
   "/v1/projects/{project_id}/sessions/{session_id}/revoke":
     "post":
       "operationId": "revokeSession"
-      "security": [{"bearerAuth": []}, {"browserAccess": []}]
+      "security": [{"bearerAuth": []}, {"browserAccess": [], "browserRefresh": []}]
       "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "session_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
       "responses":
         "204":
@@ -1253,7 +1265,7 @@ paths:
           "$ref": "#/components/responses/Unavailable"
     "put":
       "operationId": "replacePolicy"
-      "security": [{"bearerAuth": []}, {"browserAccess": []}]
+      "security": [{"bearerAuth": []}, {"browserAccess": [], "browserRefresh": []}]
       "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "action", "in": "path", "required": true, "schema": {"enum": ["record.read", "record.write", "record.delete"]}}, {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
       "requestBody":
         "required": true
@@ -1289,7 +1301,7 @@ paths:
   "/v1/projects/{project_id}/collections/{id}/policies/{action}/preview":
     "post":
       "operationId": "previewPolicy"
-      "security": [{"bearerAuth": []}, {"browserAccess": []}]
+      "security": [{"bearerAuth": []}, {"browserAccess": [], "browserRefresh": []}]
       "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "action", "in": "path", "required": true, "schema": {"enum": ["record.read", "record.write", "record.delete"]}}, {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
       "requestBody":
         "required": true
@@ -1393,6 +1405,8 @@ components:
       scheme: bearer
       bearerFormat: Opaque access token
   parameters:
+    BrowserOrigin: {in: header, name: Origin, required: false, schema: {type: string}, description: Required for cookie mutations.}
+    BrowserCSRF: {in: header, name: X-Nucleus-CSRF, required: false, schema: {type: string}, description: Required for cookie mutations.}
     Project:
       name: project_id
       in: path
@@ -1923,7 +1937,7 @@ components:
     "SessionCSRF":
       "type": "object"
       "additionalProperties": false
-      "required": ["csrf_token"]
+      "required": ["csrf_token", "access_current"]
       "properties":
         "csrf_token":
           "type": "string"
@@ -1931,6 +1945,8 @@ components:
         "session_id":
           "type": "string"
           "minLength": 1
+        "access_current":
+          "type": "boolean"
     "BrowserSession":
       "type": "object"
       "additionalProperties": false

@@ -21,20 +21,20 @@ var (
 // AssignRole supports the existing internal role-ID callers. Public project
 // administration grants only allowlisted canonical names via GrantRoleByName.
 func (s *Service) AssignRole(ctx context.Context, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleID string) error {
-	return s.grantRole(ctx, scope, principalType, principalID, roleID, false)
+	return s.grantRole(ctx, nil, scope, principalType, principalID, roleID, false)
 }
 
-func (s *Service) GrantRoleByName(ctx context.Context, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleName string) error {
-	return s.grantRole(ctx, scope, principalType, principalID, roleName, true)
+func (s *Service) GrantRoleByName(ctx context.Context, actor *AuthenticatedPrincipal, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleName string) error {
+	return s.grantRole(ctx, actor, scope, principalType, principalID, roleName, true)
 }
 
-func (s *Service) grantRole(ctx context.Context, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleKey string, byName bool) error {
+func (s *Service) grantRole(ctx context.Context, actor *AuthenticatedPrincipal, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleKey string, byName bool) error {
 	// Installation operators acquire project ownership only through project
 	// creation or adoption.
 	if principalType != identity.PrincipalUser {
 		return ErrProjectAccessDenied
 	}
-	return s.manageProject(ctx, scope, "membership.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
+	return s.manageProject(ctx, actor, scope, "membership.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
 		projectID := current.ProjectID()
 		const selectRole = `SELECT id,name,
 			CASE WHEN length(CAST(permissions_json AS BLOB)) <= ?1 THEN permissions_json END
@@ -98,8 +98,8 @@ func (s *Service) grantRole(ctx context.Context, scope identity.ProjectScope, pr
 	})
 }
 
-func (s *Service) RevokeRoleByName(ctx context.Context, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleName string) error {
-	return s.manageProject(ctx, scope, "membership.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
+func (s *Service) RevokeRoleByName(ctx context.Context, actor *AuthenticatedPrincipal, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleName string) error {
+	return s.manageProject(ctx, actor, scope, "membership.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
 		if roleName == identity.ProjectOwnerRoleName || principalType == identity.PrincipalOperator {
 			if err := requireProjectOwner(ctx, tx, current); err != nil {
 				return err
@@ -122,8 +122,8 @@ func (s *Service) RevokeRoleByName(ctx context.Context, scope identity.ProjectSc
 
 // DisableUser disables a project user and revokes all of their sessions in
 // the same transaction. A disabled pending user cannot accept an invitation.
-func (s *Service) DisableUser(ctx context.Context, scope identity.ProjectScope, userID string) error {
-	return s.manageProject(ctx, scope, "user.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
+func (s *Service) DisableUser(ctx context.Context, actor *AuthenticatedPrincipal, scope identity.ProjectScope, userID string) error {
+	return s.manageProject(ctx, actor, scope, "user.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
 		projectID := current.ProjectID()
 		targetOwner, err := hasProjectOwner(ctx, tx, projectID, identity.PrincipalUser, userID, false)
 		if err != nil {
@@ -150,8 +150,8 @@ func (s *Service) DisableUser(ctx context.Context, scope identity.ProjectScope, 
 	})
 }
 
-func (s *Service) RevokeProjectSession(ctx context.Context, scope identity.ProjectScope, sessionID string) error {
-	return s.manageProject(ctx, scope, "user.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
+func (s *Service) RevokeProjectSession(ctx context.Context, actor *AuthenticatedPrincipal, scope identity.ProjectScope, sessionID string) error {
+	return s.manageProject(ctx, actor, scope, "user.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
 		if err := updateProjectTarget(ctx, tx, "revoke project session", `UPDATE sessions SET revoked_at = ?
 			WHERE project_id = ? AND principal_type = 'user' AND id = ? AND revoked_at IS NULL`,
 			formatAuthTime(s.now()), current.ProjectID(), sessionID); err != nil {
@@ -176,7 +176,7 @@ func updateProjectTarget(ctx context.Context, tx *sql.Tx, operation, query strin
 	return nil
 }
 
-func (s *Service) manageProject(ctx context.Context, scope identity.ProjectScope, permission string, mutate func(*sql.Tx, identity.ProjectScope) error) error {
+func (s *Service) manageProject(ctx context.Context, actor *AuthenticatedPrincipal, scope identity.ProjectScope, permission string, mutate func(*sql.Tx, identity.ProjectScope) error) error {
 	if s == nil || s.db == nil || !scope.Valid() || !scope.HasPermission(permission) {
 		return ErrProjectAccessDenied
 	}
@@ -189,6 +189,14 @@ func (s *Service) manageProject(ctx context.Context, scope identity.ProjectScope
 		return err
 	}
 
+	if actor != nil {
+		if actor.Principal() != scope.Principal() || (actor.ProjectID() != "" && actor.ProjectID() != scope.ProjectID()) {
+			return ErrProjectAccessDenied
+		}
+		if err := s.RequireRecentPasswordTx(ctx, tx, *actor); err != nil {
+			return err
+		}
+	}
 	current, err := RequireProjectPermissionTx(ctx, tx, scope, permission)
 	if err != nil {
 		return err

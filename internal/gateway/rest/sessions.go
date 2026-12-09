@@ -79,7 +79,8 @@ func clearSession(w http.ResponseWriter) {
 	}
 }
 func (h *Handler) csrf(w http.ResponseWriter, r request) error {
-	token := sessionCSRF(cookieValue(r.Request, accessCookie), cookieValue(r.Request, refreshCookie))
+	access, refresh := cookieValue(r.Request, accessCookie), cookieValue(r.Request, refreshCookie)
+	token := sessionCSRF(access, refresh)
 	if token == "" {
 		var nonce [32]byte
 		if _, err := rand.Read(nonce[:]); err != nil {
@@ -88,11 +89,12 @@ func (h *Handler) csrf(w http.ResponseWriter, r request) error {
 		token = base64.RawURLEncoding.EncodeToString(nonce[:])
 		setCookie(w, preauthCookie, token, time.Now().Add(10*time.Minute), 600)
 	}
-	reply := map[string]string{"csrf_token": token}
-	if access := cookieValue(r.Request, accessCookie); access != "" {
-		principal, err := h.auth.ValidateAccess(r.Context(), access)
+	reply := map[string]any{"csrf_token": token, "access_current": false}
+	if access != "" && refresh != "" {
+		id, current, err := h.auth.ProbeBrowserSession(r.Context(), access, refresh)
 		if err == nil {
-			reply["session_id"] = principal.SessionID()
+			reply["session_id"] = id
+			reply["access_current"] = current
 		} else if !errors.Is(err, auth.ErrInvalidCredentials) {
 			return err
 		}

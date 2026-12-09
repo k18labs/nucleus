@@ -176,9 +176,8 @@ func (cfg Config) validate() error {
 	if err := validateListen("server.grpc_listen", cfg.Server.GRPCListen); err != nil {
 		return err
 	}
-	publicURL, err := url.ParseRequestURI(cfg.Server.PublicURL)
-	if err != nil || publicURL.Host == "" || publicURL.User != nil || publicURL.RawQuery != "" || publicURL.Fragment != "" || (publicURL.Path != "" && publicURL.Path != "/") || (publicURL.Scheme != "http" && publicURL.Scheme != "https") {
-		return fmt.Errorf("validate config: server.public_url must be an HTTP(S) origin")
+	if _, err := cfg.Server.PublicOrigin(); err != nil {
+		return err
 	}
 	if _, err := cfg.Server.ListenerTLS(cfg.Server.Listen); err != nil {
 		return err

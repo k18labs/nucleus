@@ -25,7 +25,18 @@ type contractResponse struct {
 	Content map[string]struct{ Schema contractSchema }
 }
 
+type contractParameter struct {
+	Ref      string `yaml:"$ref"`
+	Name     string
+	In       string
+	Required bool
+	Schema   struct {
+		ContentSchema contractSchema `yaml:"contentSchema"`
+	}
+}
+
 type contractOperation struct {
+	Parameters  []contractParameter
 	Security    []map[string][]string
 	Responses   map[string]contractResponse
 	RequestBody contractResponse `yaml:"requestBody"`
@@ -37,11 +48,7 @@ type contract struct {
 	Paths      map[string]map[string]contractOperation
 	Components struct {
 		Responses  map[string]contractResponse
-		Parameters map[string]struct {
-			Schema struct {
-				ContentSchema contractSchema `yaml:"contentSchema"`
-			}
-		}
+		Parameters map[string]contractParameter
 	}
 }
 
@@ -273,5 +280,71 @@ func TestOpenAPIFilterOperandsMatchHandler(t *testing.T) {
 			}
 			f.call("GET", path+"?filter="+base64.RawURLEncoding.EncodeToString([]byte(tc.raw)), "", nil, want, code)
 		})
+	}
+}
+
+func TestOpenAPIBrowserMutationCredentialsAndHeaders(t *testing.T) {
+	c := loadContract(t)
+	const base = "/v1/projects/{project_id}"
+	type operation struct{ method, path string }
+	shared := []operation{
+		{"post", "/v1/projects"}, {"post", base + "/adopt-starter"}, {"post", base + "/invitations"},
+		{"post", base + "/users/{user_id}/disable"}, {"post", base + "/sessions/{session_id}/revoke"},
+		{"post", base + "/memberships/grant"}, {"post", base + "/memberships/revoke"},
+		{"put", base + "/collections/{id}/policies/{action}"}, {"post", base + "/collections/{id}/policies/{action}/preview"},
+		{"post", base + "/collections"}, {"post", base + "/collections/{id}/records"},
+		{"patch", base + "/collections/{id}/records/{record_id}"}, {"delete", base + "/collections/{id}/records/{record_id}"},
+	}
+	check := func(id operation, bearer, login bool) {
+		t.Helper()
+		op := c.Paths[id.path][id.method]
+		hasBearer, hasCookies := false, false
+		for _, scheme := range op.Security {
+			_, b := scheme["bearerAuth"]
+			_, a := scheme["browserAccess"]
+			_, r := scheme["browserRefresh"]
+			_, l := scheme["browserLogin"]
+			switch {
+			case b && len(scheme) == 1:
+				hasBearer = true
+			case !login && a && r && len(scheme) == 2:
+				hasCookies = true
+			case login && l && len(scheme) == 1:
+				hasCookies = true
+			default:
+				t.Fatalf("%s %s declared incomplete credential group %v", id.method, id.path, scheme)
+			}
+		}
+		if hasBearer != bearer || !hasCookies {
+			t.Fatalf("missing security alternative on %v", id)
+		}
+		headers := map[string]bool{}
+		for _, p := range op.Parameters {
+			if p.Ref != "" {
+				p = c.Components.Parameters[strings.TrimPrefix(p.Ref, "#/components/parameters/")]
+			}
+			if p.In == "header" {
+				headers[p.Name] = p.Required
+			}
+		}
+		for _, name := range []string{"Origin", "X-Nucleus-CSRF"} {
+			required, ok := headers[name]
+			if !ok || required == bearer {
+				t.Fatalf("%v: missing/incorrect header %s", id, name)
+			}
+		}
+	}
+	for _, id := range shared {
+		check(id, true, false)
+	}
+	for _, root := range []string{"/v1/auth/browser/operator", base + "/auth/browser/session"} {
+		login := root
+		if root == "/v1/auth/browser/operator" {
+			login += "/session"
+		}
+		check(operation{"post", login}, false, true)
+		for _, suffix := range []string{"/logout", "/step-up", "/refresh"} {
+			check(operation{"post", root + suffix}, false, false)
+		}
 	}
 }

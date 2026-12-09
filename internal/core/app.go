@@ -143,6 +143,10 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	if cfg.Limits.RequestBytes <= 0 {
 		return nil, fmt.Errorf("request byte limit must be positive")
 	}
+	publicOrigin, err := cfg.Server.PublicOrigin()
+	if err != nil {
+		return nil, err
+	}
 	tlsConfig, err := cfg.Server.ListenerTLS(cfg.Server.Listen)
 	if err != nil {
 		return nil, err
@@ -190,7 +194,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		return nil, err
 	}
 	administration := admin.NewService(db, authService)
-	api := rest.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, administration, cfg.Server.PublicURL)
+	api := rest.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, administration, publicOrigin)
 	listener, err := listen(cfg.Server.Listen, tlsConfig)
 	if err != nil {
 		return nil, err
@@ -203,7 +207,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	if tlsConfig != nil {
 		listener = tls.NewListener(listener, tlsConfig)
 	}
-	grpcServer := grpcapi.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, grpcTLS, logger, administration, cfg.Server.PublicURL)
+	grpcServer := grpcapi.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, grpcTLS, logger, administration, publicOrigin)
 	app := &App{
 		listener:     listener,
 		grpcListener: grpcListener,

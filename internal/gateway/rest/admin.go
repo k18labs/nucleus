@@ -77,14 +77,14 @@ func (h *Handler) createProject(w http.ResponseWriter, r request) error {
 	if err != nil {
 		return err
 	}
-	p, err := h.admin.CreateProject(r.Context(), r.platform, body["name"], body["slug"])
+	p, err := h.admin.ForSession(r.principal).CreateProject(r.Context(), r.platform, body["name"], body["slug"])
 	return send(w, 201, p, err)
 }
 func (h *Handler) adopt(w http.ResponseWriter, r request) error {
 	if err := emptyBody(r.body); err != nil {
 		return err
 	}
-	p, err := h.admin.AdoptStarter(r.Context(), r.platform, r.PathValue("project_id"))
+	p, err := h.admin.ForSession(r.principal).AdoptStarter(r.Context(), r.platform, r.PathValue("project_id"))
 	return send(w, 200, p, err)
 }
 func (h *Handler) invite(w http.ResponseWriter, r request) error {
@@ -92,7 +92,7 @@ func (h *Handler) invite(w http.ResponseWriter, r request) error {
 	if err != nil {
 		return err
 	}
-	c, err := h.admin.CreateInvitation(r.Context(), r.scope, b["email"])
+	c, err := h.admin.ForSession(r.principal).CreateInvitation(r.Context(), r.scope, b["email"])
 	if err != nil {
 		return err
 	}
@@ -110,13 +110,13 @@ func (h *Handler) disable(w http.ResponseWriter, r request) error {
 	if err := emptyBody(r.body); err != nil {
 		return err
 	}
-	return done(w, h.admin.DisableUser(r.Context(), r.scope, r.PathValue("user_id")))
+	return done(w, h.admin.ForSession(r.principal).DisableUser(r.Context(), r.scope, r.PathValue("user_id")))
 }
 func (h *Handler) revokeSession(w http.ResponseWriter, r request) error {
 	if err := emptyBody(r.body); err != nil {
 		return err
 	}
-	return done(w, h.admin.RevokeSession(r.Context(), r.scope, r.PathValue("session_id")))
+	return done(w, h.admin.ForSession(r.principal).RevokeSession(r.Context(), r.scope, r.PathValue("session_id")))
 }
 func (h *Handler) role(grant bool) endpoint {
 	return func(w http.ResponseWriter, r request) error {
@@ -124,9 +124,10 @@ func (h *Handler) role(grant bool) endpoint {
 		if err != nil {
 			return err
 		}
-		op := h.admin.RevokeRole
+		writer := h.admin.ForSession(r.principal)
+		op := writer.RevokeRole
 		if grant {
-			op = h.admin.GrantRole
+			op = writer.GrantRole
 		}
 		return done(w, op(r.Context(), r.scope, identity.PrincipalType(b["principal_type"]), b["principal_id"], b["role_name"]))
 	}

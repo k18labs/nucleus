@@ -16,7 +16,8 @@ func TestBrowserLoginAndSessionGuards(t *testing.T) {
 		t.Fatalf("bootstrap status %d", csrf.Code)
 	}
 	var reply struct {
-		Token string `json:"csrf_token"`
+		Token     string `json:"csrf_token"`
+		SessionID string `json:"session_id"`
 	}
 	if err := json.Unmarshal(csrf.Body.Bytes(), &reply); err != nil || reply.Token == "" {
 		t.Fatal("missing bootstrap token")
@@ -52,6 +53,18 @@ func TestBrowserLoginAndSessionGuards(t *testing.T) {
 		t.Fatal("missing session CSRF token")
 	}
 	headers["Cookie"] = strings.Join(jar, "; ")
+	probe := func(id string, current bool) {
+		t.Helper()
+		info := f.call("GET", "/v1/auth/browser/csrf", "", headers, 200, "")
+		expected := any(id)
+		if id == "" {
+			expected = nil
+		}
+		if info["session_id"] != expected || info["access_current"] != current {
+			t.Fatalf("incorrect browser session probe: session present=%t, current=%v", info["session_id"] != nil, info["access_current"])
+		}
+	}
+	probe(reply.SessionID, true)
 	for _, op := range []string{"refresh", "logout", "step-up"} {
 		f.call("POST", login+"/"+op, "{}", headers, 403, "PERMISSION_DENIED")
 	}
@@ -70,7 +83,37 @@ func TestBrowserLoginAndSessionGuards(t *testing.T) {
 	f.call("GET", projectPath+"/auth/me", "", headers, 401, "UNAUTHENTICATED")
 	delete(headers, "Authorization")
 	f.exec(`UPDATE sessions SET access_expires_at='2000-01-01T00:00:00.000000000Z' WHERE principal_id='reader'`)
+	probe(reply.SessionID, false)
 	f.call("POST", login+"/logout", "{}", headers, 204, "")
+	probe("", false)
 	f.call("POST", login+"/logout", "{}", headers, 204, "")
 	f.call("GET", projectPath+"/auth/me", "", headers, 401, "UNAUTHENTICATED")
+}
+
+func TestBrowserLoginUsesCanonicalConfiguredOrigin(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Server.PublicURL = "https://Console.Example:443/"
+	app, err := Start(t.Context(), cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	f := restFixture{t: t, app: app}
+	csrf := f.request("GET", "/v1/auth/browser/csrf", "", nil)
+	var reply struct {
+		Token string `json:"csrf_token"`
+	}
+	if err := json.Unmarshal(csrf.Body.Bytes(), &reply); err != nil {
+		t.Fatal(err)
+	}
+	cookies := csrf.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatal("expected bootstrap cookie")
+	}
+	headers := map[string]string{"Origin": "https://Console.Example:443", "Cookie": cookies[0].Name + "=" + cookies[0].Value, "X-Nucleus-CSRF": reply.Token}
+	const login = "/v1/auth/browser/operator/session"
+	f.call("POST", login, operatorLogin, headers, 403, "PERMISSION_DENIED")
+	headers["Origin"] = "https://console.example"
+	// The canonical origin reaches password verification for the absent account.
+	f.call("POST", login, operatorLogin, headers, 401, "UNAUTHENTICATED")
 }

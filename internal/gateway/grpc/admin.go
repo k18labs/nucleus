@@ -45,14 +45,14 @@ func protoItems[T, R any](items []T, convert func(T) *R) []*R {
 }
 
 func (s *service) CreateProject(ctx context.Context, r *v1.CreateProjectRequest) (*v1.Project, error) {
-	p, err := s.admin.CreateProject(ctx, state(ctx).platform, r.Name, r.Slug)
+	p, err := s.admin.ForSession(state(ctx).principal).CreateProject(ctx, state(ctx).platform, r.Name, r.Slug)
 	if err != nil {
 		return nil, err
 	}
 	return projectMessage(p), nil
 }
 func (s *service) AdoptStarter(ctx context.Context, r *v1.ProjectRequest) (*v1.Project, error) {
-	p, err := s.admin.AdoptStarter(ctx, state(ctx).platform, r.ProjectId)
+	p, err := s.admin.ForSession(state(ctx).principal).AdoptStarter(ctx, state(ctx).platform, r.ProjectId)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +62,7 @@ func (s *service) CreateInvitation(ctx context.Context, r *v1.InviteRequest) (*v
 	if r.Email == "" {
 		return nil, database.ErrInvalid
 	}
-	c, err := s.admin.CreateInvitation(ctx, state(ctx).scope, r.Email)
+	c, err := s.admin.ForSession(state(ctx).principal).CreateInvitation(ctx, state(ctx).scope, r.Email)
 	if err != nil {
 		return nil, err
 	}
@@ -72,13 +72,13 @@ func (s *service) DisableUser(ctx context.Context, r *v1.UserRequest) (*emptypb.
 	if r.UserId == "" {
 		return nil, database.ErrInvalid
 	}
-	return empty(s.admin.DisableUser(ctx, state(ctx).scope, r.UserId))
+	return empty(s.admin.ForSession(state(ctx).principal).DisableUser(ctx, state(ctx).scope, r.UserId))
 }
 func (s *service) RevokeSession(ctx context.Context, r *v1.SessionRequest) (*emptypb.Empty, error) {
 	if r.SessionId == "" {
 		return nil, database.ErrInvalid
 	}
-	return empty(s.admin.RevokeSession(ctx, state(ctx).scope, r.SessionId))
+	return empty(s.admin.ForSession(state(ctx).principal).RevokeSession(ctx, state(ctx).scope, r.SessionId))
 }
 func (s *service) GrantRole(ctx context.Context, r *v1.RoleRequest) (*emptypb.Empty, error) {
 	return s.manageRole(ctx, r, true)
@@ -90,9 +90,10 @@ func (s *service) manageRole(ctx context.Context, r *v1.RoleRequest, grant bool)
 	if r.PrincipalId == "" || r.PrincipalType == "" || r.RoleName == "" {
 		return nil, database.ErrInvalid
 	}
-	op := s.admin.RevokeRole
+	writer := s.admin.ForSession(state(ctx).principal)
+	op := writer.RevokeRole
 	if grant {
-		op = s.admin.GrantRole
+		op = writer.GrantRole
 	}
 	return empty(op(ctx, state(ctx).scope, identity.PrincipalType(r.PrincipalType), r.PrincipalId, r.RoleName))
 }

@@ -47,12 +47,14 @@ checks the header and cookie in constant time and replaces the pre-session
 cookie. The authenticated CSRF token uses HMAC-SHA-256 keyed by the random
 refresh credential over a domain-separated access credential. The tokens
 rotate together. The CSRF endpoint recovers the token for a newly opened tab
-and reports the non-secret session ID when access remains valid. Same-origin
+and reports the non-secret session ID for a current, renewable credential pair.
+The separate `access_current` flag indicates whether access has expired. Same-origin
 read restrictions and the absence of CORS protect the response.
 
 Refresh clients take a Web Lock shared by all tabs on the origin, fetch the CSRF
 state inside the lock and check the session ID. A tab whose credential was
-already refreshed reuses the new CSRF state. A change of account requires a new
+already refreshed reuses the new CSRF state when access remains valid. A
+sleeping tab can refresh the newer credential pair again after access expires. A change of account requires a new
 sign-in flow. Application mutations are never automatically replayed.
 
 Project, membership, user, session and audit lists use authenticated, encrypted

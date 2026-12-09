@@ -27,26 +27,51 @@ type Service struct {
 	auth     *auth.Service
 }
 
+// SessionWrites binds sensitive writes to the access credential that authenticated
+// this request. It is immutable and may be shared only within that session.
+type SessionWrites struct {
+	service *Service
+	actor   *auth.AuthenticatedPrincipal
+}
+
+func (s *Service) ForSession(actor auth.AuthenticatedPrincipal) SessionWrites {
+	return SessionWrites{s, &actor}
+}
+
 func NewService(db *sql.DB, login *auth.Service) *Service {
 	return &Service{db: db, projects: projects.NewSQLiteRepository(db), audit: audit.NewRepository(db), auth: login}
 }
 
-// CreateProject gives only the authenticated creator an owner membership.
+// CreateProject gives the trusted caller's principal an owner membership.
+// Transport callers use ForSession to revalidate authorization in the transaction.
 func (s *Service) CreateProject(ctx context.Context, scope identity.PlatformScope, name, slug string) (projects.Project, error) {
+	return (SessionWrites{service: s}).CreateProject(ctx, scope, name, slug)
+}
+
+func (w SessionWrites) CreateProject(ctx context.Context, scope identity.PlatformScope, name, slug string) (projects.Project, error) {
 	if !scope.HasPermission(identity.PlatformPermissionProjectCreate) {
 		return projects.Project{}, ErrDenied
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := w.service.db.BeginTx(ctx, nil)
 	if err != nil {
 		return projects.Project{}, fmt.Errorf("begin project creation: %w", err)
 	}
 	defer tx.Rollback()
+	if w.actor != nil {
+		if scope.Principal() != w.actor.Principal() {
+			return projects.Project{}, ErrDenied
+		}
+		scope, err = w.service.auth.AuthorizePlatformWriteTx(ctx, tx, *w.actor, identity.PlatformPermissionProjectCreate)
+		if err != nil {
+			return projects.Project{}, err
+		}
+	}
 
 	project, err := projects.CreateTx(ctx, tx, name, slug)
 	if err != nil {
 		return projects.Project{}, err
 	}
-	if err := s.establishOwnership(ctx, tx, scope, project.ID, "project.create"); err != nil {
+	if err := w.service.establishOwnership(ctx, tx, scope, project.ID, "project.create"); err != nil {
 		return projects.Project{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -68,14 +93,27 @@ func (s *Service) ListProjects(ctx context.Context, authenticated auth.Authentic
 // AdoptStarter claims the reserved project under the same write lock used to
 // set up ownership. It cannot assign an operator to an ordinary project.
 func (s *Service) AdoptStarter(ctx context.Context, scope identity.PlatformScope, projectID string) (projects.Project, error) {
+	return (SessionWrites{service: s}).AdoptStarter(ctx, scope, projectID)
+}
+
+func (w SessionWrites) AdoptStarter(ctx context.Context, scope identity.PlatformScope, projectID string) (projects.Project, error) {
 	if !scope.HasPermission(identity.PlatformPermissionProjectAdopt) {
 		return projects.Project{}, ErrDenied
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := w.service.db.BeginTx(ctx, nil)
 	if err != nil {
 		return projects.Project{}, fmt.Errorf("begin starter adoption: %w", err)
 	}
 	defer tx.Rollback()
+	if w.actor != nil {
+		if scope.Principal() != w.actor.Principal() {
+			return projects.Project{}, ErrDenied
+		}
+		scope, err = w.service.auth.AuthorizePlatformWriteTx(ctx, tx, *w.actor, identity.PlatformPermissionProjectAdopt)
+		if err != nil {
+			return projects.Project{}, err
+		}
+	}
 
 	project, err := projects.ClaimStarterTx(ctx, tx, projectID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -84,7 +122,7 @@ func (s *Service) AdoptStarter(ctx context.Context, scope identity.PlatformScope
 	if err != nil {
 		return projects.Project{}, err
 	}
-	if err := s.establishOwnership(ctx, tx, scope, project.ID, "project.adopt"); err != nil {
+	if err := w.service.establishOwnership(ctx, tx, scope, project.ID, "project.adopt"); err != nil {
 		return projects.Project{}, err
 	}
 	if err := tx.Commit(); err != nil {
