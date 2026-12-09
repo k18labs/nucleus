@@ -129,6 +129,10 @@ type App struct {
 // Start validates the listener, exclusively opens and migrates the database,
 // wires local services, then opens the REST and gRPC listeners.
 func Start(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, error) {
+	return start(ctx, cfg, logger, gateway.NewLoginLimiter(time.Now))
+}
+
+func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter *gateway.LoginLimiter) (*App, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -184,7 +188,6 @@ func Start(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, e
 	if err != nil {
 		return nil, err
 	}
-	limiter := new(gateway.LoginLimiter)
 	api := rest.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes)
 	listener, err := listen(cfg.Server.Listen, tlsConfig)
 	if err != nil {

@@ -1,27 +1,22 @@
 package core
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"go.yaml.in/yaml/v3"
 )
 
 // Read the checked-in contract and validate actual response documents from
 // the SQLite-backed HTTP fixture, including every success response.
 type contractSchema struct {
-	Ref                  string `yaml:"$ref"`
-	Type                 any
-	Format               string
-	Required             []string
-	AdditionalProperties any `yaml:"additionalProperties"`
-	Properties           map[string]contractSchema
-	Items                *contractSchema
+	Ref string `yaml:"$ref"`
 }
 
 type contractResponse struct {
@@ -30,16 +25,22 @@ type contractResponse struct {
 }
 
 type contractOperation struct {
+	Security    []map[string][]string
 	Responses   map[string]contractResponse
 	RequestBody contractResponse `yaml:"requestBody"`
 }
 
 type contract struct {
+	compiler   *jsonschema.Compiler
 	OpenAPI    string
 	Paths      map[string]map[string]contractOperation
 	Components struct {
-		Responses map[string]contractResponse
-		Schemas   map[string]contractSchema
+		Responses  map[string]contractResponse
+		Parameters map[string]struct {
+			Schema struct {
+				ContentSchema contractSchema `yaml:"contentSchema"`
+			}
+		}
 	}
 }
 
@@ -56,84 +57,34 @@ func loadContract(t *testing.T) *contract {
 	if c.OpenAPI != "3.1.0" {
 		t.Fatal("expected OpenAPI 3.1.0")
 	}
+	var document map[string]any
+	if err := yaml.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	c.compiler = jsonschema.NewCompiler()
+	c.compiler.AssertFormat()
+	if err := c.compiler.AddResource("urn:nucleus:openapi", document); err != nil {
+		t.Fatal(err)
+	}
 	return &c
 }
 
-func (c *contract) check(t *testing.T, s contractSchema, v any) {
+func (c *contract) schema(t *testing.T, ref contractSchema) *jsonschema.Schema {
 	t.Helper()
-	if s.Ref != "" {
-		target, ok := c.Components.Schemas[strings.TrimPrefix(s.Ref, "#/components/schemas/")]
-		if !ok {
-			t.Fatalf("unknown schema %s", s.Ref)
-		}
-		c.check(t, target, v)
-		return
+	if ref.Ref == "" {
+		t.Fatal("expected a schema reference")
 	}
-	if union, ok := s.Type.([]any); ok {
-		for _, typ := range union {
-			if typ == "null" && v == nil {
-				return
-			}
-			if typ == "string" {
-				if _, ok := v.(string); ok {
-					return
-				}
-			}
-		}
-		t.Fatalf("invalid nullable value of type %T", v)
+	s, err := c.compiler.Compile("urn:nucleus:openapi" + ref.Ref)
+	if err != nil {
+		t.Fatal(err)
 	}
-	switch s.Type {
-	case "object":
-		obj, ok := v.(map[string]any)
-		if !ok {
-			t.Fatalf("expected object, got %T", v)
-		}
-		for _, key := range s.Required {
-			if _, ok := obj[key]; !ok {
-				t.Fatalf("missing required property %s", key)
-			}
-		}
-		if allowed, ok := s.AdditionalProperties.(bool); ok && !allowed {
-			for key := range obj {
-				if _, ok := s.Properties[key]; !ok {
-					t.Fatalf("unexpected response property %q", key)
-				}
-			}
-		}
-		for key, sub := range s.Properties {
-			if value, ok := obj[key]; ok {
-				c.check(t, sub, value)
-			}
-		}
-	case "array":
-		a, ok := v.([]any)
-		if !ok {
-			t.Fatalf("expected array, got %T", v)
-		}
-		if s.Items != nil {
-			for _, item := range a {
-				c.check(t, *s.Items, item)
-			}
-		}
-	case "string":
-		value, ok := v.(string)
-		if !ok {
-			t.Fatalf("expected string, got %T", v)
-		}
-		if s.Format == "date-time" {
-			if _, err := time.Parse(time.RFC3339Nano, value); err != nil {
-				t.Fatal(err)
-			}
-		}
-	case "integer":
-		n, ok := v.(float64)
-		if !ok || n != float64(int64(n)) {
-			t.Fatalf("expected integer, got %T", v)
-		}
-	case "boolean":
-		if _, ok := v.(bool); !ok {
-			t.Fatalf("expected boolean, got %T", v)
-		}
+	return s
+}
+
+func (c *contract) check(t *testing.T, ref contractSchema, value any) {
+	t.Helper()
+	if err := c.schema(t, ref).Validate(value); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -242,10 +193,62 @@ func TestOpenAPIResponsesMatchServedRoutes(t *testing.T) {
 	call("DELETE", record, "", map[string]string{"If-Match": `"2"`}, 204)
 	call("POST", base+"/auth/logout", "", nil, 204)
 	for path, ops := range c.Paths {
-		for method := range ops {
+		for method, op := range ops {
+			requiresBearer := !strings.HasPrefix(path, "/health/") && path != base+"/auth/login" && path != base+"/auth/refresh"
+			if requiresBearer && (len(op.Security) != 1 || op.Security[0]["bearerAuth"] == nil || len(op.Security[0]) != 1) {
+				t.Errorf("%s %s must declare bearer authentication", method, path)
+			}
 			if method != "parameters" && !checked[strings.ToUpper(method)+" "+path] {
 				t.Errorf("undemonstrated operation %s %s", method, path)
 			}
 		}
+	}
+}
+
+func TestOpenAPIFilterOperandsMatchHandler(t *testing.T) {
+	c := loadContract(t)
+	schema := c.schema(t, c.Components.Parameters["Filter"].Schema.ContentSchema)
+	f := newRESTFixture(t)
+	f.login()
+	f.grant()
+	col := f.call("POST", projectPath+"/collections", `{"name":"notes","schema":{"fields":{"n":{"type":"integer"}}}}`, nil, 201, "")
+	path := projectPath + "/collections/" + col["id"].(string) + "/records"
+	for _, tc := range []struct {
+		name, raw string
+		valid     bool
+	}{
+		{"constant", `{"op":"false"}`, true},
+		{"logical", `{"op":"and","children":[{"op":"not","children":[{"op":"false"}]},{"op":"or","children":[{"op":"true"}]}]}`, true},
+		{"literal", `{"op":"gt","field":"record.n","value":{"kind":"integer","integer":0}}`, true},
+		{"field comparison", `{"op":"neq","field":"record.n","compare_field":"record.n"}`, true},
+		{"membership", `{"op":"in","field":"record.n","values":[{"kind":"integer","integer":7}]}`, true},
+		{"constant operand", `{"op":"true","field":"record.n"}`, false},
+		{"empty logical", `{"op":"or","children":[]}`, false},
+		{"missing children", `{"op":"and"}`, false},
+		{"not arity", `{"op":"not","children":[{"op":"true"},{"op":"true"}]}`, false},
+		{"missing left", `{"op":"eq","value":{"kind":"integer","integer":1}}`, false},
+		{"missing right", `{"op":"eq","field":"record.n"}`, false},
+		{"two right operands", `{"op":"eq","field":"record.n","value":{"kind":"integer","integer":7},"compare_field":"record.n"}`, false},
+		{"invalid scalar", `{"op":"eq","field":"record.n","value":{"kind":"boolean","integer":1}}`, false},
+		{"ordered boolean", `{"op":"lt","field":"record.n","value":{"kind":"boolean","boolean":true}}`, false},
+		{"empty set", `{"op":"in","field":"record.n","values":[]}`, false},
+		{"oversized set", `{"op":"in","field":"record.n","values":[` + strings.Repeat(`{"kind":"integer","integer":1},`, 32) + `{"kind":"integer","integer":1}]}`, false},
+		{"principal field", `{"op":"eq","field":"record.n","compare_field":"principal.id"}`, false},
+		{"unsupported operator", `{"op":"regexp","field":"record.n"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var value any
+			if err := json.Unmarshal([]byte(tc.raw), &value); err != nil {
+				t.Fatal(err)
+			}
+			if err := schema.Validate(value); (err == nil) != tc.valid {
+				t.Fatalf("OpenAPI valid=%t, want %t: %v", err == nil, tc.valid, err)
+			}
+			want, code := 200, ""
+			if !tc.valid {
+				want, code = 400, "INVALID_ARGUMENT"
+			}
+			f.call("GET", path+"?filter="+base64.RawURLEncoding.EncodeToString([]byte(tc.raw)), "", nil, want, code)
+		})
 	}
 }

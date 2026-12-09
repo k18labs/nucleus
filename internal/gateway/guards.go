@@ -87,12 +87,17 @@ func (c *Cursors) Decode(token string, q PageQuery, now time.Time) (time.Time, s
 // LoginLimiter uses a shared fixed minute window. At capacity it rejects
 // unknown sources until the next window, preserving existing attempt counts.
 type LoginLimiter struct {
+	now    func() time.Time
 	mu     sync.Mutex
 	window int64
 	counts map[netip.Addr]uint8
 }
 
-func (l *LoginLimiter) Allow(peer string, now time.Time) bool {
+func NewLoginLimiter(now func() time.Time) *LoginLimiter {
+	return &LoginLimiter{now: now}
+}
+
+func (l *LoginLimiter) Allow(peer string) bool {
 	address, err := netip.ParseAddrPort(peer)
 	if err != nil {
 		return false
@@ -100,7 +105,11 @@ func (l *LoginLimiter) Allow(peer string, now time.Time) bool {
 	ip := address.Addr().Unmap().WithZone("")
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	minute := now.Unix() / 60
+	now := l.now
+	if now == nil {
+		now = time.Now
+	}
+	minute := now().Unix() / 60
 	if l.counts == nil || l.window != minute {
 		l.counts = make(map[netip.Addr]uint8)
 		l.window = minute

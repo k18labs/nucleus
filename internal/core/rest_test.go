@@ -5,12 +5,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k18labs/nucleus/internal/auth"
+	"github.com/k18labs/nucleus/internal/gateway"
 )
 
 const projectPath = "/v1/projects/alpha"
@@ -23,10 +26,14 @@ type restFixture struct {
 }
 
 func newRESTFixture(t *testing.T) *restFixture {
+	return newRESTFixtureWith(t, discardLogger(), func() time.Time { return time.Unix(59, 0) })
+}
+
+func newRESTFixtureWith(t *testing.T, logger *slog.Logger, now func() time.Time) *restFixture {
 	t.Helper()
 	cfg := testConfig(t)
 	cfg.Limits.RequestBytes = 1024
-	app, err := Start(context.Background(), cfg, discardLogger())
+	app, err := start(context.Background(), cfg, logger, gateway.NewLoginLimiter(now))
 	if err != nil {
 		t.Fatal(err)
 	}

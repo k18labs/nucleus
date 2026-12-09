@@ -1,0 +1,35 @@
+# Standalone REST and gRPC conformance
+
+Run `go test ./tests/conformance -count=1`. The suite starts the production service on temporary loopback listeners with a fresh SQLite file for each transport. It provisions two projects and drives the same operations across both adapters. Fixtures change permissions and membership between calls to verify fresh authorization.
+
+| Case | REST | gRPC |
+| --- | --- | --- |
+| Successful collection/record calls | 200, 201 or 204 | OK |
+| Undeclared record field | 400 INVALID_ARGUMENT | InvalidArgument |
+| Missing access credential | 401 UNAUTHENTICATED | Unauthenticated |
+| Membership without an applicable allow, or role missing the action | 403 PERMISSION_DENIED | PermissionDenied |
+| Foreign project, foreign collection, removed membership or missing record | 404 NOT_FOUND | NotFound |
+| Update using an old version | 412 ABORTED | Aborted |
+
+The suite checks request IDs on both transports. The core integration tests also exercise actual OpenAPI response documents, filter schema/handler agreement, session rotation, cursor interoperability, TLS and the shared login budget. The repository and service tests cover atomic reference changes, composite foreign keys, concurrent version checks, bounded scans and policy changes.
+
+## Measured development baseline
+
+The command below measures sequential authenticated reads and updates to one warm SQLite row containing a 1,024-byte text field. Each client and server runs in the Go benchmark process over loopback TCP. Each operation includes access validation, scope and policy lookup, SQLite work, serialization and client decoding. Setup, login and a warm-up call are outside the timer. A conditional update increments the version and the next operation uses the returned value.
+
+```console
+go test ./tests/conformance -run '^$' -bench '^BenchmarkRecord$' -benchtime=100x -count=3
+```
+
+Environment: Go 1.27.4, Windows amd64, AMD Ryzen 7 7800X3D, 8 logical processors, 63.6 GiB RAM, local NTFS on NVMe. SQLite used the application's WAL, foreign-key and five-second busy-timeout settings with the driver's default synchronous setting. One client issued one outstanding request. All four workloads completed successfully. Each column below is the arithmetic mean of one batch of 100 requests, in milliseconds per operation.
+
+| Transport and operation | Run 1 | Run 2 | Run 3 |
+| --- | ---: | ---: | ---: |
+| REST read | 0.507 | 0.507 | 0.427 |
+| REST update | 1.112 | 0.937 | 1.080 |
+| gRPC read | 0.732 | 0.528 | 2.817 |
+| gRPC update | 1.817 | 0.938 | 0.812 |
+
+The design specifies a Linux 4-vCPU, 8-GiB reference host and p95 read/write latency at 100 requests/s. Those measurements are outstanding. This run measured batch means only. Per-request percentiles, sustained throughput under load, CPU, RSS, cold/warm readiness and realtime delivery remain unmeasured. No production capacity or regression threshold has been established.
+
+The separate v0.2 Argon2id baseline measured median batch means of 30.74 ms for password hashing and 27.44 ms for verification on Windows amd64. Those timings cover the password primitive only. [Password benchmark methodology and ranges](../../docs/performance/v0.2-argon2id-baseline.md)

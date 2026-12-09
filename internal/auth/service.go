@@ -277,7 +277,7 @@ func (s *Service) ResolveProjectScope(ctx context.Context, authenticated Authent
 	var storedProject sql.NullString
 	var revokedAt sql.NullString
 	err = tx.QueryRowContext(ctx, `SELECT principal_id, principal_type, project_id, access_expires_at, revoked_at
-		FROM sessions WHERE id = ? AND access_hash = ?`, authenticated.sessionID, authenticated.accessHash[:]).
+		FROM sessions WHERE id = ? AND access_hash = ? AND project_id IS NULLIF(?, '')`, authenticated.sessionID, authenticated.accessHash[:], authenticated.projectID).
 		Scan(&principalID, &principalType, &storedProject, &accessExpires, &revokedAt)
 	if errors.Is(err, sql.ErrNoRows) || revokedAt.Valid {
 		return identity.ProjectScope{}, ErrInvalidCredentials
@@ -398,17 +398,17 @@ func (s *Service) refresh(ctx context.Context, rawToken, expectedProject string)
 	// Obtain SQLite's write lock before reading token state. A concurrent refresh
 	// then observes the first transaction's consumed marker instead of rotating
 	// the same credential twice.
-	if _, err := tx.ExecContext(ctx, `UPDATE session_refresh_tokens SET consumed_at = consumed_at WHERE token_hash = ?`, oldHash[:]); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE session_refresh_tokens SET consumed_at = consumed_at WHERE 0`); err != nil {
 		return Credentials{}, fmt.Errorf("serialize session refresh: %w", err)
 	}
 	var sessionID, familyID, principalID, principalType, expires string
 	var projectID sql.NullString
 	var consumedAt, revokedAt sql.NullString
 	var currentRefreshHash []byte
-	err = tx.QueryRowContext(ctx, `SELECT r.session_id, r.family_id, r.expires_at, r.consumed_at,
+	err = tx.QueryRowContext(ctx, `SELECT r.session_id, s.family_id, r.expires_at, r.consumed_at,
 		s.principal_id, s.principal_type, s.project_id, s.refresh_hash, s.revoked_at
 		FROM session_refresh_tokens r JOIN sessions s ON r.session_id = s.id
-		WHERE r.token_hash = ?`, oldHash[:]).Scan(&sessionID, &familyID, &expires, &consumedAt, &principalID, &principalType, &projectID, &currentRefreshHash, &revokedAt)
+		WHERE r.token_hash = ? AND r.family_id = s.family_id`, oldHash[:]).Scan(&sessionID, &familyID, &expires, &consumedAt, &principalID, &principalType, &projectID, &currentRefreshHash, &revokedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		if auditErr := s.appendRefreshAudit(ctx, tx, "", nil, "failure", "unknown"); auditErr != nil {
 			return Credentials{}, auditErr
@@ -425,7 +425,7 @@ func (s *Service) refresh(ctx context.Context, rawToken, expectedProject string)
 		return Credentials{}, ErrProjectAccessDenied
 	}
 	if consumedAt.Valid || string(currentRefreshHash) != string(oldHash[:]) {
-		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL`, formatAuthTime(s.now().UTC()), familyID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE family_id = ? AND project_id IS ? AND principal_type = ? AND principal_id = ? AND revoked_at IS NULL`, formatAuthTime(s.now().UTC()), familyID, projectID, principalType, principalID); err != nil {
 			return Credentials{}, fmt.Errorf("revoke replayed session family: %w", err)
 		}
 		if err := s.appendRefreshAudit(ctx, tx, nullableString(projectID), nil, "denied", sessionID); err != nil {
@@ -456,7 +456,7 @@ func (s *Service) refresh(ctx context.Context, rawToken, expectedProject string)
 		return Credentials{}, err
 	}
 	if !active {
-		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL`, formatAuthTime(now), familyID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE family_id = ? AND project_id IS ? AND principal_type = ? AND principal_id = ? AND revoked_at IS NULL`, formatAuthTime(now), familyID, projectID, principalType, principalID); err != nil {
 			return Credentials{}, fmt.Errorf("revoke inactive principal session family: %w", err)
 		}
 		if err := s.appendRefreshAudit(ctx, tx, nullableString(projectID), nil, "denied", sessionID); err != nil {
@@ -475,7 +475,7 @@ func (s *Service) refresh(ctx context.Context, rawToken, expectedProject string)
 	rotated.FamilyID = familyID
 	accessHash := rotated.accessHash
 	refreshHash := rotated.refreshHash
-	result, err := tx.ExecContext(ctx, `UPDATE session_refresh_tokens SET consumed_at = ? WHERE token_hash = ? AND consumed_at IS NULL`, formatAuthTime(now), oldHash[:])
+	result, err := tx.ExecContext(ctx, `UPDATE session_refresh_tokens SET consumed_at = ? WHERE token_hash = ? AND session_id = ? AND consumed_at IS NULL`, formatAuthTime(now), oldHash[:], sessionID)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("mark refresh token consumed: %w", err)
 	}
@@ -483,7 +483,7 @@ func (s *Service) refresh(ctx context.Context, rawToken, expectedProject string)
 	if err != nil || updated != 1 {
 		return Credentials{}, fmt.Errorf("mark refresh token consumed: expected one row, updated %d: %w", updated, err)
 	}
-	result, err = tx.ExecContext(ctx, `UPDATE sessions SET access_hash = ?, refresh_hash = ?, access_expires_at = ?, expires_at = ? WHERE id = ? AND revoked_at IS NULL`, accessHash[:], refreshHash[:], formatAuthTime(rotated.AccessExpiresAt), formatAuthTime(rotated.ExpiresAt), sessionID)
+	result, err = tx.ExecContext(ctx, `UPDATE sessions SET access_hash = ?, refresh_hash = ?, access_expires_at = ?, expires_at = ? WHERE id = ? AND project_id IS ? AND revoked_at IS NULL`, accessHash[:], refreshHash[:], formatAuthTime(rotated.AccessExpiresAt), formatAuthTime(rotated.ExpiresAt), sessionID, projectID)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("rotate session credentials: %w", err)
 	}
@@ -533,7 +533,7 @@ func (s *Service) Revoke(ctx context.Context, rawToken string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, formatAuthTime(s.now().UTC()), sessionID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE id = ? AND project_id IS ? AND revoked_at IS NULL`, formatAuthTime(s.now().UTC()), sessionID, projectID); err != nil {
 		return fmt.Errorf("revoke session: %w", err)
 	}
 	if projectID.Valid {
@@ -576,7 +576,7 @@ func (s *Service) DisableOperator(ctx context.Context, scope identity.PlatformSc
 	if updated != 1 {
 		return ErrOperatorNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE principal_type = 'operator' AND principal_id = ? AND revoked_at IS NULL`, formatAuthTime(s.now().UTC()), operatorID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE project_id IS NULL AND principal_type = 'operator' AND principal_id = ? AND revoked_at IS NULL`, formatAuthTime(s.now().UTC()), operatorID); err != nil {
 		return fmt.Errorf("revoke disabled operator sessions: %w", err)
 	}
 	requestID, err := newUUID()

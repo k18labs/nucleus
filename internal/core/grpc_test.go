@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,7 +108,9 @@ func TestGRPCProjectAuthAndRecords(t *testing.T) {
 }
 
 func TestGRPCWireGuards(t *testing.T) {
-	f := newRESTFixture(t)
+	var seconds atomic.Int64
+	seconds.Store(59)
+	f := newRESTFixtureWith(t, discardLogger(), func() time.Time { return time.Unix(seconds.Load(), 0) })
 	conn := grpcClient(t, f)
 	a := v1.NewAuthServiceClient(conn)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -135,6 +142,9 @@ func TestGRPCWireGuards(t *testing.T) {
 	}
 	_, err = a.Login(ctx, req)
 	requireCode(t, err, codes.ResourceExhausted)
+	seconds.Store(60)
+	_, err = a.Login(ctx, req)
+	requireCode(t, err, codes.Unauthenticated)
 }
 
 func TestGRPCPaginationAndExactJSON(t *testing.T) {
@@ -171,5 +181,66 @@ func TestGRPCPaginationAndExactJSON(t *testing.T) {
 	} {
 		_, err = d.ListRecords(ctx, req)
 		requireCode(t, err, codes.InvalidArgument)
+	}
+}
+
+func TestCredentialRPCTelemetryUsesVerifiedProject(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { file.Close() })
+	f := newRESTFixtureWith(t, slog.New(slog.NewJSONHandler(file, nil)), time.Now)
+	client := v1.NewAuthServiceClient(grpcClient(t, f))
+	own := &v1.ProjectRequest{ProjectId: "alpha"}
+	foreign := &v1.ProjectRequest{ProjectId: "beta"}
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("reader@example.test:a long test password"))
+	ctx := metadata.AppendToOutgoingContext(t.Context(), "authorization", basic)
+	_, err = client.Login(ctx, foreign)
+	requireCode(t, err, codes.Unauthenticated)
+	credentials, err := client.Login(ctx, own)
+	requireCode(t, err, codes.OK)
+	refresh := metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer "+credentials.RefreshToken)
+	_, err = client.Refresh(refresh, foreign)
+	requireCode(t, err, codes.NotFound)
+	rotated, err := client.Refresh(refresh, own)
+	requireCode(t, err, codes.OK)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{basic, credentials.AccessToken, credentials.RefreshToken, rotated.AccessToken, rotated.RefreshToken, "reader@example.test", "a long test password", "beta"} {
+		if bytes.Contains(raw, []byte(secret)) {
+			t.Fatal("unverified or sensitive input in telemetry")
+		}
+	}
+	want := map[string]string{
+		v1.AuthService_Login_FullMethodName + " OK":              "alpha",
+		v1.AuthService_Refresh_FullMethodName + " OK":            "alpha",
+		v1.AuthService_Login_FullMethodName + " Unauthenticated": "",
+		v1.AuthService_Refresh_FullMethodName + " NotFound":      "",
+	}
+	for line := range bytes.SplitSeq(bytes.TrimSpace(raw), []byte("\n")) {
+		var event struct {
+			Message            string `json:"msg"`
+			Operation, Outcome string
+			Project            *string `json:"project_id"`
+		}
+		if err := json.Unmarshal(line, &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Message != "gRPC request" {
+			continue
+		}
+		key := event.Operation + " " + event.Outcome
+		project, ok := want[key]
+		if !ok || project == "" && event.Project != nil || project != "" && (event.Project == nil || *event.Project != project) {
+			t.Fatalf("unexpected attribution for %s", key)
+		}
+		delete(want, key)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing events %v", want)
 	}
 }

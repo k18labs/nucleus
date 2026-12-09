@@ -53,8 +53,9 @@ func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.Lo
 
 type callKey struct{}
 type callState struct {
-	scope identity.ProjectScope
-	token string
+	credentialProject string
+	scope             identity.ProjectScope
+	token             string
 }
 
 func state(ctx context.Context) *callState { return ctx.Value(callKey{}).(*callState) }
@@ -71,6 +72,8 @@ func (s *service) observe(ctx context.Context, req any, info *grpc.UnaryServerIn
 	attrs := []slog.Attr{slog.String("request_id", id), slog.String("operation", info.FullMethod), slog.String("outcome", status.Code(err).String()), slog.Duration("duration", time.Since(start))}
 	if call.scope.Valid() {
 		attrs = append(attrs, slog.String("project_id", call.scope.ProjectID()))
+	} else if err == nil && call.credentialProject != "" {
+		attrs = append(attrs, slog.String("project_id", call.credentialProject))
 	}
 	s.logger.LogAttrs(ctx, slog.LevelInfo, "gRPC request", attrs...)
 	return res, err
@@ -94,7 +97,7 @@ func (s *service) guard(ctx context.Context, req any, info *grpc.UnaryServerInfo
 	defer cancel()
 	if info.FullMethod == v1.AuthService_Login_FullMethodName {
 		p, ok := peer.FromContext(ctx)
-		if !ok || p.Addr == nil || !s.limiter.Allow(p.Addr.String(), time.Now()) {
+		if !ok || p.Addr == nil || !s.limiter.Allow(p.Addr.String()) {
 			return nil, gateway.ErrLoginLimit
 		}
 	}

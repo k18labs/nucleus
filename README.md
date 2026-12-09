@@ -1,14 +1,8 @@
 # nucleus
 
-nucleus is a self-hosted backend platform under active development. The v0.1
-foundation is a local, modular Go monolith with strict configuration, SQLite
-persistence, a project catalog, lifecycle commands, and an expiring local
-enrollment credential. The v0.2 branch adds internal authentication, project
-scopes, policy evaluation, and audit services, but that milestone is still under
-review and is not a supported release. Public project APIs, the administration
-console, storage, realtime, queues, secrets, and functions are not enabled.
+nucleus is a self-hosted Go backend. The v0.3 development branch serves verified project-user sessions, typed collections and record CRUD over REST and gRPC, backed by local SQLite. Both protocols use the same authentication, project membership and database policy services.
 
-## Local quick start
+## Run locally
 
 ```console
 go run ./cmd/nucleus init
@@ -16,64 +10,45 @@ go run ./cmd/nucleus doctor
 go run ./cmd/nucleus serve
 ```
 
-`init` exclusively creates `nucleus.toml` when it is absent, applies SQLite
-migrations, creates the `Starter Project`, and creates a single-use enrollment
-token valid for 15 minutes. It prints only the token file path and expiry. It
-never prints the credential and never creates a default password. A repeated
-`init` preserves the existing config, starter project, and verifiable unexpired
-token.
+The default REST listener is `127.0.0.1:8080` and the gRPC listener is `127.0.0.1:9090`. Check `GET /health/live` for process liveness and `GET /health/ready` for readiness. To bind either listener outside loopback, configure an HTTPS `server.public_url` and a valid `server.tls_cert_file` and `server.tls_key_file`.
 
-The default local files are:
+`init` creates `nucleus.toml`, applies checksummed migrations to `data/nucleus.db`, creates the Starter Project, and writes a single-use local enrollment token to `data/bootstrap.token`. It prints the path and expiration. The credential expires in 15 minutes. Running `init` again preserves the config, project and verifiable unexpired token. Relative paths resolve from the config directory. Pass `--config PATH` after `init`, `migrate`, `doctor` or `serve` to select a config.
 
-- `nucleus.toml`
-- `data/nucleus.db`
-- `data/bootstrap.token`
+`migrate` applies pending embedded migrations. `doctor` checks the migration catalog, foreign keys and SQLite integrity. `version` reports the CLI version. A fresh installation has no verified user, project membership or allow policy. Public registration is disabled pending a verification delivery adapter. User provisioning, operator enrollment and role/policy administration have no public CLI or network entry point in this milestone.
 
-Relative data paths are resolved from the configuration file's directory. Use
-`--config PATH` after `init`, `migrate`, `doctor`, or `serve` to select another
-configuration.
+## Project API
 
-## Commands
+REST routes below are relative to `/v1/projects/{project_id}`. Every unary RPC in `nucleus.v1` takes an explicit `project_id`.
 
-- `nucleus init` creates the local foundation without overwriting config.
-- `nucleus migrate` applies checksummed embedded SQLite migrations.
-- `nucleus doctor` checks the migration catalog, foreign keys, and SQLite
-  integrity for an initialized database.
-- `nucleus serve` starts loopback-only HTTP health endpoints.
-- `nucleus version` prints the CLI version.
+| REST | gRPC | Credentials |
+| --- | --- | --- |
+| `POST /auth/login` | `AuthService.Login` | Verified project user's email and password |
+| `POST /auth/refresh` | `AuthService.Refresh` | Project-bound refresh token |
+| `POST /auth/logout`, `GET /auth/me` | `Logout`, `GetMe` | Access token and current project membership |
+| `GET`, `POST /collections` | `DatabaseService.ListCollections`, `CreateCollection` | Access token, membership, action permission and policy |
+| `GET`, `POST /collections/{id}/records` | `ListRecords`, `CreateRecord` | Same project authorization |
+| `GET`, `PATCH`, `DELETE /collections/{id}/records/{record_id}` | `GetRecord`, `UpdateRecord`, `DeleteRecord` | Same project authorization |
 
-The only HTTP routes are `GET /health/live` and `GET /health/ready`. There are
-no public authentication or project-data routes. v0.2 internal services are
-being validated before transports are added in v0.3.
+REST login and refresh accept JSON. gRPC takes credentials in authorization metadata. Clients send a Bearer access token for subsequent calls. Updates and deletes require the record's current version, supplied as a quoted `If-Match` value in REST or `expected_version` in gRPC. A stale write returns HTTP 412 or gRPC `Aborted`. Both transports conceal foreign-project resources with a not-found response.
 
-## Enforced v0.1 limits
+Collection fields support string, signed integer, fixed-precision decimal, boolean, RFC3339 timestamp, UUID, JSON and project-local record references. Collections have a 32 KiB schema limit and records have a 256 KiB data limit. List pages default to 50 and cap at 200. Follow the signed continuation even after an empty page. Tokens expire after 15 minutes and a restart invalidates them. Bounded typed filters operate on declared filterable fields. See the [OpenAPI contract](api/openapi.yaml), [protobuf contract](api/proto/nucleus/v1/database.proto) and [gRPC client and generation notes](api/proto/README.md).
 
-These are implementation limits, not performance claims:
+## Milestone limits
 
-- one active `serve`, `init`, or `migrate` process per canonical local SQLite
-  path, enforced with a non-blocking cross-process lock;
-- local filesystem SQLite only, with WAL, foreign keys on every connection, a
-  5-second busy timeout, and at most four open connections;
-- loopback HTTP only;
-- a 15-minute bootstrap token containing 32 random bytes, stored as a
-  mode-0600 file where supported; SQLite stores only its SHA-256 hash;
-- 30-second bounds on init, migration, and doctor work;
-- at most 5 seconds to drain HTTP work during shutdown.
+Standalone SQLite runs on a local filesystem with WAL, foreign keys, a five-second busy timeout and up to four open connections per pool. A process lock permits one active `serve`, `init` or `migrate` per canonical database path. The server drains HTTP and gRPC for up to five seconds on shutdown.
 
-The v0.2 Argon2id microbenchmark is recorded in
-[`docs/performance/v0.2-argon2id-baseline.md`](docs/performance/v0.2-argon2id-baseline.md).
-It does not measure the design's service performance targets. Network filesystems,
-distributed failover, PostgreSQL, backups, public enrollment, authentication,
-and external key providers remain later design and implementation decisions.
-See [the single-server lock ADR](docs/adr/0002-single-server-lock.md) for the
-SQLite process model.
+Collection index declarations are metadata in this version. SQLite enforces the built-in project, name, version and reference constraints. Field-level masks, public schema evolution, migration preview, export, batch writes and per-project quotas remain open. The console, SDKs, object storage, realtime/WebSocket, queues, secrets, functions, PostgreSQL and S3 belong to later milestones. See the [v0.3 decisions and limits](docs/adr/0005-standalone-database-api.md).
+
+The [conformance suite and measured API baseline](tests/conformance/README.md) cover the standalone transports. The [v0.2 password benchmark](docs/performance/v0.2-argon2id-baseline.md) covers Argon2id hashing and verification. The design's Linux latency, startup and memory targets remain unmeasured.
 
 ## Development checks
 
 ```console
-go test ./...
+gofmt -l .
+go test ./... -count=1
 go vet ./...
-go test -race ./...
+go test -race ./... -count=1
+git diff --check
 ```
 
-Report security issues through the private process in [SECURITY.md](SECURITY.md).
+See [SECURITY.md](SECURITY.md) for the trust boundary, supported releases and private reporting process.

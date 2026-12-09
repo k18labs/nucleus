@@ -424,3 +424,53 @@ func TestServiceUsesScopeFromCurrentMembership(t *testing.T) {
 		t.Fatalf("membership removal: %v", err)
 	}
 }
+
+type snapshotRepository struct {
+	Repository
+	row Record
+}
+
+func (r snapshotRepository) GetRecord(context.Context, identity.ProjectScope, string, string) (Record, error) {
+	return r.row, nil
+}
+
+func TestPatchPreservesRepositorySnapshot(t *testing.T) {
+	db, repo, scope, _ := setupRepository(t)
+	scope = grantScope(t, scope, "record.write")
+	addRule(t, db, scope, "record", "record.write", "", "allow", always)
+	c := createTestCollection(t, repo, scope, "notes", map[string]Field{"n": {Type: FieldTypeInteger}})
+	for _, snapshot := range []map[string]json.RawMessage{nil, {"n": json.RawMessage("1")}} {
+		row, err := repo.CreateRecord(t.Context(), scope, c.ID, snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.Data = snapshot
+		svc := NewService(snapshotRepository{repo, row}, policy.NewSQLiteRepository(db))
+		updated, err := svc.UpdateRecord(t.Context(), scope, c.ID, row.ID, 1, map[string]json.RawMessage{"n": json.RawMessage("2")})
+		if err != nil || string(updated.Data["n"]) != "2" || (snapshot != nil && string(snapshot["n"]) != "1") {
+			t.Fatalf("patch result %v, prior snapshot %v, error %v", updated.Data, snapshot, err)
+		}
+	}
+}
+
+func TestMalformedPolicyVersionDeniesEntireAction(t *testing.T) {
+	db, repo, scope, _ := setupRepository(t)
+	scope = grantScope(t, scope, "collection.create")
+	addRule(t, db, scope, "collection", "collection.create", "", "allow", always)
+	addRule(t, db, scope, "collection", "collection.create", "", "deny", always)
+	rules := policy.NewSQLiteRepository(db)
+	svc := NewService(repo, rules)
+	for _, version := range []any{"invalid", 1.5, []byte("2")} {
+		if _, err := db.Exec("UPDATE policies SET version=? WHERE project_id=? AND effect='deny'", version, scope.ProjectID()); err != nil {
+			t.Fatal(err)
+		}
+		got, err := rules.ListRules(t.Context(), scope, "collection", "collection.create")
+		if len(got) != 0 || !errors.Is(err, policy.ErrInvalidRules) {
+			t.Fatalf("version %T: rules %v, err %v", version, got, err)
+		}
+		_, err = svc.CreateCollection(t.Context(), scope, "blocked", CollectionSchema{Fields: map[string]Field{}})
+		if !errors.Is(err, ErrDenied) || errors.Is(err, ErrUnavailable) {
+			t.Fatalf("invalid stored version %T: %v", version, err)
+		}
+	}
+}

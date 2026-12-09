@@ -12,7 +12,7 @@ import (
 )
 
 func TestHandlerSetsDeadlineAndBoundsChunkedBody(t *testing.T) {
-	h := New(nil, nil, nil, new(gateway.LoginLimiter), 12)
+	h := New(nil, nil, nil, gateway.NewLoginLimiter(time.Now), 12)
 	h.route("POST", "/probe", false, func(w http.ResponseWriter, r request) error {
 		deadline, ok := r.Context().Deadline()
 		remaining := time.Until(deadline)

@@ -820,43 +820,65 @@ components:
             const: boolean
           boolean:
             type: boolean
+    FilterField:
+      type: string
+      pattern: '^record\.[A-Za-z][A-Za-z0-9_]{0,63}$'
     Filter:
-      type: object
-      additionalProperties: false
-      required:
-      - op
-      properties:
-        op:
-          type: string
-          enum:
-          - and
-          - or
-          - not
-          - 'true'
-          - 'false'
-          - eq
-          - neq
-          - in
-          - gt
-          - gte
-          - lt
-          - lte
-        field:
-          type: string
-          minLength: 1
-        value:
-          $ref: '#/components/schemas/FilterValue'
-        compare_field:
-          type: string
-          minLength: 1
-        values:
-          type: array
-          items:
-            $ref: '#/components/schemas/FilterValue'
-          maxItems: 32
-        children:
-          type: array
-          items:
-            $ref: '#/components/schemas/Filter'
-      description: At most 64 nodes and depth 8. Comparisons require typed operands and declared record
-        fields. Only logical operators use children.
+      description: >
+        At most 64 nodes, depth 8 and 16384 UTF-8 bytes. Fields must be declared
+        and filterable in this collection. Comparison and membership operands must
+        match the field's scalar type. Ordered comparisons accept strings or integers.
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required: [op]
+        properties:
+          op: {enum: ['true', 'false']}
+      - type: object
+        additionalProperties: false
+        required: [op, children]
+        properties:
+          op: {enum: [and, or]}
+          children:
+            type: array
+            minItems: 1
+            maxItems: 63
+            items: {$ref: '#/components/schemas/Filter'}
+      - type: object
+        additionalProperties: false
+        required: [op, children]
+        properties:
+          op: {const: not}
+          children:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items: {$ref: '#/components/schemas/Filter'}
+      - type: object
+        additionalProperties: false
+        required: [op, field]
+        oneOf:
+        - required: [value]
+        - required: [compare_field]
+        properties:
+          op: {enum: [eq, neq, gt, gte, lt, lte]}
+          field: {$ref: '#/components/schemas/FilterField'}
+          value: {$ref: '#/components/schemas/FilterValue'}
+          compare_field: {$ref: '#/components/schemas/FilterField'}
+        if:
+          properties: {op: {enum: [gt, gte, lt, lte]}}
+        then:
+          properties:
+            value:
+              properties: {kind: {enum: [integer, string]}}
+      - type: object
+        additionalProperties: false
+        required: [op, field, values]
+        properties:
+          op: {const: in}
+          field: {$ref: '#/components/schemas/FilterField'}
+          values:
+            type: array
+            minItems: 1
+            maxItems: 32
+            items: {$ref: '#/components/schemas/FilterValue'}

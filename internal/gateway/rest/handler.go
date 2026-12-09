@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/k18labs/nucleus/internal/auth"
@@ -73,7 +72,7 @@ func (h *Handler) route(method, path string, protected bool, call endpoint) {
 			writeError(w, database.ErrNotFound)
 			return
 		}
-		if path == loginPath && !h.limiter.Allow(r.RemoteAddr, time.Now()) {
+		if path == loginPath && !h.limiter.Allow(r.RemoteAddr) {
 			writeError(w, gateway.ErrLoginLimit)
 			return
 		}

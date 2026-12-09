@@ -26,7 +26,8 @@ func (s *service) Login(ctx context.Context, r *v1.ProjectRequest) (*v1.Credenti
 	if !ok || email == "" || password == "" {
 		return nil, auth.ErrInvalidCredentials
 	}
-	return credentialsResponse(s.auth.AuthenticateUser(ctx, r.ProjectId, email, password))
+	c, err := s.auth.AuthenticateUser(ctx, r.ProjectId, email, password)
+	return credentialsResponse(ctx, c, err)
 }
 
 func (s *service) Refresh(ctx context.Context, r *v1.ProjectRequest) (*v1.Credentials, error) {
@@ -34,13 +35,15 @@ func (s *service) Refresh(ctx context.Context, r *v1.ProjectRequest) (*v1.Creden
 	if !ok {
 		return nil, auth.ErrInvalidCredentials
 	}
-	return credentialsResponse(s.auth.RefreshProject(ctx, r.ProjectId, token))
+	c, err := s.auth.RefreshProject(ctx, r.ProjectId, token)
+	return credentialsResponse(ctx, c, err)
 }
 
-func credentialsResponse(c auth.Credentials, err error) (*v1.Credentials, error) {
+func credentialsResponse(ctx context.Context, c auth.Credentials, err error) (*v1.Credentials, error) {
 	if err != nil {
 		return nil, err
 	}
+	state(ctx).credentialProject = c.ProjectID
 	return &v1.Credentials{AccessToken: c.AccessToken, RefreshToken: c.RefreshToken, AccessExpiresAt: timestamppb.New(c.AccessExpiresAt), RefreshExpiresAt: timestamppb.New(c.ExpiresAt), TokenType: "Bearer"}, nil
 }
 

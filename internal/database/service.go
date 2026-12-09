@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -219,10 +220,10 @@ func (s *Service) UpdateRecord(ctx context.Context, scope identity.ProjectScope,
 	if len(data) > len(schema.Fields) {
 		return Record{}, fmt.Errorf("%w: too many patch fields", ErrInvalid)
 	}
-	for name, raw := range data {
-		current.Data[name] = raw
-	}
-	proposed, err := NormalizeRecordData(schema, current.Data)
+	merged := make(map[string]json.RawMessage, len(current.Data))
+	maps.Copy(merged, current.Data)
+	maps.Copy(merged, data)
+	proposed, err := NormalizeRecordData(schema, merged)
 	if err != nil {
 		return Record{}, err
 	}

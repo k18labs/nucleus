@@ -1,4 +1,4 @@
-package core
+package conformance_test
 
 import (
 	"net/url"
@@ -22,6 +22,14 @@ type databaseCall struct {
 	success            int
 }
 
+func sessionCalls(project string) []databaseCall {
+	req := &v1.ProjectRequest{ProjectId: project}
+	return []databaseCall{
+		{"GET", "/auth/me", "", 0, v1.AuthService_GetMe_FullMethodName, req, 200},
+		{"POST", "/auth/logout", "", 0, v1.AuthService_Logout_FullMethodName, req, 204},
+	}
+}
+
 func databaseCalls(project, collection, record string, version int64) []databaseCall {
 	records := "/collections/" + url.PathEscape(collection) + "/records"
 	row := records + "/" + url.PathEscape(record)
@@ -41,8 +49,8 @@ func databaseCalls(project, collection, record string, version int64) []database
 func TestDatabaseTransportAuthorizationParity(t *testing.T) {
 	for _, transport := range []string{"REST", "gRPC"} {
 		t.Run(transport, func(t *testing.T) {
-			f := newRESTFixture(t)
-			conn := grpcClient(t, f)
+			f := startFixture(t)
+			conn := f.conn
 			for _, project := range []string{"alpha", "beta"} {
 				f.exec(`INSERT INTO collections(project_id,id,name,schema_json,schema_version,created_at) VALUES(?,?,'notes','{"fields":{}}',1,'2026-01-01T00:00:00.000000000Z')`, project, project+"-notes")
 				f.exec(`INSERT INTO records(project_id,collection_id,id,data_json,version,created_at,updated_at) VALUES(?,?,?,'{}',1,'2026-01-01T00:00:00.000000000Z','2026-01-01T00:00:00.000000000Z')`, project, project+"-notes", project+"-row")
@@ -75,8 +83,10 @@ func TestDatabaseTransportAuthorizationParity(t *testing.T) {
 				}
 			}
 			own := databaseCalls("alpha", "alpha-notes", "alpha-row", 1)
+			check("alpha", sessionCalls("alpha"), 401, "UNAUTHENTICATED", codes.Unauthenticated)
 			check("alpha", own, 401, "UNAUTHENTICATED", codes.Unauthenticated)
 			f.login()
+			check("beta", sessionCalls("beta"), 404, "NOT_FOUND", codes.NotFound)
 			check("beta", databaseCalls("beta", "beta-notes", "beta-row", 1), 404, "NOT_FOUND", codes.NotFound)
 			check("alpha", own, 403, "PERMISSION_DENIED", codes.PermissionDenied)
 			f.grant()
@@ -86,11 +96,16 @@ func TestDatabaseTransportAuthorizationParity(t *testing.T) {
 			f.exec(`UPDATE roles SET permissions_json='[]' WHERE project_id='alpha'`)
 			check("alpha", own, 403, "PERMISSION_DENIED", codes.PermissionDenied)
 			f.exec(`UPDATE roles SET permissions_json='["collection.create","collection.read","record.read","record.write","record.delete"]' WHERE project_id='alpha'`)
+			invalid := own[3]
+			invalid.body = `{"data":{"undeclared":1}}`
+			invalid.req = &v1.CreateRecordRequest{ProjectId: "alpha", CollectionId: "alpha-notes", DataJson: []byte(`{"undeclared":1}`)}
+			check("alpha", []databaseCall{invalid}, 400, "INVALID_ARGUMENT", codes.InvalidArgument)
 			check("alpha", own[:6], 0, "", codes.OK)
 			check("alpha", own[5:6], 412, "ABORTED", codes.Aborted)
 			check("alpha", own[6:], 0, "", codes.OK)
 			check("alpha", own[4:5], 404, "NOT_FOUND", codes.NotFound)
 			f.exec(`DELETE FROM memberships WHERE project_id='alpha'`)
+			check("alpha", sessionCalls("alpha"), 404, "NOT_FOUND", codes.NotFound)
 			check("alpha", own, 404, "NOT_FOUND", codes.NotFound)
 		})
 	}

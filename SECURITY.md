@@ -9,6 +9,7 @@ can be applied.
 | Version | Supported |
 | --- | --- |
 | 0.1.x | Yes |
+| v0.3 development branch | Pre-release, report issues privately |
 | Earlier versions | No |
 
 ## Privately report a vulnerability
@@ -32,13 +33,41 @@ private advisory. Please allow time for investigation before public disclosure.
 
 ## Current security boundary
 
-The v0.1 server binds only to loopback and exposes health endpoints. Public
-authentication, project data APIs, and a public enrollment route are not part
-of v0.1. The local host operator and host operating system are trusted; host
-administrator compromise is outside the confidentiality boundary. Standalone
-SQLite is supported only on a local filesystem with one active nucleus server
-per database.
+The supported v0.1 release exposes loopback health checks. The v0.3 development
+branch adds the following standalone project boundary.
 
-Architecture and tests are not a certification. See `design.md` for the threat
-model and planned controls, and do not infer support for later roadmap features
-from that design.
+| Entry point | Required authority |
+| --- | --- |
+| HTTP GET liveness and readiness | Public probes |
+| REST/gRPC Login | Verified active user and password for the selected project |
+| REST/gRPC Refresh | Valid unexpired refresh token for its original project and an active principal |
+| Logout and current identity | Live access session and current membership in the selected project |
+| All collection and record methods | Live access session, membership, explicit action permission and applicable policy allow |
+
+Each scoped call rechecks the session, user status, membership and role permissions.
+Data operations load the current policy set. Deny overrides allow. Invalid
+persisted rules deny the action and a policy store outage fails the request.
+Updates authorize both the stored record and the proposed record. List handlers
+apply authorization before returning rows and pagination omits totals. API errors
+use a request ID and bounded public messages. Dispatched gRPC calls log the
+operation, outcome and duration. Login and Refresh log a project ID only on
+successful credential issuance.
+
+Login attempts share a fixed-window budget of five per TCP peer IP per minute
+across both transports, tracking up to 4,096 peers. Forwarded-IP headers do not
+identify clients. Deploying a proxy can put multiple clients in a single budget.
+Cleartext requires loopback. Both external listeners require a valid certificate
+and key and an HTTPS public URL. The default request limit is 1 MiB and dispatched
+handlers have a 30-second deadline.
+
+The host operator, host OS and local filesystem are trusted. Standalone SQLite
+permits one active server per database. Audit rows have append-only application
+and SQL controls, subject to host administrator access. Registration stays
+disabled until a verification delivery adapter exists. Operator MFA, production
+backup/restore, audit retention, per-project quotas and independent production
+security assessment remain outstanding. The administration console, SDKs,
+object storage, realtime, queues, secrets, functions, PostgreSQL and S3 are
+outside this milestone.
+
+See the [scope and persistence decisions](docs/adr/0005-standalone-database-api.md)
+and [transport conformance tests](tests/conformance/README.md).

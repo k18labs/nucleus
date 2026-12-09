@@ -254,3 +254,48 @@ func createTestProject(t *testing.T, db *sql.DB, id string) {
 		t.Fatal(err)
 	}
 }
+
+func TestProjectRefreshReplayRevokesOnlyOwningProjectFamily(t *testing.T) {
+	ctx := t.Context()
+	db := openAuthDB(t)
+	auth := newTestService(t, db)
+	var sessions []Credentials
+	for _, project := range []string{"alpha", "beta"} {
+		createTestProject(t, db, project)
+		challenge, err := auth.RegisterUser(ctx, project, "reader@example.test", "a long test password")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := auth.VerifyEmail(ctx, project, challenge.Token); err != nil {
+			t.Fatal(err)
+		}
+		// Principal IDs are also project-local and can coincide.
+		if _, err := db.ExecContext(ctx, "UPDATE users SET id='reader' WHERE project_id=? AND id=?", project, challenge.UserID); err != nil {
+			t.Fatal(err)
+		}
+		c, err := auth.AuthenticateUser(ctx, project, "reader@example.test", "a long test password")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessions = append(sessions, c)
+	}
+	// The schema permits family IDs to coincide between projects.
+	for _, query := range []string{"UPDATE sessions SET family_id=? WHERE id=?", "UPDATE session_refresh_tokens SET family_id=? WHERE session_id=?"} {
+		if _, err := db.ExecContext(ctx, query, sessions[0].FamilyID, sessions[1].SessionID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rotated, err := auth.RefreshProject(ctx, "alpha", sessions[0].RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auth.RefreshProject(ctx, "alpha", sessions[0].RefreshToken); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("replay: %v", err)
+	}
+	if _, err := auth.ValidateAccess(ctx, rotated.AccessToken); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("owner family remained live: %v", err)
+	}
+	if _, err := auth.RefreshProject(ctx, "beta", sessions[1].RefreshToken); err != nil {
+		t.Fatalf("other project lost its session: %v", err)
+	}
+}

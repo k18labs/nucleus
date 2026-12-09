@@ -53,25 +53,26 @@ func TestCursorAuthenticatesQueryPositionAndExpiry(t *testing.T) {
 }
 
 func TestLoginLimiterBoundsMemoryAndOpensNextWindow(t *testing.T) {
-	var l LoginLimiter
 	now := time.Unix(1800, 0)
+	l := NewLoginLimiter(func() time.Time { return now })
 	for i := 0; i < 5; i++ {
-		if !l.Allow("192.0.2.1:123", now) {
+		if !l.Allow("192.0.2.1:123") {
 			t.Fatal("too few allowed attempts")
 		}
 	}
-	if l.Allow("[::ffff:192.0.2.1]:32", now) {
+	if l.Allow("[::ffff:192.0.2.1]:32") {
 		t.Fatal("port or mapped-IP bypass")
 	}
 	for i := 1; i < 4096; i++ {
-		if !l.Allow(fmt.Sprintf("10.0.%d.%d:123", i/256, i%256), now) {
+		if !l.Allow(fmt.Sprintf("10.0.%d.%d:123", i/256, i%256)) {
 			t.Fatal(i)
 		}
 	}
-	if l.Allow("203.0.113.12:12", now) {
+	if l.Allow("203.0.113.12:12") {
 		t.Fatal("source table exceeded cap")
 	}
-	if !l.Allow("203.0.113.12:12", now.Add(time.Minute)) {
+	now = now.Add(time.Minute)
+	if !l.Allow("203.0.113.12:12") {
 		t.Fatal("next window stayed full")
 	}
 }
