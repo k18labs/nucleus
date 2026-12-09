@@ -17,6 +17,20 @@ The default REST listener is `127.0.0.1:8080` and the gRPC listener is `127.0.0.
 
 `migrate` applies pending embedded migrations. `doctor` checks the migration catalog, foreign keys and SQLite integrity. `version` reports the CLI version. A fresh installation has no verified user, project membership or allow policy. Public registration is disabled pending a verification delivery adapter. Enroll the first operator locally, then open `/console/` on the configured public origin to create or adopt a project, invite users and manage policies. The default URL is `http://localhost:8080/console/`. Follow the [first project walkthrough](examples/standalone/README.md) for manual invitation delivery, role grants and a first authorized record. See the [console guide](console/README.md).
 
+## Storage limits
+
+Local object storage uses the following `[limits]` settings. Existing configuration files inherit the defaults when these keys are absent.
+
+| Setting | Default | Accepted range |
+| --- | ---: | ---: |
+| `storage_max_object_bytes` | 67,108,864 (64 MiB) | 1 byte to 1 GiB |
+| `storage_bucket_quota_bytes` | 1,073,741,824 (1 GiB) | 1 byte to 16 TiB |
+| `storage_project_quota_bytes` | 4,294,967,296 (4 GiB) | 1 byte to 16 TiB |
+| `storage_max_concurrent_uploads` | 4 per project | 1 to 128 |
+| `storage_reservation_ttl` | `"15m"` | `"1s"` to `"24h"` |
+
+Bucket and project quota include completed object bytes plus the expected size of active uploads. A bucket's maximum for new reservations is the lower of its saved quota and the current bucket configuration. See the [storage quota decision](docs/architecture/decisions/0010-local-storage-quotas.md).
+
 ## TypeScript SDK
 
 A browser and Node SDK provides project sign-in, project discovery, typed collection creation, and lossless record CRUD. See the [SDK guide and version matrix](sdk/typescript/README.md) for examples and local package installation.

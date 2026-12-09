@@ -94,7 +94,12 @@ type SecurityConfig struct {
 }
 
 type LimitsConfig struct {
-	RequestBytes int64 `toml:"request_bytes"`
+	RequestBytes                int64         `toml:"request_bytes"`
+	StorageMaxObjectBytes       int64         `toml:"storage_max_object_bytes"`
+	StorageBucketQuotaBytes     int64         `toml:"storage_bucket_quota_bytes"`
+	StorageProjectQuotaBytes    int64         `toml:"storage_project_quota_bytes"`
+	StorageMaxConcurrentUploads int           `toml:"storage_max_concurrent_uploads"`
+	StorageReservationTTL       time.Duration `toml:"storage_reservation_ttl"`
 }
 
 // Load decodes one strict TOML document and validates the supported
@@ -165,7 +170,14 @@ func defaultConfig() Config {
 		Storage:   StorageConfig{Driver: "local", Path: "./data/objects"},
 		Functions: FunctionsConfig{Enabled: false},
 		Security:  SecurityConfig{KeyFile: "./keys/master.key"},
-		Limits:    LimitsConfig{RequestBytes: 1_048_576},
+		Limits: LimitsConfig{
+			RequestBytes:                1_048_576,
+			StorageMaxObjectBytes:       64 << 20,
+			StorageBucketQuotaBytes:     1 << 30,
+			StorageProjectQuotaBytes:    4 << 30,
+			StorageMaxConcurrentUploads: 4,
+			StorageReservationTTL:       15 * time.Minute,
+		},
 	}
 }
 
@@ -205,6 +217,26 @@ func (cfg Config) validate() error {
 	}
 	if cfg.Limits.RequestBytes <= 0 {
 		return fmt.Errorf("validate config: limits.request_bytes must be positive")
+	}
+	return cfg.Limits.validateStorage()
+}
+
+func (l LimitsConfig) validateStorage() error {
+	for _, bound := range []struct {
+		key        string
+		value, max int64
+	}{
+		{"storage_max_object_bytes", l.StorageMaxObjectBytes, 1 << 30},
+		{"storage_bucket_quota_bytes", l.StorageBucketQuotaBytes, 16 << 40},
+		{"storage_project_quota_bytes", l.StorageProjectQuotaBytes, 16 << 40},
+		{"storage_max_concurrent_uploads", int64(l.StorageMaxConcurrentUploads), 128},
+	} {
+		if bound.value < 1 || bound.value > bound.max {
+			return fmt.Errorf("validate config: limits.%s must be between 1 and %d", bound.key, bound.max)
+		}
+	}
+	if l.StorageReservationTTL < time.Second || l.StorageReservationTTL > 24*time.Hour {
+		return fmt.Errorf("validate config: limits.storage_reservation_ttl must be between 1s and 24h")
 	}
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDefaultReturnsValidatedStandaloneConfiguration(t *testing.T) {
@@ -27,8 +28,12 @@ func TestWriteDefaultFileCreatesStrictConfigWithoutOverwriting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile() error = %v", err)
 	}
-	if _, err := Load(strings.NewReader(string(written))); err != nil {
+	decoded, err := Load(strings.NewReader(string(written)))
+	if err != nil {
 		t.Fatalf("written default config does not load: %v", err)
+	}
+	if decoded.Limits != Default().Limits {
+		t.Fatalf("written limits = %+v, want %+v", decoded.Limits, Default().Limits)
 	}
 	if err := os.WriteFile(path, []byte("operator-owned\n"), 0o600); err != nil {
 		t.Fatalf("replace fixture: %v", err)
@@ -80,7 +85,10 @@ func TestLoadDesignExample(t *testing.T) {
 		Storage:   StorageConfig{Driver: "local", Path: "./data/objects"},
 		Functions: FunctionsConfig{Enabled: false},
 		Security:  SecurityConfig{KeyFile: "./keys/master.key"},
-		Limits:    LimitsConfig{RequestBytes: 1_048_576},
+		Limits: LimitsConfig{
+			RequestBytes: 1_048_576, StorageMaxObjectBytes: 64 << 20, StorageBucketQuotaBytes: 1 << 30,
+			StorageProjectQuotaBytes: 4 << 30, StorageMaxConcurrentUploads: 4, StorageReservationTTL: 15 * time.Minute,
+		},
 	}
 	if cfg != want {
 		t.Fatalf("Load() = %#v, want %#v", cfg, want)
@@ -211,5 +219,46 @@ func TestLoadFileReportsOpenError(t *testing.T) {
 	_, err := LoadFile(filepath.Join(t.TempDir(), "missing.toml"))
 	if err == nil {
 		t.Fatal("LoadFile() error = nil, want open error")
+	}
+}
+
+func TestLoadStorageLimits(t *testing.T) {
+	cfg, err := Load(strings.NewReader(`[limits]
+storage_max_object_bytes = 4096
+storage_bucket_quota_bytes = 8192
+storage_project_quota_bytes = 16384
+storage_max_concurrent_uploads = 2
+storage_reservation_ttl = "30s"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := LimitsConfig{
+		RequestBytes: 1_048_576, StorageMaxObjectBytes: 4096, StorageBucketQuotaBytes: 8192,
+		StorageProjectQuotaBytes: 16384, StorageMaxConcurrentUploads: 2, StorageReservationTTL: 30 * time.Second,
+	}
+	if cfg.Limits != want {
+		t.Fatalf("storage limits = %+v, want %+v", cfg.Limits, want)
+	}
+}
+
+func TestLoadRejectsStorageLimitsOutsideBounds(t *testing.T) {
+	for _, setting := range []string{
+		"storage_max_object_bytes = 0",
+		"storage_max_object_bytes = 1073741825",
+		"storage_bucket_quota_bytes = -1",
+		"storage_bucket_quota_bytes = 17592186044417",
+		"storage_project_quota_bytes = 0",
+		"storage_project_quota_bytes = 17592186044417",
+		"storage_max_concurrent_uploads = 0",
+		"storage_max_concurrent_uploads = 129",
+		"storage_reservation_ttl = \"999ms\"",
+		"storage_reservation_ttl = \"24h1ns\"",
+	} {
+		t.Run(setting, func(t *testing.T) {
+			if _, err := Load(strings.NewReader("[limits]\n" + setting)); err == nil {
+				t.Fatal("accepted storage limit outside bounds")
+			}
+		})
 	}
 }
