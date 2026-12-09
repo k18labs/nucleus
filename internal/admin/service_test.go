@@ -201,7 +201,7 @@ func TestListProjectsTraversesMoreThanOneHundredMemberships(t *testing.T) {
 
 	ctx := t.Context()
 	page, err := service.ListProjects(ctx, authenticated, projects.PagePosition{}, 100)
-	if err != nil || len(page.Items) != 100 || page.Next == nil || page.Next.ID != page.Items[99].ID || !page.Next.CreatedAt.Equal(page.Items[99].CreatedAt) {
+	if err != nil || len(page.Items) != 100 || page.Next == nil || page.Next.ID != page.Items[99].ID || page.Next.CreatedAtKey != page.Items[99].CreatedAt.Format(time.RFC3339Nano) {
 		t.Fatalf("first page has %d projects and continuation %+v: %v", len(page.Items), page.Next, err)
 	}
 	var want []string
@@ -229,6 +229,42 @@ func TestListProjectsTraversesMoreThanOneHundredMemberships(t *testing.T) {
 	}
 	if _, err := service.ListProjects(ctx, authenticated, projects.PagePosition{ID: "incomplete-cursor"}, 100); !errors.Is(err, projects.ErrInvalidPage) {
 		t.Fatalf("incomplete page position error = %v", err)
+	}
+}
+
+func TestListProjectsKeepsOffsetTimestampAtPageBoundary(t *testing.T) {
+	db, service := setupAdmin(t)
+	_, authenticated, scope := loginOperator(t, db, "operator")
+	execSQL(t, db, `INSERT INTO projects VALUES
+		('first', 'first', 'First', 'active', '2026-12-09T00:00:00+01:00'),
+		('second', 'second', 'Second', 'active', '2026-12-09T00:00:00.000000000+01:00'),
+		('third', 'third', 'Third', 'active', '2026-12-09T00:30:00Z')`)
+	execSQL(t, db, "INSERT INTO roles SELECT id, 'reader', 'reader', '[]', 1 FROM projects")
+	execSQL(t, db, "INSERT INTO memberships SELECT id, 'operator', ?, 'reader', 'now' FROM projects", scope.Principal().ID())
+
+	var after projects.PagePosition
+	for _, want := range []struct{ id, key string }{
+		{id: "first", key: "2026-12-09T00:00:00+01:00"},
+		{id: "second", key: "2026-12-09T00:00:00.000000000+01:00"},
+		{id: "third"},
+	} {
+		page, err := service.ListProjects(t.Context(), authenticated, after, 1)
+		if err != nil || len(page.Items) != 1 || page.Items[0].ID != want.id {
+			t.Fatalf("page after %+v = %+v, want only %q: %v", after, page, want.id, err)
+		}
+		if page.Items[0].CreatedAt.Location() != time.UTC {
+			t.Fatalf("project creation time = %v, want UTC", page.Items[0].CreatedAt)
+		}
+		if want.key == "" {
+			if page.Next != nil {
+				t.Fatalf("last page has continuation %+v", page.Next)
+			}
+		} else {
+			if page.Next == nil || page.Next.CreatedAtKey != want.key {
+				t.Fatalf("continuation after %q = %+v, want persisted key %q", want.id, page.Next, want.key)
+			}
+			after = *page.Next
+		}
 	}
 }
 
@@ -329,6 +365,39 @@ func TestAdoptStarterRejectsLegacyMembershipAndUnmarkedLookalike(t *testing.T) {
 		}
 		assertCount(t, db, 0, "SELECT count(*) FROM audit_events")
 	})
+}
+
+func TestAdoptStarterPreservesCollectionCreationDeny(t *testing.T) {
+	db, service := setupAdmin(t)
+	authService, authenticated, platform := loginOperator(t, db, "operator")
+	starter := newStarter(t, db)
+
+	execSQL(t, db, `INSERT INTO policies(project_id, id, resource_type, action, effect, expression_json, version, created_at)
+		VALUES (?, 'legacy-deny', 'collection', 'collection.create', 'deny', '{"op":"true"}', 1, 'previously')`, starter.ID)
+	ctx := audit.WithRequestID(t.Context(), "00000000-0000-4000-8000-000000000003")
+	if _, err := service.AdoptStarter(ctx, platform, starter.ID); err != nil {
+		t.Fatalf("adopt Starter Project with existing deny: %v", err)
+	}
+	assertProjectAudit(t, db, "project.adopt", starter.ID, platform.Principal().ID(), "00000000-0000-4000-8000-000000000003")
+	assertCount(t, db, 1, `SELECT count(*) FROM policies WHERE project_id = ? AND id = 'legacy-deny'
+		AND resource_type = 'collection' AND action = 'collection.create' AND effect = 'deny'
+		AND expression_json = '{"op":"true"}' AND version = 1 AND created_at = 'previously'`, starter.ID)
+	assertCount(t, db, 1, `SELECT count(*) FROM policies WHERE project_id = ? AND id = 'owner-collection-create'
+		AND action = 'collection.create' AND effect = 'allow'`, starter.ID)
+
+	owner, err := authService.ResolveProjectScope(ctx, authenticated, starter.ID)
+	if err != nil || !owner.HasPermission("collection.create") {
+		t.Fatalf("resolve adopted owner scope = %v, %v", owner.RoleIDs(), err)
+	}
+	records := database.NewService(database.NewSQLiteRepository(db), policy.NewSQLiteRepository(db))
+	schema := database.CollectionSchema{Fields: map[string]database.Field{}}
+	if _, err := records.CreateCollection(ctx, owner, "articles", schema); !errors.Is(err, database.ErrDenied) {
+		t.Fatalf("collection creation with existing deny: %v", err)
+	}
+	execSQL(t, db, `UPDATE policies SET expression_json = '{"op":"false"}', version = 2 WHERE project_id = ? AND id = 'legacy-deny'`, starter.ID)
+	if _, err := records.CreateCollection(ctx, owner, "articles", schema); err != nil {
+		t.Fatalf("collection creation after explicit policy change: %v", err)
+	}
 }
 
 func TestAdoptStarterAllowsOnlyOneConcurrentOwner(t *testing.T) {

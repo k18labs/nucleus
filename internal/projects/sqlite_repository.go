@@ -69,55 +69,65 @@ func (r *sqliteRepository) Get(ctx context.Context, id string) (Project, error) 
 	if r.db == nil {
 		return Project{}, fmt.Errorf("get project: database is nil")
 	}
-	return scanProject(r.db.QueryRowContext(ctx, `SELECT id, name, slug, status, created_at FROM projects WHERE id = ?`, id))
+	project, _, err := scanProject(r.db.QueryRowContext(ctx, `SELECT id, name, slug, status, created_at FROM projects WHERE id = ?`, id))
+	return project, err
 }
 
 func (r *sqliteRepository) List(ctx context.Context, limit int) ([]Project, error) {
 	if limit < 1 || limit > maxListLimit {
 		return nil, fmt.Errorf("list projects: limit must be between 1 and %d", maxListLimit)
 	}
-	return r.list(ctx, `SELECT id, name, slug, status, created_at FROM projects ORDER BY created_at, id LIMIT ?`, limit)
+	page, err := r.list(ctx, limit, `SELECT id, name, slug, status, created_at FROM projects ORDER BY created_at, id LIMIT ?`, limit)
+	return page.Items, err
 }
 
-func (r *sqliteRepository) list(ctx context.Context, query string, args ...any) ([]Project, error) {
+// The query fetches at most limit rows for a plain list and one extra row
+// for a page. The extra row only indicates that a continuation is needed.
+func (r *sqliteRepository) list(ctx context.Context, limit int, query string, args ...any) (Page, error) {
 	if r.db == nil {
-		return nil, fmt.Errorf("list projects: database is nil")
+		return Page{}, fmt.Errorf("list projects: database is nil")
 	}
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("list projects: %w", err)
+		return Page{}, fmt.Errorf("list projects: %w", err)
 	}
 	defer rows.Close()
-	projects := make([]Project, 0)
+	page := Page{Items: make([]Project, 0)}
+	var last PagePosition
 	for rows.Next() {
-		project, err := scanProject(rows)
-		if err != nil {
-			return nil, err
+		if len(page.Items) == limit {
+			page.Next = &last
+			break
 		}
-		projects = append(projects, project)
+		project, createdAtKey, err := scanProject(rows)
+		if err != nil {
+			return Page{}, err
+		}
+		last = PagePosition{CreatedAtKey: createdAtKey, ID: project.ID}
+		page.Items = append(page.Items, project)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list projects: %w", err)
+		return Page{}, fmt.Errorf("list projects: %w", err)
 	}
-	return projects, nil
+	return page, nil
 }
 
 type scanner interface {
 	Scan(...any) error
 }
 
-func scanProject(row scanner) (Project, error) {
+func scanProject(row scanner) (Project, string, error) {
 	var project Project
-	var createdAt string
-	if err := row.Scan(&project.ID, &project.Name, &project.Slug, &project.Status, &createdAt); err != nil {
-		return Project{}, fmt.Errorf("read project: %w", err)
+	var createdAtKey string
+	if err := row.Scan(&project.ID, &project.Name, &project.Slug, &project.Status, &createdAtKey); err != nil {
+		return Project{}, "", fmt.Errorf("read project: %w", err)
 	}
-	parsed, err := time.Parse(time.RFC3339Nano, createdAt)
+	parsed, err := time.Parse(time.RFC3339Nano, createdAtKey)
 	if err != nil {
-		return Project{}, fmt.Errorf("read project creation time: %w", err)
+		return Project{}, "", fmt.Errorf("read project creation time: %w", err)
 	}
 	project.CreatedAt = parsed.UTC()
-	return project, nil
+	return project, createdAtKey, nil
 }
 
 func validateName(name string) error {

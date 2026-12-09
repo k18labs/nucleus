@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/k18labs/nucleus/internal/identity"
 )
@@ -70,7 +69,8 @@ func ClaimStarterTx(ctx context.Context, tx *sql.Tx, projectID string) (Project,
 	if err != nil {
 		return Project{}, fmt.Errorf("claim starter project: %w", err)
 	}
-	return scanProject(tx.QueryRowContext(ctx, `SELECT id, name, slug, status, created_at FROM projects WHERE id = ?`, claimedID))
+	project, _, err := scanProject(tx.QueryRowContext(ctx, `SELECT id, name, slug, status, created_at FROM projects WHERE id = ?`, claimedID))
+	return project, err
 }
 
 // ListForPrincipal returns a page of explicit memberships. For a user,
@@ -79,14 +79,14 @@ func (r *sqliteRepository) ListForPrincipal(ctx context.Context, principal ident
 	if !principal.Valid() || (principal.Type() == identity.PrincipalUser) != (projectID != "") {
 		return Page{}, fmt.Errorf("list project memberships: invalid principal or session project")
 	}
-	if limit < 0 || after.CreatedAt.IsZero() != (after.ID == "") {
+	if limit < 0 || (after.CreatedAtKey == "") != (after.ID == "") {
 		return Page{}, ErrInvalidPage
 	}
 	if limit == 0 {
 		limit = DefaultListLimit
 	}
 	limit = min(limit, MaxListLimit)
-	items, err := r.list(ctx, `SELECT p.id, p.name, p.slug, p.status, p.created_at
+	return r.list(ctx, limit, `SELECT p.id, p.name, p.slug, p.status, p.created_at
 		FROM (SELECT DISTINCT project_id FROM memberships
 			WHERE principal_type = ?1 AND principal_id = ?2 AND (?3 = '' OR project_id = ?3)) AS m
 		JOIN projects AS p ON p.id = m.project_id
@@ -98,13 +98,5 @@ func (r *sqliteRepository) ListForPrincipal(ctx context.Context, principal ident
 		)
 		AND (?4 = '' OR (p.created_at, p.id) > (?5, ?4))
 		ORDER BY p.created_at, p.id LIMIT ?6`,
-		principal.Type(), principal.ID(), projectID, after.ID, after.CreatedAt.UTC().Format(time.RFC3339Nano), limit+1)
-	if err != nil {
-		return Page{}, err
-	}
-	if len(items) <= limit {
-		return Page{Items: items}, nil
-	}
-	last := items[limit-1]
-	return Page{Items: items[:limit], Next: &PagePosition{CreatedAt: last.CreatedAt, ID: last.ID}}, nil
+		principal.Type(), principal.ID(), projectID, after.ID, after.CreatedAtKey, limit+1)
 }

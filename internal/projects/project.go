@@ -17,8 +17,8 @@ type Project struct {
 
 // PagePosition is an internal keyset position for the transport to encode in a cursor.
 type PagePosition struct {
-	CreatedAt time.Time
-	ID        string
+	CreatedAtKey string // Exact SQLite created_at text used for ordering.
+	ID           string
 }
 
 // Page contains a bounded project list and its continuation, if more projects exist.

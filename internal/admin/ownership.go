@@ -81,6 +81,16 @@ func seedCollectionCreationPolicy(ctx context.Context, tx *sql.Tx, projectID, cr
 		return fmt.Errorf("read legacy collection creation policies: %w", err)
 	}
 	defer rows.Close()
+	// Authorize binds both fields to the scope's project. These are the
+	// only operands that stay fixed for every collection creation here.
+	projectFields := map[string]policy.Kind{
+		"principal.project_id": policy.KindString,
+		"record.project_id":    policy.KindString,
+	}
+	projectValues := map[string]policy.Value{
+		"principal.project_id": policy.String(projectID),
+		"record.project_id":    policy.String(projectID),
+	}
 	for rows.Next() {
 		var id, resourceType, resourceID, action, effect string
 		var expression []byte
@@ -88,9 +98,9 @@ func seedCollectionCreationPolicy(ctx context.Context, tx *sql.Tx, projectID, cr
 			return fmt.Errorf("read legacy collection creation policy: %w", err)
 		}
 		if resourceType == "collection" && resourceID == "" && action == "collection.create" && effect == string(policy.EffectAllow) {
-			condition, err := policy.Decode(expression, nil)
+			condition, err := policy.Decode(expression, projectFields)
 			if err == nil {
-				if allowed, err := policy.Evaluate(condition, nil, nil); err == nil && allowed {
+				if allowed, err := policy.Evaluate(condition, projectFields, projectValues); err == nil && allowed {
 					return nil
 				}
 			}

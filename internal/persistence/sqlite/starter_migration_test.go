@@ -54,6 +54,7 @@ func TestStarterProjectMigrationPreservesReservation(t *testing.T) {
 }
 
 func TestStarterProjectMigrationAdoptsCompatibleLegacySeed(t *testing.T) {
+	const legacyOwnerPermissions = `[ "user.manage", "record.write", "record.read", "record.delete", "policy.manage", "membership.manage", "collection.read", "collection.create", "audit.read" ]`
 	for _, tc := range []struct {
 		name        string
 		roleID      string
@@ -66,10 +67,32 @@ func TestStarterProjectMigrationAdoptsCompatibleLegacySeed(t *testing.T) {
 		{
 			name:        "legacy IDs, reordered permission set, and equivalent allow",
 			roleID:      "legacy-owner",
-			permissions: `[ "user.manage", "record.write", "record.read", "record.delete", "policy.manage", "membership.manage", "collection.read", "collection.create", "audit.read" ]`,
+			permissions: legacyOwnerPermissions,
 			policyID:    "legacy-allow",
 			effect:      "allow",
 			expression:  `{"op":"not","children":[{"op":"false"}]}`,
+		},
+		{
+			name:        "equivalent allow compares trusted project IDs",
+			roleID:      "legacy-owner",
+			permissions: legacyOwnerPermissions,
+			policyID:    "owner-collection-create",
+			effect:      "allow",
+			expression:  `{"op":"eq","field":"principal.project_id","compare_field":"record.project_id"}`,
+		},
+		{
+			name:       "allow depends on the acting operator",
+			policyID:   "owner-collection-create",
+			effect:     "allow",
+			expression: `{"op":"eq","field":"principal.id","value":{"kind":"string","string":"operator"}}`,
+			conflict:   true,
+		},
+		{
+			name:       "allow compares to a different project ID",
+			policyID:   "owner-collection-create",
+			effect:     "allow",
+			expression: `{"op":"eq","field":"principal.project_id","value":{"kind":"string","string":"different-project"}}`,
+			conflict:   true,
 		},
 		{
 			name:        "incompatible role",
