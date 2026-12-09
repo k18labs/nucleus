@@ -2,15 +2,57 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/BurntSushi/toml"
 )
+
+// Default returns the validated standalone configuration.
+func Default() Config {
+	return defaultConfig()
+}
+
+// WriteDefaultFile writes the standalone defaults to a new file. It creates
+// parent directories as needed and never overwrites an existing file.
+func WriteDefaultFile(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("write default config: path must not be blank")
+	}
+	var contents bytes.Buffer
+	if err := toml.NewEncoder(&contents).Encode(Default()); err != nil {
+		return fmt.Errorf("encode default config: %w", err)
+	}
+	parent := filepath.Dir(path)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return fmt.Errorf("create config directory: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create default config %q: %w", path, err)
+	}
+	removePartial := true
+	defer func() {
+		_ = f.Close()
+		if removePartial {
+			_ = os.Remove(path)
+		}
+	}()
+	if _, err := f.Write(contents.Bytes()); err != nil {
+		return fmt.Errorf("write default config %q: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close default config %q: %w", path, err)
+	}
+	removePartial = false
+	return nil
+}
 
 // Config is the validated standalone nucleus configuration.
 type Config struct {

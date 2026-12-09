@@ -1,0 +1,274 @@
+// Package core wires the standalone nucleus process lifecycle.
+package core
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gofrs/flock"
+	"github.com/k18labs/nucleus/internal/config"
+	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
+	"github.com/k18labs/nucleus/internal/projects"
+)
+
+const shutdownTimeout = 5 * time.Second
+
+// DatabaseLock is a non-blocking cross-process lock associated with one
+// canonical local SQLite database path.
+type DatabaseLock struct {
+	file *flock.Flock
+	once sync.Once
+	err  error
+}
+
+// AcquireDatabaseLock acquires the single-server lock for path without
+// waiting. Call Close to release it on every exit path.
+func AcquireDatabaseLock(path string) (*DatabaseLock, error) {
+	canonical, err := canonicalDatabasePath(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(canonical), 0o700); err != nil {
+		return nil, fmt.Errorf("create database lock directory: %w", err)
+	}
+	lockFile := flock.New(canonical+".lock", flock.SetPermissions(0o600))
+	locked, err := lockFile.TryLock()
+	if err != nil {
+		_ = lockFile.Close()
+		return nil, fmt.Errorf("acquire database lock: %w", err)
+	}
+	if !locked {
+		_ = lockFile.Close()
+		return nil, fmt.Errorf("database %q is already in use by another nucleus process", canonical)
+	}
+	return &DatabaseLock{file: lockFile}, nil
+}
+
+// Close releases the database lock. It is safe to call more than once.
+func (l *DatabaseLock) Close() error {
+	if l == nil {
+		return nil
+	}
+	l.once.Do(func() {
+		l.err = errors.Join(l.file.Unlock(), l.file.Close())
+	})
+	return l.err
+}
+
+func canonicalDatabasePath(path string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", fmt.Errorf("canonical database path: path must not be blank")
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("canonical database path: %w", err)
+	}
+	absPath = filepath.Clean(absPath)
+	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
+		absPath = resolved
+	} else if errors.Is(err, os.ErrNotExist) {
+		parent, parentErr := filepath.EvalSymlinks(filepath.Dir(absPath))
+		if parentErr == nil {
+			absPath = filepath.Join(parent, filepath.Base(absPath))
+		} else if !errors.Is(parentErr, os.ErrNotExist) {
+			return "", fmt.Errorf("canonical database directory: %w", parentErr)
+		}
+	} else {
+		return "", fmt.Errorf("canonical database path: %w", err)
+	}
+	if runtime.GOOS == "windows" {
+		absPath = strings.ToLower(absPath)
+	}
+	return absPath, nil
+}
+
+// App owns the standalone listener, database, repositories, and instance lock.
+type App struct {
+	server   *http.Server
+	listener net.Listener
+	db       *sql.DB
+	projects projects.Repository
+	lock     *DatabaseLock
+	logger   *slog.Logger
+	ready    atomic.Bool
+	close    sync.Once
+	closeErr error
+}
+
+// Start validates the listener, exclusively opens and migrates the database,
+// wires local services, then opens the loopback listener.
+func Start(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if err := validateLoopback(cfg.Server.Listen); err != nil {
+		return nil, err
+	}
+	lock, err := AcquireDatabaseLock(cfg.Database.Path)
+	if err != nil {
+		return nil, err
+	}
+	cleanupLock := true
+	defer func() {
+		if cleanupLock {
+			_ = lock.Close()
+		}
+	}()
+
+	db, err := nucleussqlite.Open(ctx, cfg.Database.Path)
+	if err != nil {
+		return nil, err
+	}
+	cleanupDB := true
+	defer func() {
+		if cleanupDB {
+			_ = db.Close()
+		}
+	}()
+	if err := nucleussqlite.Migrate(ctx, db); err != nil {
+		return nil, err
+	}
+
+	listener, err := net.Listen("tcp", cfg.Server.Listen)
+	if err != nil {
+		return nil, fmt.Errorf("listen on %q: %w", cfg.Server.Listen, err)
+	}
+	app := &App{
+		listener: listener,
+		db:       db,
+		projects: projects.NewSQLiteRepository(db),
+		lock:     lock,
+		logger:   logger,
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health/live", healthHandler(func() bool { return true }))
+	mux.HandleFunc("/health/ready", healthHandler(app.ready.Load))
+	app.server = &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       30 * time.Second,
+	}
+	app.ready.Store(true)
+	cleanupDB = false
+	cleanupLock = false
+	logger.Info("nucleus started", "operation", "start", "outcome", "ready", "listen", listener.Addr().String())
+	return app, nil
+}
+
+// Addr is the actual loopback listener address. It is useful when port zero
+// was requested for an ephemeral local listener.
+func (a *App) Addr() net.Addr {
+	if a == nil || a.listener == nil {
+		return nil
+	}
+	return a.listener.Addr()
+}
+
+// Projects returns the installation-local project catalog. No HTTP project
+// routes are exposed until authenticated scope middleware exists.
+func (a *App) Projects() projects.Repository {
+	if a == nil {
+		return nil
+	}
+	return a.projects
+}
+
+// Serve serves health endpoints until cancellation, an error, or Close.
+func (a *App) Serve(ctx context.Context) error {
+	if a == nil || a.server == nil || a.listener == nil {
+		return fmt.Errorf("serve nucleus: application is not started")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cancelWatch := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = a.Close()
+		case <-cancelWatch:
+		}
+	}()
+	err := a.server.Serve(a.listener)
+	close(cancelWatch)
+	closeErr := a.Close()
+	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
+		return closeErr
+	}
+	return errors.Join(fmt.Errorf("serve HTTP: %w", err), closeErr)
+}
+
+// Close stops accepting requests, drains HTTP work for at most five seconds,
+// then closes SQLite and releases the single-server lock.
+func (a *App) Close() error {
+	if a == nil {
+		return nil
+	}
+	a.close.Do(func() {
+		a.ready.Store(false)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		shutdownErr := a.server.Shutdown(shutdownCtx)
+		if shutdownErr != nil {
+			shutdownErr = errors.Join(shutdownErr, a.server.Close())
+		}
+		listenerErr := a.listener.Close()
+		if errors.Is(listenerErr, net.ErrClosed) {
+			listenerErr = nil
+		}
+		dbErr := a.db.Close()
+		lockErr := a.lock.Close()
+		a.closeErr = errors.Join(shutdownErr, listenerErr, dbErr, lockErr)
+		a.logger.Info("nucleus stopped", "operation", "shutdown", "outcome", outcome(a.closeErr))
+	})
+	return a.closeErr
+}
+
+func validateLoopback(address string) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("validate server listen address: %w", err)
+	}
+	if strings.EqualFold(host, "localhost") {
+		return nil
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("validate server listen address: v0.1 serves only on loopback")
+	}
+	return nil
+}
+
+func healthHandler(healthy func() bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		if !healthy() {
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+	}
+}
+
+func outcome(err error) string {
+	if err != nil {
+		return "error"
+	}
+	return "ok"
+}

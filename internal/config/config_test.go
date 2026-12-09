@@ -1,11 +1,50 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestDefaultReturnsValidatedStandaloneConfiguration(t *testing.T) {
+	cfg := Default()
+	if cfg.Database.Driver != "sqlite" || cfg.Database.Path != "./data/nucleus.db" {
+		t.Fatalf("Default().Database = %#v, want standalone SQLite defaults", cfg.Database)
+	}
+	if cfg.Server.Listen != "127.0.0.1:8080" {
+		t.Fatalf("Default().Server.Listen = %q, want loopback default", cfg.Server.Listen)
+	}
+}
+
+func TestWriteDefaultFileCreatesStrictConfigWithoutOverwriting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config", "nucleus.toml")
+	if err := WriteDefaultFile(path); err != nil {
+		t.Fatalf("WriteDefaultFile() error = %v", err)
+	}
+	written, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	if _, err := Load(strings.NewReader(string(written))); err != nil {
+		t.Fatalf("written default config does not load: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("operator-owned\n"), 0o600); err != nil {
+		t.Fatalf("replace fixture: %v", err)
+	}
+	err = WriteDefaultFile(path)
+	if !errors.Is(err, os.ErrExist) {
+		t.Fatalf("WriteDefaultFile(existing) error = %v, want os.ErrExist", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(existing) error = %v", err)
+	}
+	if string(got) != "operator-owned\n" {
+		t.Fatalf("existing config = %q, want unchanged operator content", got)
+	}
+}
 
 const designExample = `[server]
 listen = "127.0.0.1:8080"

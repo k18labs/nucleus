@@ -1,0 +1,227 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/k18labs/nucleus/internal/config"
+	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
+)
+
+func TestRunHelpVersionAndUnknownCommand(t *testing.T) {
+	for _, args := range [][]string{nil, {"help"}, {"--help"}} {
+		var stdout, stderr bytes.Buffer
+		if code := Run(context.Background(), args, strings.NewReader(""), &stdout, &stderr); code != 0 {
+			t.Fatalf("Run(%v) code = %d, stderr=%q", args, code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "Usage:") || stderr.Len() != 0 {
+			t.Fatalf("Run(%v) stdout=%q stderr=%q, want help on stdout", args, stdout.String(), stderr.String())
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := Run(context.Background(), []string{"version"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("version code = %d, stderr=%q", code, stderr.String())
+	}
+	if strings.TrimSpace(stdout.String()) != "nucleus 0.1.0" || stderr.Len() != 0 {
+		t.Fatalf("version stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{"mystery"}, strings.NewReader(""), &stdout, &stderr); code != 2 {
+		t.Fatalf("unknown command code = %d, want 2", code)
+	}
+	if stdout.Len() != 0 || !strings.Contains(stderr.String(), "unknown command") {
+		t.Fatalf("unknown stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+}
+
+func TestRunInitCreatesAndPreservesLocalFoundationWithoutPrintingToken(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "nucleus.toml")
+	var stdout, stderr bytes.Buffer
+	args := []string{"init", "--config", configPath}
+	if code := Run(context.Background(), args, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("init code = %d, stderr=%q", code, stderr.String())
+	}
+	configContents, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("ReadFile(config) error = %v", err)
+	}
+	if _, err := config.Load(bytes.NewReader(configContents)); err != nil {
+		t.Fatalf("generated config does not load: %v", err)
+	}
+	tokenPath := filepath.Join(root, "data", "bootstrap.token")
+	rawToken, err := os.ReadFile(tokenPath)
+	if err != nil {
+		t.Fatalf("ReadFile(token) error = %v", err)
+	}
+	if bytes.Contains(stdout.Bytes(), rawToken) || bytes.Contains(stderr.Bytes(), rawToken) {
+		t.Fatal("init printed the enrollment credential")
+	}
+	if !strings.Contains(stdout.String(), tokenPath) || !strings.Contains(stdout.String(), "expires") {
+		t.Fatalf("init stdout = %q, want token path and expiry", stdout.String())
+	}
+
+	dbPath := filepath.Join(root, "data", "nucleus.db")
+	db, err := nucleussqlite.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	var projectID, projectName, projectSlug string
+	if err := db.QueryRow(`SELECT id, name, slug FROM projects`).Scan(&projectID, &projectName, &projectSlug); err != nil {
+		t.Fatalf("query starter project: %v", err)
+	}
+	if projectID == "" || projectName != "Starter Project" || projectSlug != "starter" {
+		t.Fatalf("starter project = %q %q %q", projectID, projectName, projectSlug)
+	}
+	var storedHash []byte
+	var expiresRaw string
+	if err := db.QueryRow(`SELECT token_hash, expires_at FROM bootstrap_tokens WHERE consumed_at IS NULL`).Scan(&storedHash, &expiresRaw); err != nil {
+		t.Fatalf("query enrollment: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	wantHash := sha256.Sum256(rawToken)
+	if !bytes.Equal(storedHash, wantHash[:]) {
+		t.Fatalf("stored token hash = %x, want SHA-256 of file", storedHash)
+	}
+	expires, err := time.Parse(time.RFC3339Nano, expiresRaw)
+	if err != nil || time.Until(expires) < 14*time.Minute || time.Until(expires) > 15*time.Minute {
+		t.Fatalf("enrollment expiry = %q (%v), want approximately 15 minutes", expiresRaw, err)
+	}
+
+	firstOutput := stdout.String()
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), args, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("repeat init code = %d, stderr=%q", code, stderr.String())
+	}
+	afterConfig, _ := os.ReadFile(configPath)
+	afterToken, _ := os.ReadFile(tokenPath)
+	if !bytes.Equal(afterConfig, configContents) {
+		t.Fatal("repeat init overwrote existing config")
+	}
+	if !bytes.Equal(afterToken, rawToken) {
+		t.Fatal("repeat init replaced active enrollment token")
+	}
+	if stdout.String() != firstOutput {
+		t.Fatalf("repeat init output = %q, want preserved path and expiry %q", stdout.String(), firstOutput)
+	}
+	db, err = nucleussqlite.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer db.Close()
+	var projectCount, tokenCount int
+	if err := db.QueryRow(`SELECT count(*) FROM projects`).Scan(&projectCount); err != nil {
+		t.Fatalf("count projects: %v", err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM bootstrap_tokens`).Scan(&tokenCount); err != nil {
+		t.Fatalf("count tokens: %v", err)
+	}
+	if projectCount != 1 || tokenCount != 1 {
+		t.Fatalf("repeat init counts = projects %d, tokens %d; want 1, 1", projectCount, tokenCount)
+	}
+}
+
+func TestRunInitNeverOverwritesExistingConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nucleus.toml")
+	original := []byte("operator content that is not valid TOML = [")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run(context.Background(), []string{"init", "--config", path}, strings.NewReader(""), &stdout, &stderr); code != 1 {
+		t.Fatalf("init invalid existing config code = %d, want 1", code)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	if !bytes.Equal(got, original) {
+		t.Fatalf("existing config = %q, want unchanged %q", got, original)
+	}
+}
+
+func TestRunMigrateAndDoctor(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "nucleus.toml")
+	if err := config.WriteDefaultFile(configPath); err != nil {
+		t.Fatalf("WriteDefaultFile() error = %v", err)
+	}
+	for _, command := range []string{"migrate", "doctor"} {
+		var stdout, stderr bytes.Buffer
+		if code := Run(context.Background(), []string{command, "--config", configPath}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+			t.Fatalf("%s code = %d, stderr=%q", command, code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "ok") {
+			t.Fatalf("%s stdout = %q, want ok", command, stdout.String())
+		}
+	}
+}
+
+func TestRunServeStopsCleanlyOnCancellation(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "nucleus.toml")
+	if err := config.WriteDefaultFile(configPath); err != nil {
+		t.Fatalf("WriteDefaultFile() error = %v", err)
+	}
+	contents, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	contents = bytes.Replace(contents, []byte(`listen = "127.0.0.1:8080"`), []byte(`listen = "127.0.0.1:0"`), 1)
+	if err := os.WriteFile(configPath, contents, 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stdout, stderr lockedBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- Run(ctx, []string{"serve", "--config", configPath}, strings.NewReader(""), &stdout, &stderr)
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(stdout.String(), "serve: listening on 127.0.0.1:") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(stdout.String(), "serve: listening on 127.0.0.1:") {
+		t.Fatalf("serve did not start; stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("serve cancellation code = %d, stderr=%q", code, stderr.String())
+		}
+	case <-time.After(7 * time.Second):
+		t.Fatal("serve did not stop within bounded shutdown window")
+	}
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
