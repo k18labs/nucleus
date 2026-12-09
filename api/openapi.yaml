@@ -101,7 +101,7 @@ paths:
   /v1/projects/{project_id}/auth/logout:
     post:
       operationId: logout
-      summary: Revoke the current session
+      summary: Revoke the user's own session in its original project, including after membership removal
       security:
       - bearerAuth: []
       parameters:

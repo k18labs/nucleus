@@ -77,7 +77,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Revoke the current session */
+        /** Revoke the user's own session in its original project, including after membership removal */
         post: operations["logout"];
         delete?: never;
         options?: never;

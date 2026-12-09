@@ -523,9 +523,10 @@ func (s *Service) refresh(ctx context.Context, rawToken string, expectedType ide
 	return rotated, nil
 }
 
-// Revoke ends the session associated with a still-recognized access token.
-func (s *Service) Revoke(ctx context.Context, rawToken string) error {
-	return s.revoke(ctx, rawToken, "", false)
+// LogoutAccess ends the session owning this access token within its original
+// project. An empty project selects only a platform operator session.
+func (s *Service) LogoutAccess(ctx context.Context, projectID, rawToken string) error {
+	return s.revoke(ctx, rawToken, projectID, false)
 }
 
 // LogoutBrowser revokes the family identified by a scoped browser refresh
@@ -568,7 +569,7 @@ func (s *Service) revoke(ctx context.Context, rawToken, expectedProject string, 
 		}
 		return ErrInvalidCredentials
 	}
-	if browser && (nullableString(projectID) != expectedProject || (principalType == string(identity.PrincipalOperator)) != (expectedProject == "")) {
+	if nullableString(projectID) != expectedProject || (principalType == string(identity.PrincipalOperator)) != (expectedProject == "") {
 		return ErrProjectAccessDenied
 	}
 	principal, err := identity.NewPrincipal(principalID, identity.PrincipalType(principalType))

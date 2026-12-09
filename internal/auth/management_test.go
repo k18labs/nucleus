@@ -42,7 +42,7 @@ func TestOperatorManagementRequiresCurrentPasswordProof(t *testing.T) {
 				}
 				want = ErrRecentPasswordRequired
 			case "revoked session":
-				if err := service.Revoke(ctx, credentials.AccessToken); err != nil {
+				if err := service.LogoutAccess(ctx, "", credentials.AccessToken); err != nil {
 					t.Fatal(err)
 				}
 			case "rotated session":

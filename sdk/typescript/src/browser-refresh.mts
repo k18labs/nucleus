@@ -6,21 +6,44 @@ export type BrowserSession = { session_id: string; csrf_token: string };
 export async function inBrowserSessionLock<T>(
   signal: AbortSignal | undefined,
   operation: () => Promise<T>,
+  mode: LockMode = "exclusive",
 ): Promise<T> {
   if (!navigator.locks) throw new Error("Browser sessions require Web Locks.");
   return await navigator.locks.request(
     "nucleus.browser.refresh.v1",
-    { signal },
+    { signal, mode },
     operation,
   );
+}
+
+// Only the waiter is cancelled after a rotation has been sent. The Web Lock
+// stays with the operation until fetch has received the replacement cookies.
+export function withBrowserRefreshLock<T>(
+  signal: AbortSignal,
+  operation: (beginRotation: () => AbortSignal) => Promise<T>,
+): Promise<T> {
+  signal.throwIfAborted();
+  const locked = inBrowserSessionLock(signal, () =>
+    operation(() => {
+      signal.throwIfAborted();
+      return AbortSignal.timeout(30_000);
+    }),
+  );
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    locked
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", abort));
+  });
 }
 
 export async function refreshBrowserSession(
   previous: BrowserSession,
   projectId?: string,
-  signal?: AbortSignal,
+  signal = AbortSignal.timeout(30_000),
 ): Promise<BrowserSession> {
-  return inBrowserSessionLock(signal, async () => {
+  return withBrowserRefreshLock(signal, async (beginRotation) => {
     const options: RequestInit = {
       credentials: "same-origin",
       mode: "same-origin",
@@ -43,6 +66,7 @@ export async function refreshBrowserSession(
         : `/v1/projects/${encodeURIComponent(projectId)}/auth/browser/session/refresh`;
     const response = await fetch(path, {
       ...options,
+      signal: beginRotation(),
       method: "POST",
       headers: { "X-Nucleus-CSRF": current.csrf_token },
     });

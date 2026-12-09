@@ -2,6 +2,7 @@ import { projectAPI } from "./database.js";
 import { originOf, segment, signalFor, transport, type Call } from "./http.js";
 import {
   inBrowserSessionLock,
+  withBrowserRefreshLock,
   type BrowserSession,
 } from "./browser-refresh.mjs";
 import { NucleusError, type CallOptions } from "./types.js";
@@ -29,11 +30,9 @@ export function createBrowserClient({ projectId }: BrowserOptions) {
   async function state(signal: AbortSignal) {
     const expected = selected;
     if (!expected) throw signedOut();
-    const p = await probe(signal);
-    check(p, expected);
-    if (p.access_current)
-      return { session_id: expected, csrf_token: p.csrf_token };
-    return inBrowserSessionLock(signal, async () => {
+    // The server can commit rotation before its Set-Cookie headers arrive.
+    // Observe the shared pair only after earlier rotations finish.
+    return withBrowserRefreshLock(signal, async (beginRotation) => {
       const current = await probe(signal);
       check(current, expected);
       if (current.access_current)
@@ -41,7 +40,7 @@ export function createBrowserClient({ projectId }: BrowserOptions) {
       const fresh = await send<BrowserSession>({
         path: base + "/refresh",
         method: "POST",
-        signal,
+        signal: beginRotation(),
         headers: { "X-Nucleus-CSRF": current.csrf_token },
       });
       if (fresh.session_id !== expected) throw signedOut();
@@ -62,7 +61,12 @@ export function createBrowserClient({ projectId }: BrowserOptions) {
   return {
     ...projectAPI(projectId, call),
     async restore(o?: CallOptions) {
-      const p = await probe(signalFor(o));
+      const signal = signalFor(o);
+      const p = await inBrowserSessionLock(
+        signal,
+        () => probe(signal),
+        "shared",
+      );
       selected = p.project_id === projectId ? p.session_id : undefined;
       return selected !== undefined;
     },

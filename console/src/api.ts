@@ -1,6 +1,7 @@
 import { parse, stringify } from "lossless-json";
 import {
   refreshBrowserSession,
+  inBrowserSessionLock,
   type BrowserSession,
 } from "../../sdk/typescript/src/browser-refresh.mts";
 
@@ -79,8 +80,12 @@ export type Probe = {
   access_current: boolean;
   recent_password: boolean;
 };
-export const probe = (signal?: AbortSignal) =>
-  request<Probe>("/v1/auth/browser/csrf", "GET", undefined, {}, signal);
+export const probe = (signal = AbortSignal.timeout(30_000)) =>
+  inBrowserSessionLock(
+    signal,
+    () => request<Probe>("/v1/auth/browser/csrf", "GET", undefined, {}, signal),
+    "shared",
+  );
 export type Project = { id: string; name: string; slug: string };
 export type Page<T> = { items: T[] | null; next_cursor: string | null };
 export class Client {

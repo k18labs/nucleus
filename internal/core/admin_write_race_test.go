@@ -194,7 +194,7 @@ func TestTransportMutationsCheckSessionAfterWaitingForWriter(t *testing.T) {
 		case "rotation":
 			_, err = reader.RefreshOperator(ctx, creds.RefreshToken)
 		case "revocation":
-			err = reader.Revoke(ctx, creds.AccessToken)
+			err = reader.LogoutAccess(ctx, creds.ProjectID, creds.AccessToken)
 		case "platform-role", "membership", "proof":
 			wantHTTP, wantRPC = "403", codes.PermissionDenied
 		}

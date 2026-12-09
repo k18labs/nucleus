@@ -294,7 +294,7 @@ func TestResolveProjectScopeRequiresLiveMembershipAndAggregatesRoles(t *testing.
 	if _, err := service.ResolveProjectScope(ctx, authenticated, "project-b"); !errors.Is(err, ErrProjectAccessDenied) {
 		t.Fatalf("ResolveProjectScope(unassigned project) error = %v", err)
 	}
-	if err := service.Revoke(ctx, credentials.AccessToken); err != nil {
+	if err := service.LogoutAccess(ctx, "", credentials.AccessToken); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.ResolveProjectScope(ctx, authenticated, "project-a"); !errors.Is(err, ErrInvalidCredentials) {

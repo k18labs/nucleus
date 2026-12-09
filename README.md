@@ -29,7 +29,8 @@ REST routes below are relative to `/v1/projects/{project_id}`. Project-scoped RP
 | --- | --- | --- |
 | `POST /auth/login` | `AuthService.Login` | Verified project user's email and password |
 | `POST /auth/refresh` | `AuthService.Refresh` | Project-bound refresh token |
-| `POST /auth/logout`, `GET /auth/me` | `Logout`, `GetMe` | Access token and current project membership |
+| `POST /auth/logout` | `Logout` | Access token owned by a user in the selected project, including users without a current role |
+| `GET /auth/me` | `GetMe` | Access token and current project membership |
 | `GET`, `POST /collections` | `DatabaseService.ListCollections`, `CreateCollection` | Access token, membership, action permission and policy |
 | `GET`, `POST /collections/{id}/records` | `ListRecords`, `CreateRecord` | Same project authorization |
 | `GET`, `PATCH`, `DELETE /collections/{id}/records/{record_id}` | `GetRecord`, `UpdateRecord`, `DeleteRecord` | Same project authorization |

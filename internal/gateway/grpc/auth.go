@@ -55,8 +55,12 @@ func credentialsResponse(ctx context.Context, c auth.Credentials, err error) (*v
 	return &v1.Credentials{AccessToken: c.AccessToken, RefreshToken: c.RefreshToken, AccessExpiresAt: timestamppb.New(c.AccessExpiresAt), RefreshExpiresAt: timestamppb.New(c.ExpiresAt), TokenType: "Bearer"}, nil
 }
 
-func (s *service) Logout(ctx context.Context, _ *v1.ProjectRequest) (*emptypb.Empty, error) {
-	if err := s.auth.Revoke(ctx, state(ctx).token); err != nil {
+func (s *service) Logout(ctx context.Context, r *v1.ProjectRequest) (*emptypb.Empty, error) {
+	return s.logoutAccess(ctx, r.GetProjectId())
+}
+
+func (s *service) logoutAccess(ctx context.Context, projectID string) (*emptypb.Empty, error) {
+	if err := s.auth.LogoutAccess(ctx, projectID, state(ctx).token); err != nil {
 		return nil, err
 	}
 	return &emptypb.Empty{}, nil

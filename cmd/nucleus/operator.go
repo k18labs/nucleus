@@ -207,7 +207,7 @@ func runOperator(parent context.Context, args []string, stdin io.Reader, stdout,
 	defer func() {
 		revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), operationTimeout)
 		defer cancel()
-		err = errors.Join(err, service.Revoke(revokeCtx, credentials.AccessToken))
+		err = errors.Join(err, service.LogoutAccess(revokeCtx, "", credentials.AccessToken))
 	}()
 	authenticated, err := service.ValidateAccess(ctx, credentials.AccessToken)
 	if err != nil {

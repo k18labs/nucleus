@@ -160,7 +160,7 @@ func (s *service) authorize(ctx context.Context, req any, info *grpc.UnaryServer
 	case v1.AuthService_OperatorGetMe_FullMethodName, v1.AuthService_OperatorStepUp_FullMethodName, v1.AuthService_OperatorLogout_FullMethodName, v1.AdminService_CreateProject_FullMethodName, v1.AdminService_AdoptStarter_FullMethodName, v1.AdminService_ListPlatformAudit_FullMethodName:
 		call.platform, err = s.auth.ResolvePlatformScope(ctx, p)
 	case v1.AdminService_ListProjects_FullMethodName:
-	case v1.AuthService_StepUp_FullMethodName:
+	case v1.AuthService_StepUp_FullMethodName, v1.AuthService_Logout_FullMethodName:
 		if p.Principal().Type() != identity.PrincipalUser || p.ProjectID() != project {
 			return nil, auth.ErrProjectAccessDenied
 		}

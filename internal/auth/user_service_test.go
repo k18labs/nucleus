@@ -115,8 +115,23 @@ func TestProjectUserRegistrationVerificationAndProjectBoundSession(t *testing.T)
 	if _, err := service.ResolveProjectScope(ctx, authenticated, "project-b"); !errors.Is(err, ErrProjectAccessDenied) {
 		t.Fatalf("ResolveProjectScope(other project) error = %v", err)
 	}
-	if _, err := service.Refresh(ctx, credentials.RefreshToken); err != nil {
+	rotated, err := service.Refresh(ctx, credentials.RefreshToken)
+	if err != nil {
 		t.Fatalf("Refresh(user) error = %v", err)
+	}
+	for _, other := range []string{"project-b", ""} {
+		if err := service.LogoutAccess(ctx, other, rotated.AccessToken); !errors.Is(err, ErrProjectAccessDenied) {
+			t.Fatalf("logout through wrong scope %q = %v", other, err)
+		}
+	}
+	if err := service.LogoutAccess(ctx, "project-a", rotated.AccessToken); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ValidateAccess(ctx, rotated.AccessToken); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("logged-out access: %v", err)
+	}
+	if _, err := service.RefreshProject(ctx, "project-a", rotated.RefreshToken); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("logged-out refresh: %v", err)
 	}
 	var auditCount int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM audit_events WHERE project_id = 'project-a' AND action IN ('auth.register','auth.verify_email','auth.login')`).Scan(&auditCount); err != nil {

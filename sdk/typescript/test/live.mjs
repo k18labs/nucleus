@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { checkSharedRotation } from "./live-cancellation.mjs";
 import { chromium } from "@playwright/test";
 import { createNodeClient, MemoryTokenProvider } from "../dist/node.js";
 import { LosslessNumber } from "../dist/index.js";
@@ -67,8 +68,7 @@ try {
         throw new Error("Failed browser session restoration");
       await current.stepUp(password);
       await current.deleteRecord(id, row.id, updated.version);
-      await current.logout();
-      if (await client.restore()) throw new Error("Session was not revoked");
+      window.currentSDKClient = current;
       return {
         project: identity.project_id,
         amount: updated.data.amount.toString(),
@@ -77,6 +77,11 @@ try {
     },
     { email, password, id: collection.id, recordId: min.id },
   );
+  await checkSharedRotation(context,tab,origin,collection.id,max.id);
+  await tab.evaluate(async()=>{
+    await window.currentSDKClient.logout();
+    if(await window.currentSDKClient.restore()) throw new Error("Session was not revoked.");
+  });
   assert.deepEqual(data, {
     project: "alpha",
     amount: "12345678901234.1234567890",
@@ -91,6 +96,18 @@ await assert.rejects(
 );
 await node.logout();
 assert.equal(tokens.read(origin + "/v1/projects/alpha/auth"), null);
+const unassigned = createNodeClient({ origin, projectId: "beta", tokens });
+await unassigned.login(email, password);
+await assert.rejects(unassigned.me(), (e) => e.status === 404);
+const beforeLogout = tokens.read(origin + "/v1/projects/beta/auth");
+await unassigned.logout();
+assert.equal(tokens.read(origin + "/v1/projects/beta/auth"), null);
+const rejected = await fetch(origin + "/v1/projects/beta/auth/refresh", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ refresh_token: beforeLogout.refresh_token }),
+});
+assert.equal(rejected.status, 401);
 console.log(
   "Real Node and Chromium SDK auth, project discovery, lossless CRUD, filters, conditional writes and pagination passed.",
 );

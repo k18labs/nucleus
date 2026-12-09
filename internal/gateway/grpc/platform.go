@@ -26,7 +26,7 @@ func (s *service) OperatorRefresh(ctx context.Context, _ *emptypb.Empty) (*v1.Cr
 	return credentialsResponse(ctx, c, err)
 }
 func (s *service) OperatorLogout(ctx context.Context, _ *emptypb.Empty) (*emptypb.Empty, error) {
-	return s.Logout(ctx, nil)
+	return s.logoutAccess(ctx, "")
 }
 func (s *service) OperatorGetMe(ctx context.Context, _ *emptypb.Empty) (*v1.PlatformIdentity, error) {
 	scope := state(ctx).platform

@@ -105,8 +105,19 @@ func TestDatabaseTransportAuthorizationParity(t *testing.T) {
 			check("alpha", own[6:], 0, "", codes.OK)
 			check("alpha", own[4:5], 404, "NOT_FOUND", codes.NotFound)
 			f.exec(`DELETE FROM memberships WHERE project_id='alpha'`)
-			check("alpha", sessionCalls("alpha"), 404, "NOT_FOUND", codes.NotFound)
+			// Losing membership removes project authority immediately. Ending the
+			// caller's own session still requires only the correctly bound token.
+			me, logout := sessionCalls("alpha")[:1], sessionCalls("alpha")[1:]
+			check("alpha", me, 404, "NOT_FOUND", codes.NotFound)
 			check("alpha", own, 404, "NOT_FOUND", codes.NotFound)
+			for _, state := range []string{"last role removed", "signed in without a role"} {
+				if state == "signed in without a role" {
+					f.login()
+				}
+				check("beta", sessionCalls("beta")[1:], 404, "NOT_FOUND", codes.NotFound)
+				check("alpha", logout, 0, "", codes.OK)
+				check("alpha", logout, 401, "UNAUTHENTICATED", codes.Unauthenticated)
+			}
 		})
 	}
 }

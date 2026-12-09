@@ -51,7 +51,7 @@ func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.Cr
 	h := &Handler{admin: administration, origin: publicOrigin, auth: a, data: d, cursors: c, limiter: l, maxBytes: maxBytes, mux: http.NewServeMux()}
 	h.route("POST", loginPath, false, h.login)
 	h.route("POST", refreshPath, false, h.refresh)
-	h.route("POST", base+"/auth/logout", true, h.logout)
+	h.register("POST", base+"/auth/logout", userSessionRoute, h.logout)
 	h.route("GET", base+"/auth/me", true, h.me)
 	collections := base + "/collections"
 	records := collections + "/{id}/records"
@@ -213,7 +213,7 @@ func (h *Handler) logout(w http.ResponseWriter, r request) error {
 	if err := emptyBody(r.body); err != nil {
 		return err
 	}
-	if err := h.auth.Revoke(r.Context(), r.token); err != nil {
+	if err := h.auth.LogoutAccess(r.Context(), r.PathValue("project_id"), r.token); err != nil {
 		return err
 	}
 	w.WriteHeader(204)

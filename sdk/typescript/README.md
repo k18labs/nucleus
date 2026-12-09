@@ -15,7 +15,7 @@ const identity = await db.me();
 const collections = await db.listCollections({ limit: 25 });
 ```
 
-`restore()` explicitly attaches the client to the current browser session for this project. Calls check the original session ID and bind reads and writes to it. The client uses the server's CSRF token for writes and coordinates expired access through an origin-wide Web Lock. Calling `logout()` affects only the selected session. `completeInvitation(token, password)` accepts an invitation with credentials omitted. Handle a changed or revoked session by returning the application to sign-in.
+`restore()` explicitly attaches the client to the current browser session for this project. Calls check the original session ID and bind reads and writes to it. The client uses the server's CSRF token for writes and coordinates expired access through an origin-wide Web Lock. Once rotation is sent it finishes under the lock with its own 30-second deadline. A caller that cancels immediately stops waiting and skips its application request. Calling `logout()` affects only the selected session. A verified user can sign out before receiving a role or after losing their last role. `completeInvitation(token, password)` accepts an invitation with credentials omitted. Handle a changed or revoked session by returning the application to sign-in.
 
 ## Node
 

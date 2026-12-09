@@ -22,12 +22,16 @@ func TestTypeScriptSDKConsumers(t *testing.T) {
 	f := newRESTFixtureAt(t, discardLogger(), time.Now, origin)
 	f.exec(`UPDATE projects SET created_at='2026-01-01T00:00:00Z'`)
 	f.grant()
+	// Beta's verified reader has no role. Signing out is a user session operation.
+	f.exec(`INSERT INTO users(project_id,id,email_normalized,password_hash,verified_at,status,created_at)
+		SELECT 'beta',id,email_normalized,password_hash,verified_at,status,created_at FROM users WHERE project_id='alpha' AND id='reader'`)
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/", f.app.server.Handler)
+	gateSDKRotation(t, mux, f)
 	// The isolated browser fixture imports the compiled public ES modules
 	// directly from the same origin, with the installed runtime dependency.
 	mux.HandleFunc("GET /sdk-test/index", func(w http.ResponseWriter, r *http.Request) {
