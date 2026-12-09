@@ -184,6 +184,51 @@ func TestServiceChecksRulesBeforeCollectionLookup(t *testing.T) {
 	}
 }
 
+func TestServiceChecksResourceSelectorBeforeCollectionLookup(t *testing.T) {
+	ctx := context.Background()
+	db, repo, a, _ := setupRepository(t)
+	a = grantScope(t, a, "record.read", "record.write", "record.delete")
+	c := createTestCollection(t, repo, a, "docs", nil)
+	allowed, err := repo.CreateRecord(ctx, a, c.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden, err := repo.CreateRecord(ctx, a, c.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"record.read", "record.write", "record.delete"} {
+		addRule(t, db, a, "record", action, allowed.ID, "allow", always)
+	}
+	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	for _, collectionID := range []string{c.ID, "absent-collection"} {
+		if _, err := svc.CreateRecord(ctx, a, collectionID, map[string]json.RawMessage{}); !errors.Is(err, ErrDenied) {
+			t.Errorf("create collection %q: %v", collectionID, err)
+		}
+		for _, recordID := range []string{hidden.ID, "absent-record"} {
+			if _, err := svc.GetRecord(ctx, a, collectionID, recordID); !errors.Is(err, ErrDenied) {
+				t.Errorf("get %q/%q: %v", collectionID, recordID, err)
+			}
+			if _, err := svc.UpdateRecord(ctx, a, collectionID, recordID, 1, nil); !errors.Is(err, ErrDenied) {
+				t.Errorf("update %q/%q: %v", collectionID, recordID, err)
+			}
+			if err := svc.DeleteRecord(ctx, a, collectionID, recordID, 1); !errors.Is(err, ErrDenied) {
+				t.Errorf("delete %q/%q: %v", collectionID, recordID, err)
+			}
+		}
+	}
+	if _, err := svc.GetRecord(ctx, a, c.ID, allowed.ID); err != nil {
+		t.Fatalf("exact selector: %v", err)
+	}
+	if _, err := svc.GetRecord(ctx, a, "absent-collection", allowed.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("matching selector against absent collection: %v", err)
+	}
+	rows, _, _, _, err := svc.ListRecords(ctx, a, c.ID, nil, time.Time{}, "", 2)
+	if err != nil || len(rows) != 1 || rows[0].ID != allowed.ID {
+		t.Fatalf("targeted-only listing = %+v, %v", rows, err)
+	}
+}
+
 func TestServiceOptionalPolicyOperandsDenyOnlyAffectedCandidates(t *testing.T) {
 	ctx := context.Background()
 	db, repo, a, _ := setupRepository(t)

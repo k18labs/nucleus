@@ -32,7 +32,14 @@ type operation struct {
 	rules   []policy.Rule
 }
 
-func (s *Service) operation(ctx context.Context, scope identity.ProjectScope, resourceType, action string) (operation, error) {
+// A create has no ID yet, so only a wildcard rule can authorize it.
+// A list can encounter any ID. Other operations require a concrete ID.
+type resourceSelector struct {
+	id   string
+	list bool
+}
+
+func (s *Service) operation(ctx context.Context, scope identity.ProjectScope, resourceType, action string, selector resourceSelector) (operation, error) {
 	if !scope.Valid() || !scope.HasPermission(action) {
 		return operation{}, ErrDenied
 	}
@@ -41,6 +48,9 @@ func (s *Service) operation(ctx context.Context, scope identity.ProjectScope, re
 		return operation{}, ErrDenied
 	}
 	for _, rule := range rules {
+		if !selector.list && rule.ResourceID != "" && rule.ResourceID != selector.id {
+			continue
+		}
 		if rule.Effect == policy.EffectAllow && rule.ProjectID == scope.ProjectID() && rule.ResourceType == resourceType && rule.Action == action {
 			return operation{request: policy.Request{Scope: scope, ResourceType: resourceType, Action: action}, rules: rules}, nil
 		}
@@ -86,7 +96,7 @@ func (op operation) require(id string, data map[string]json.RawMessage) error {
 }
 
 func (s *Service) CreateCollection(ctx context.Context, scope identity.ProjectScope, name string, schema CollectionSchema) (Collection, error) {
-	op, err := s.operation(ctx, scope, "collection", "collection.create")
+	op, err := s.operation(ctx, scope, "collection", "collection.create", resourceSelector{})
 	if err != nil {
 		return Collection{}, err
 	}
@@ -97,7 +107,7 @@ func (s *Service) CreateCollection(ctx context.Context, scope identity.ProjectSc
 }
 
 func (s *Service) ListCollections(ctx context.Context, scope identity.ProjectScope, limit int) ([]Collection, error) {
-	op, err := s.operation(ctx, scope, "collection", "collection.read")
+	op, err := s.operation(ctx, scope, "collection", "collection.read", resourceSelector{list: true})
 	if err != nil {
 		return nil, err
 	}
@@ -131,8 +141,8 @@ func (s *Service) ListCollections(ctx context.Context, scope identity.ProjectSco
 	return s.records.ListCollectionsByID(ctx, scope, exceptions, wildcard, limit)
 }
 
-func (s *Service) recordOperation(ctx context.Context, scope identity.ProjectScope, collectionID, action string) (operation, CollectionSchema, error) {
-	op, err := s.operation(ctx, scope, "record", action)
+func (s *Service) recordOperation(ctx context.Context, scope identity.ProjectScope, collectionID, action string, selector resourceSelector) (operation, CollectionSchema, error) {
+	op, err := s.operation(ctx, scope, "record", action, selector)
 	if err != nil {
 		return operation{}, CollectionSchema{}, err
 	}
@@ -145,7 +155,7 @@ func (s *Service) recordOperation(ctx context.Context, scope identity.ProjectSco
 }
 
 func (s *Service) CreateRecord(ctx context.Context, scope identity.ProjectScope, collectionID string, data map[string]json.RawMessage) (Record, error) {
-	op, schema, err := s.recordOperation(ctx, scope, collectionID, "record.write")
+	op, schema, err := s.recordOperation(ctx, scope, collectionID, "record.write", resourceSelector{})
 	if err != nil {
 		return Record{}, err
 	}
@@ -160,7 +170,10 @@ func (s *Service) CreateRecord(ctx context.Context, scope identity.ProjectScope,
 }
 
 func (s *Service) existingRecord(ctx context.Context, scope identity.ProjectScope, collectionID, recordID, action string) (Record, operation, CollectionSchema, error) {
-	op, schema, err := s.recordOperation(ctx, scope, collectionID, action)
+	if recordID == "" {
+		return Record{}, operation{}, CollectionSchema{}, ErrDenied
+	}
+	op, schema, err := s.recordOperation(ctx, scope, collectionID, action, resourceSelector{id: recordID})
 	if err != nil {
 		return Record{}, operation{}, CollectionSchema{}, err
 	}
@@ -237,7 +250,7 @@ func pageLimit(limit int) (int, error) {
 }
 
 func (s *Service) ListRecords(ctx context.Context, scope identity.ProjectScope, collectionID string, filter *policy.Expression, afterCreatedAt time.Time, afterID string, limit int) ([]Record, time.Time, string, bool, error) {
-	op, _, err := s.recordOperation(ctx, scope, collectionID, "record.read")
+	op, _, err := s.recordOperation(ctx, scope, collectionID, "record.read", resourceSelector{list: true})
 	if err != nil {
 		return nil, time.Time{}, "", false, err
 	}
