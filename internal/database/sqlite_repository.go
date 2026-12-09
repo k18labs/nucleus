@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/outbox"
 	"github.com/k18labs/nucleus/internal/policy"
 	sqlitedriver "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -228,6 +229,9 @@ func (r *sqliteRepository) CreateRecord(ctx context.Context, scope identity.Proj
 	if err := insertRecordReferences(ctx, tx, record, collection.Schema, normalized); err != nil {
 		return Record{}, err
 	}
+	if err := outbox.AppendRecordTx(ctx, tx, scope, collectionID, record.ID, outbox.EventRecordCreated, record.Version); err != nil {
+		return Record{}, fmt.Errorf("append record creation event: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return Record{}, fmt.Errorf("commit record creation: %w", err)
 	}
@@ -342,6 +346,9 @@ func (r *sqliteRepository) UpdateRecord(ctx context.Context, scope identity.Proj
 	if err := insertRecordReferences(ctx, tx, record, collection.Schema, normalized); err != nil {
 		return Record{}, err
 	}
+	if err := outbox.AppendRecordTx(ctx, tx, scope, collectionID, record.ID, outbox.EventRecordUpdated, record.Version); err != nil {
+		return Record{}, fmt.Errorf("append record update event: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return Record{}, fmt.Errorf("commit record update: %w", err)
 	}
@@ -375,6 +382,9 @@ func (r *sqliteRepository) DeleteRecord(ctx context.Context, scope identity.Proj
 	}
 	if deleted == 0 {
 		return missingRecordMutation(ctx, tx, scope, collectionID, recordID)
+	}
+	if err := outbox.AppendRecordTx(ctx, tx, scope, collectionID, recordID, outbox.EventRecordDeleted, expectedVersion); err != nil {
+		return fmt.Errorf("append record deletion event: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit record deletion: %w", err)
