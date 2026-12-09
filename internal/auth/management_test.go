@@ -9,7 +9,7 @@ import (
 )
 
 func TestOperatorManagementRequiresCurrentPasswordProof(t *testing.T) {
-	for _, state := range []string{"old password proof", "revoked session", "rotated session", "expired session"} {
+	for _, state := range []string{"old password proof", "missing password proof", "future password proof", "revoked session", "rotated session", "expired session"} {
 		t.Run(state, func(t *testing.T) {
 			ctx := t.Context()
 			db := openAuthDB(t)
@@ -22,9 +22,25 @@ func TestOperatorManagementRequiresCurrentPasswordProof(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			want := ErrInvalidCredentials
 			switch state {
 			case "old password proof":
-				now = now.Add(5*time.Minute + time.Nanosecond)
+				now = now.Add(5 * time.Minute)
+				if _, err := service.AddOperator(ctx, session, identity.PlatformRoleAuditor, "boundary@example.test", "a long passphrase for tests"); err != nil {
+					t.Fatalf("password proof exactly five minutes old: %v", err)
+				}
+				now = now.Add(time.Nanosecond)
+				want = ErrRecentPasswordRequired
+			case "missing password proof":
+				if _, err := db.ExecContext(ctx, "UPDATE sessions SET password_verified_at = NULL WHERE id = ?", session.SessionID()); err != nil {
+					t.Fatal(err)
+				}
+				want = ErrRecentPasswordRequired
+			case "future password proof":
+				if _, err := db.ExecContext(ctx, "UPDATE sessions SET password_verified_at = ? WHERE id = ?", formatAuthTime(now.Add(time.Nanosecond)), session.SessionID()); err != nil {
+					t.Fatal(err)
+				}
+				want = ErrRecentPasswordRequired
 			case "revoked session":
 				if err := service.Revoke(ctx, credentials.AccessToken); err != nil {
 					t.Fatal(err)
@@ -38,19 +54,32 @@ func TestOperatorManagementRequiresCurrentPasswordProof(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// Refreshed credentials remain live, but do not reset password proof age.
-				now = now.Add(5*time.Minute + time.Nanosecond)
-				if _, err := service.AddOperator(ctx, freshSession, identity.PlatformRoleAuditor, "rotated@example.test", "a long passphrase for tests"); err == nil {
-					t.Error("rotation extended password proof")
+				if _, err := service.AddOperator(ctx, freshSession, identity.PlatformRoleAuditor, "rotated@example.test", "a long passphrase for tests"); err != nil {
+					t.Fatalf("new access credential failed while proof was fresh: %v", err)
 				}
+				if _, err := service.AddOperator(ctx, session, identity.PlatformRoleAuditor, "rejected@example.test", "a long passphrase for tests"); !errors.Is(err, ErrInvalidCredentials) {
+					t.Fatalf("old access credential after rotation with fresh proof: %v", err)
+				}
+				if err := service.DisableOperator(ctx, session, target.ID()); !errors.Is(err, ErrInvalidCredentials) {
+					t.Fatalf("disable with old access credential and fresh proof: %v", err)
+				}
+				// Rotation does not renew the original password proof.
+				now = now.Add(5*time.Minute + time.Nanosecond)
+				if _, err := service.AddOperator(ctx, freshSession, identity.PlatformRoleAuditor, "expired@example.test", "a long passphrase for tests"); !errors.Is(err, ErrRecentPasswordRequired) {
+					t.Fatalf("expired password proof after rotation: %v", err)
+				}
+				if err := service.DisableOperator(ctx, freshSession, target.ID()); !errors.Is(err, ErrRecentPasswordRequired) {
+					t.Fatalf("disable with expired password proof after rotation: %v", err)
+				}
+				return
 			case "expired session":
 				now = now.Add(accessLifetime + time.Second)
 			}
-			if _, err := service.AddOperator(ctx, session, identity.PlatformRoleOperator, "denied@example.test", "a long passphrase for tests"); err == nil {
-				t.Error("account add accepted stale authority")
+			if _, err := service.AddOperator(ctx, session, identity.PlatformRoleOperator, "denied@example.test", "a long passphrase for tests"); !errors.Is(err, want) {
+				t.Errorf("account add: %v, want %v", err, want)
 			}
-			if err := service.DisableOperator(ctx, session, target.ID()); err == nil {
-				t.Error("account disable accepted stale authority")
+			if err := service.DisableOperator(ctx, session, target.ID()); !errors.Is(err, want) {
+				t.Errorf("account disable: %v, want %v", err, want)
 			}
 		})
 	}
@@ -110,4 +139,42 @@ func authenticateTestPlatformAccount(t *testing.T, service *Service, email strin
 		t.Fatal(err)
 	}
 	return credentials, authenticated
+}
+
+func TestOperatorPasswordProofUsesTimeOfVerification(t *testing.T) {
+	ctx := t.Context()
+	db := openAuthDB(t)
+	initialService := newTestService(t, db)
+	enrollTestOperator(t, initialService, db)
+
+	// Change Argon2 parameters to exercise a login that rehashes the password.
+	passwords, err := NewPasswordManager(PasswordParams{MemoryKiB: 8192, Iterations: 2, Threads: 1}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewService(db, passwords)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifiedAt := time.Now().UTC()
+	createdAt := verifiedAt.Add(6 * time.Minute)
+	var clockReads int
+	service.now = func() time.Time {
+		clockReads++
+		if clockReads == 1 {
+			return verifiedAt
+		}
+		return createdAt
+	}
+	credentials, session := authenticateTestPlatformAccount(t, service, "admin@example.test")
+	if _, err := service.AddOperator(ctx, session, identity.PlatformRoleAuditor, "too-late@example.test", "a long passphrase for tests"); !errors.Is(err, ErrRecentPasswordRequired) {
+		t.Errorf("login work delayed session creation beyond proof lifetime: got %v", err)
+	}
+	var storedProof, storedCreation string
+	if err := db.QueryRowContext(ctx, "SELECT password_verified_at, created_at FROM sessions WHERE id = ?", credentials.SessionID).Scan(&storedProof, &storedCreation); err != nil {
+		t.Fatal(err)
+	}
+	if storedProof != formatAuthTime(verifiedAt) || storedCreation != formatAuthTime(createdAt) {
+		t.Fatalf("password proof %q and session creation %q did not preserve their respective times", storedProof, storedCreation)
+	}
 }

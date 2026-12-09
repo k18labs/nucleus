@@ -189,6 +189,7 @@ func (s *Service) AuthenticateOperator(ctx context.Context, email, password stri
 		}
 		return Credentials{}, ErrInvalidCredentials
 	}
+	passwordVerifiedAt := s.now().UTC()
 	principal, err := identity.NewPrincipal(operatorID, identity.PrincipalOperator)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("read operator identity: %w", err)
@@ -208,7 +209,7 @@ func (s *Service) AuthenticateOperator(ctx context.Context, email, password stri
 	if err != nil {
 		return Credentials{}, err
 	}
-	if err := s.createSession(ctx, credentials, updatedPasswordHash); err != nil {
+	if err := s.createSession(ctx, credentials, updatedPasswordHash, passwordVerifiedAt); err != nil {
 		return Credentials{}, err
 	}
 	return credentials, nil
@@ -628,7 +629,7 @@ func (s *Service) DisableOperator(ctx context.Context, authenticated Authenticat
 	return nil
 }
 
-func (s *Service) createSession(ctx context.Context, credentials Credentials, updatedPasswordHash string) error {
+func (s *Service) createSession(ctx context.Context, credentials Credentials, updatedPasswordHash string, passwordVerifiedAt time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin session creation: %w", err)
@@ -686,8 +687,12 @@ func (s *Service) createSession(ctx context.Context, credentials Credentials, up
 	if credentials.ProjectID != "" {
 		projectID = credentials.ProjectID
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id, family_id, principal_type, principal_id, project_id, access_hash, refresh_hash, access_expires_at, expires_at, revoked_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`, credentials.SessionID, credentials.FamilyID, credentials.Principal.Type(), credentials.Principal.ID(), projectID, accessHash[:], refreshHash[:], formatAuthTime(credentials.AccessExpiresAt), formatAuthTime(credentials.ExpiresAt), formatAuthTime(now)); err != nil {
+	var passwordProof any
+	if !passwordVerifiedAt.IsZero() {
+		passwordProof = formatAuthTime(passwordVerifiedAt)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id, family_id, principal_type, principal_id, project_id, access_hash, refresh_hash, access_expires_at, expires_at, revoked_at, created_at, password_verified_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`, credentials.SessionID, credentials.FamilyID, credentials.Principal.Type(), credentials.Principal.ID(), projectID, accessHash[:], refreshHash[:], formatAuthTime(credentials.AccessExpiresAt), formatAuthTime(credentials.ExpiresAt), formatAuthTime(now), passwordProof); err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO session_refresh_tokens(token_hash, session_id, family_id, issued_at, expires_at, consumed_at) VALUES (?, ?, ?, ?, ?, NULL)`, refreshHash[:], credentials.SessionID, credentials.FamilyID, formatAuthTime(now), formatAuthTime(credentials.ExpiresAt)); err != nil {

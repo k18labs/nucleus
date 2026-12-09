@@ -32,12 +32,13 @@ func (s *Service) resolvePlatformScope(ctx context.Context, reader platformSessi
 		return identity.PlatformScope{}, ErrInvalidCredentials
 	}
 	var role identity.PlatformRole
-	var expiry, createdAt string
-	err := reader.QueryRowContext(ctx, `SELECT o.platform_role, s.access_expires_at, s.created_at
+	var expiry string
+	var proof sql.NullString
+	err := reader.QueryRowContext(ctx, `SELECT o.platform_role, s.access_expires_at, s.password_verified_at
 		FROM sessions AS s JOIN operators AS o ON o.id = s.principal_id
 		WHERE s.id = ? AND s.access_hash = ? AND s.principal_id = ?
 		  AND s.principal_type = 'operator' AND s.project_id IS NULL AND s.revoked_at IS NULL
-		  AND o.status = 'active'`, authenticated.sessionID, authenticated.accessHash[:], authenticated.principal.ID()).Scan(&role, &expiry, &createdAt)
+		  AND o.status = 'active'`, authenticated.sessionID, authenticated.accessHash[:], authenticated.principal.ID()).Scan(&role, &expiry, &proof)
 	if errors.Is(err, sql.ErrNoRows) {
 		return identity.PlatformScope{}, ErrInvalidCredentials
 	}
@@ -54,10 +55,8 @@ func (s *Service) resolvePlatformScope(ctx context.Context, reader platformSessi
 		return identity.PlatformScope{}, ErrPlatformAccessDenied
 	}
 	if maxPasswordAge > 0 {
-		// Operator sessions are created only after password verification.
-		// Refresh rotates tokens without updating the session creation time.
-		passwordVerifiedAt, err := time.Parse(authTimeLayout, createdAt)
-		if err != nil || passwordVerifiedAt.After(now) || now.Sub(passwordVerifiedAt) > maxPasswordAge {
+		passwordVerifiedAt, err := time.Parse(authTimeLayout, proof.String)
+		if !proof.Valid || err != nil || passwordVerifiedAt.After(now) || now.Sub(passwordVerifiedAt) > maxPasswordAge {
 			return identity.PlatformScope{}, ErrRecentPasswordRequired
 		}
 	}

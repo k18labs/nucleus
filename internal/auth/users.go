@@ -201,7 +201,7 @@ func (s *Service) AuthenticateUser(ctx context.Context, projectID, email, passwo
 	if err != nil {
 		return Credentials{}, err
 	}
-	if err := s.createSession(ctx, credentials, updatedPasswordHash); err != nil {
+	if err := s.createSession(ctx, credentials, updatedPasswordHash, time.Time{}); err != nil {
 		return Credentials{}, err
 	}
 	return credentials, nil

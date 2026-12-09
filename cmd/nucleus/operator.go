@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/k18labs/nucleus/internal/auth"
@@ -58,6 +60,18 @@ func terminalPasswordReader(stdin io.Reader) func() (string, error) {
 				return "", fmt.Errorf("password entry interrupted")
 			case 4:
 				return "", io.EOF
+			case 21: // Ctrl+U
+				clear(input)
+				input = input[:0]
+			case 23: // Ctrl+W
+				word := bytes.TrimRightFunc(input, unicode.IsSpace)
+				start := 0
+				if lastSpace := bytes.LastIndexFunc(word, unicode.IsSpace); lastSpace >= 0 {
+					_, size := utf8.DecodeRune(word[lastSpace:])
+					start = lastSpace + size
+				}
+				clear(input[start:])
+				input = input[:start]
 			case '\b', 127:
 				if len(input) > 0 {
 					_, size := utf8.DecodeLastRune(input)

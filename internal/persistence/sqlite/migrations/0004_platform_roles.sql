@@ -8,13 +8,7 @@ CREATE TABLE bootstrap_enrollment (
 );
 
 INSERT INTO bootstrap_enrollment (id, closed)
-VALUES (1,
-    EXISTS (SELECT 1 FROM operators)
-    OR EXISTS (
-        SELECT 1 FROM audit_events
-        WHERE project_id IS NULL AND action = 'operator.enroll' AND outcome = 'success'
-    )
-);
+VALUES (1, EXISTS (SELECT 1 FROM operators));
 
 CREATE TRIGGER bootstrap_enrollment_close AFTER INSERT ON operators
 BEGIN
