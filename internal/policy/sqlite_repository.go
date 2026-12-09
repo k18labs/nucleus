@@ -33,28 +33,39 @@ func DecodeStoredRule(effect Effect, expression []byte, version int64) (Expressi
 }
 
 // Repository loads the current rules once per scoped operation. Invalid rule
-// data returns ErrInvalidRules. Storage failures preserve their cause. An empty
-// collection ID requests the legacy project rules only.
+// data returns ErrInvalidRules. Storage failures preserve their cause. For record
+// actions the optional container ID selects collection rules alongside legacy
+// project rules. Object actions require the concrete bucket ID.
 type Repository interface {
-	ListRules(ctx context.Context, scope identity.ProjectScope, resourceType, action, collectionID string) ([]Rule, error)
+	ListRules(ctx context.Context, scope identity.ProjectScope, resourceType, action, containerID string) ([]Rule, error)
 }
 
 type sqliteRepository struct{ db *sql.DB }
 
 func NewSQLiteRepository(db *sql.DB) Repository { return &sqliteRepository{db: db} }
 
-func (r *sqliteRepository) ListRules(ctx context.Context, scope identity.ProjectScope, resourceType, action, collectionID string) ([]Rule, error) {
+func (r *sqliteRepository) ListRules(ctx context.Context, scope identity.ProjectScope, resourceType, action, containerID string) ([]Rule, error) {
 	if !scope.Valid() || resourceType == "" || action == "" {
 		return nil, errors.New("policy lookup requires a project scope, resource type and action")
 	}
 	// Keep an invalid row in the result so the entire rule set fails closed,
 	// while bounding the bytes SQLite returns to the application. Two keyed
 	// index seeks cover the legacy NULL scope and the requested collection.
-	rows, err := r.db.QueryContext(ctx, `WITH scopes(id) AS (VALUES(NULL),(?))
-		SELECT coalesce(collection_id,''), coalesce(resource_id,''), `+StoredRuleColumns+`
+	query := `WITH scopes(id) AS (VALUES(NULL),(?))
+		SELECT coalesce(collection_id,''), coalesce(resource_id,''), ` + StoredRuleColumns + `
 		FROM scopes CROSS JOIN policies WHERE collection_id IS scopes.id
-		AND project_id=? AND resource_type=? AND action=? LIMIT ?`,
-		collectionID, MaxPolicyBytes, scope.ProjectID(), resourceType, action, MaxRules+1)
+		AND project_id=? AND resource_type=? AND action=? LIMIT ?`
+	args := []any{containerID, MaxPolicyBytes, scope.ProjectID(), resourceType, action, MaxRules + 1}
+	// Object policy sets belong exclusively to the selected bucket. Bound the
+	// lookup before loading rules so unrelated buckets never consume its budget.
+	if resourceType == "object" {
+		if containerID == "" {
+			return nil, errors.New("object rules require a bucket ID")
+		}
+		query = `SELECT '', resource_id, ` + StoredRuleColumns + ` FROM policies WHERE project_id=? AND resource_type='object' AND action=? AND resource_id=? AND collection_id IS NULL LIMIT ?`
+		args = []any{MaxPolicyBytes, scope.ProjectID(), action, containerID, MaxRules + 1}
+	}
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("load policy rules: %w", err)
 	}

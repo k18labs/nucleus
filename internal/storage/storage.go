@@ -7,10 +7,14 @@ import (
 	"errors"
 	"time"
 
+	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
 )
 
 var (
+	ErrDenied            = errors.New("storage access denied")
+	ErrUnavailable       = errors.New("object bytes unavailable")
+	ErrDigestMismatch    = errors.New("object digest differs from expected SHA-256")
 	ErrInvalid           = errors.New("invalid storage argument")
 	ErrNotFound          = errors.New("storage resource not found")
 	ErrConflict          = errors.New("storage resource conflicts with existing state")
@@ -82,11 +86,12 @@ type Upload struct {
 // committed to the adapter. ObjectKey is display metadata. BlobID is an opaque
 // server-generated adapter identifier.
 type ObjectCompletion struct {
-	ObjectKey   string
-	BlobID      string
-	Size        int64
-	Digest      [sha256.Size]byte
-	ContentType string
+	PolicyVersion int64 // bucket policy observed before authorizing completion
+	ObjectKey     string
+	BlobID        string
+	Size          int64
+	Digest        [sha256.Size]byte
+	ContentType   string
 }
 
 // Repository requires an authenticated project scope on every operation. Its
@@ -95,17 +100,18 @@ type ObjectCompletion struct {
 // An empty afterID starts at the first entry. Reservation creation and
 // completion evaluate time once they can write.
 type Repository interface {
-	CreateBucket(ctx context.Context, scope identity.ProjectScope, name string, now time.Time) (Bucket, error)
+	CreateBucket(ctx context.Context, scope identity.ProjectScope, name string, now time.Time, metadata audit.Metadata) (Bucket, error)
+	ListVisibleBuckets(ctx context.Context, scope identity.ProjectScope, afterID string, limit int, exceptions []string, wildcard bool) ([]Bucket, error)
 	GetBucket(ctx context.Context, scope identity.ProjectScope, bucketID string) (Bucket, error)
 	ListBuckets(ctx context.Context, scope identity.ProjectScope, afterID string, limit int) ([]Bucket, error)
 
 	GetObject(ctx context.Context, scope identity.ProjectScope, bucketID, objectID string) (Object, error)
 	ListObjects(ctx context.Context, scope identity.ProjectScope, bucketID, afterID string, limit int) ([]Object, error)
-	DeleteObject(ctx context.Context, scope identity.ProjectScope, bucketID, objectID string) (Object, error)
+	DeleteObject(ctx context.Context, scope identity.ProjectScope, bucketID, objectID string, metadata audit.Metadata) (Object, error)
 
-	ReserveUpload(ctx context.Context, scope identity.ProjectScope, bucketID string, expectedSize int64) (Upload, error)
+	ReserveUpload(ctx context.Context, scope identity.ProjectScope, bucketID string, expectedSize int64, metadata audit.Metadata) (Upload, error)
 	GetUpload(ctx context.Context, scope identity.ProjectScope, bucketID, uploadID string, now time.Time) (Upload, error)
-	CompleteUpload(ctx context.Context, scope identity.ProjectScope, bucketID, uploadID string, object ObjectCompletion) (Object, error)
-	ReleaseUpload(ctx context.Context, scope identity.ProjectScope, bucketID, uploadID string, now time.Time) (Upload, error)
+	CompleteUpload(ctx context.Context, scope identity.ProjectScope, bucketID, uploadID string, object ObjectCompletion, metadata audit.Metadata) (Object, error)
+	ReleaseUpload(ctx context.Context, scope identity.ProjectScope, bucketID, uploadID string, now time.Time, metadata audit.Metadata) (Upload, error)
 	CountActiveUploads(ctx context.Context, scope identity.ProjectScope, now time.Time) (int, error)
 }

@@ -53,6 +53,7 @@ func TestExternalTransportsRequireWorkingTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Storage.Path = filepath.Join(dir, "objects")
 	cfg.Database.Path = filepath.Join(dir, "tls.db")
 	app, err := Start(context.Background(), cfg, discardLogger())
 	if err != nil {

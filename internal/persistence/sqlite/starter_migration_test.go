@@ -172,7 +172,7 @@ func TestStarterProjectMigrationAdoptsCompatibleLegacySeed(t *testing.T) {
 				WHERE m.project_id = 'legacy-starter' AND m.principal_id = 'operator'`, tc.policyID).Scan(&assignedRole, &roleVersion, &retainedPolicy, &policyVersion, &policies, &roles); err != nil {
 				t.Fatal(err)
 			}
-			if assignedRole != tc.roleID || roleVersion != 3 || retainedPolicy != tc.policyID || policyVersion != 2 || policies != 2 || roles != 5 {
+			if assignedRole != tc.roleID || roleVersion != 4 || retainedPolicy != tc.policyID || policyVersion != 2 || policies != 4 || roles != 5 {
 				t.Fatalf("adoption did not preserve role and policy definitions: role=%q version=%d policy=%q version=%d policies=%d roles=%d", assignedRole, roleVersion, retainedPolicy, policyVersion, policies, roles)
 			}
 		})

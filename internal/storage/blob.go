@@ -43,6 +43,9 @@ type BlobStore interface {
 	// ErrConflict. A failed commit authorizes removal of the destination only
 	// when its CommitError reports Published, which is false for collisions.
 	Commit(ctx context.Context, staged StagedBlob, blobID string) error
+	// Discard releases only the token-owned staging entry, including a leftover
+	// staging link after publication. Repeated discard of that token is safe.
+	Discard(ctx context.Context, staged StagedBlob) error
 	Open(ctx context.Context, blobID string) (io.ReadCloser, error)
 	Remove(ctx context.Context, blobID string) error
 	Reconcile(ctx context.Context, liveUploadIDs map[string]struct{}) (RecoveryReport, error)

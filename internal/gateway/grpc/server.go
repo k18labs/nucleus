@@ -42,6 +42,7 @@ type service struct {
 func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, tlsConfig *tls.Config, logger *slog.Logger, administration *admin.Service, origin string) *grpc.Server {
 	s := &service{admin: administration, origin: origin, auth: a, data: d, cursors: c, limiter: l, maxBytes: maxBytes, logger: logger}
 	opts := []grpc.ServerOption{
+		grpc.WaitForHandlers(true),
 		grpc.MaxRecvMsgSize(int(min(maxBytes, int64(math.MaxInt)))),
 		grpc.MaxHeaderListSize(16 * 1024),
 		grpc.ConnectionTimeout(5 * time.Second),

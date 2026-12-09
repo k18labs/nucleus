@@ -560,3 +560,44 @@ func TestReconcileProcessesMultipleBatches(t *testing.T) {
 	}
 	requireEmptyDir(t, dir)
 }
+
+func TestDiscardOwnStageIsIdempotentAndPreservesReplacement(t *testing.T) {
+	a, root := newAdapter(t)
+	b, _ := newAdapter(t)
+	first := stage(t, a, uploadA, "first")
+	other := stage(t, a, uploadB, "other")
+	if err := b.Discard(t.Context(), first); !errors.Is(err, storage.ErrInvalid) {
+		t.Fatal(err)
+	}
+	if err := a.Discard(t.Context(), nil); !errors.Is(err, storage.ErrInvalid) {
+		t.Fatal(err)
+	}
+	if err := a.Discard(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "staging", uploadA)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	replacement := stage(t, a, uploadA, "replacement")
+	if err := a.Discard(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Commit(t.Context(), first, blobA); !errors.Is(err, storage.ErrInvalid) {
+		t.Fatal(err)
+	}
+	if err := a.Commit(t.Context(), replacement, blobA); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Discard(t.Context(), replacement); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Commit(t.Context(), other, blobB); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{blobA: "replacement", blobB: "other"} {
+		buf, err := os.ReadFile(filepath.Join(root, "objects", id))
+		if err != nil || string(buf) != want {
+			t.Fatal(string(buf), err)
+		}
+	}
+}

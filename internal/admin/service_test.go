@@ -456,7 +456,11 @@ func TestProjectAuditFailureRollsBackAllWrites(t *testing.T) {
 				t.Fatalf("mutation error = %v, want injected audit failure", err)
 			}
 			for _, table := range []string{"roles", "memberships", "policies", "audit_events"} {
-				assertCount(t, db, 0, "SELECT count(*) FROM "+table)
+				want := 0
+				if action == "project.adopt" && table == "policies" {
+					want = 2
+				}
+				assertCount(t, db, want, "SELECT count(*) FROM "+table)
 			}
 			assertCount(t, db, 0, "SELECT count(*) FROM projects WHERE slug = 'alpha'")
 			execSQL(t, db, "DROP TRIGGER reject_project_audit")
@@ -559,11 +563,11 @@ func addUserMembership(t *testing.T, db *sql.DB, projectID, userID string) {
 func assertProjectSeed(t *testing.T, db *sql.DB, projectID string, owner identity.Principal) {
 	t.Helper()
 	wantRoles := map[string][]string{
-		"owner":            {"audit.read", "collection.create", "collection.read", "membership.manage", "policy.manage", "record.delete", "record.read", "record.write", "user.manage"},
-		"administrator":    {"audit.read", "collection.read", "membership.manage", "policy.manage", "user.manage"},
-		"developer":        {"collection.read"},
+		"owner":            {"audit.read", "bucket.create", "bucket.read", "collection.create", "collection.read", "membership.manage", "object.create", "object.delete", "object.read", "policy.manage", "record.delete", "record.read", "record.write", "user.manage"},
+		"administrator":    {"audit.read", "bucket.create", "bucket.read", "collection.read", "membership.manage", "object.create", "object.delete", "object.read", "policy.manage", "user.manage"},
+		"developer":        {"bucket.read", "collection.read"},
 		"auditor":          {"audit.read"},
-		"application user": {"record.delete", "record.read", "record.write"},
+		"application user": {"object.create", "object.delete", "object.read", "record.delete", "record.read", "record.write"},
 	}
 	rows, err := db.QueryContext(t.Context(), "SELECT name, permissions_json FROM roles WHERE project_id = ?", projectID)
 	if err != nil {
@@ -591,7 +595,7 @@ func assertProjectSeed(t *testing.T, db *sql.DB, projectID string, owner identit
 	}
 	assertCount(t, db, 1, "SELECT count(*) FROM memberships WHERE project_id = ?", projectID)
 	assertCount(t, db, 1, "SELECT count(*) FROM memberships WHERE project_id = ? AND principal_type = ? AND principal_id = ? AND role_id = 'owner'", projectID, owner.Type(), owner.ID())
-	assertCount(t, db, 2, "SELECT count(*) FROM policies WHERE project_id = ?", projectID)
+	assertCount(t, db, 4, "SELECT count(*) FROM policies WHERE project_id = ?", projectID)
 	assertCount(t, db, 1, "SELECT count(*) FROM policies WHERE project_id = ? AND resource_type = 'collection' AND action = 'collection.read' AND effect = 'allow'", projectID)
 	assertCount(t, db, 1, "SELECT count(*) FROM policies WHERE project_id = ? AND resource_type = 'collection' AND action = 'collection.create' AND effect = 'allow' AND resource_id IS NULL AND version = 1", projectID)
 }

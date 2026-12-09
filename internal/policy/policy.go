@@ -575,7 +575,8 @@ func Authorize(request Request, rules []Rule) (bool, error) {
 		return false, fmt.Errorf("authorization resource and action must not be empty")
 	}
 	if request.Wildcard {
-		canUseBaseline := (request.ResourceType == "collection" && (request.Action == "collection.create" || request.Action == "collection.read")) ||
+		canUseBaseline := (request.ResourceType == "bucket" && (request.Action == "bucket.create" || request.Action == "bucket.read")) ||
+			(request.ResourceType == "collection" && (request.Action == "collection.create" || request.Action == "collection.read")) ||
 			(request.ResourceType == "record" && request.Action == "record.write")
 		if request.ResourceID != "" || !canUseBaseline {
 			return false, fmt.Errorf("invalid wildcard authorization request")

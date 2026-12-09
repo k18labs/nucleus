@@ -45,6 +45,12 @@ func TestCommitReportsPublicationWhenDirectorySyncFails(t *testing.T) {
 	if !errors.As(err, &failure) || !failure.Published || !errors.Is(err, unix.EBADF) || errors.Is(err, storage.ErrConflict) {
 		t.Fatalf("Commit() error = %+v, want a published directory-sync failure", err)
 	}
+	if err := adapter.Discard(t.Context(), staged); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "staging", uploadID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
 	if got, err := os.ReadFile(filepath.Join(objectDir, blobID)); err != nil || string(got) != data {
 		t.Fatalf("new destination bytes = %q, %v", got, err)
 	}

@@ -26,7 +26,7 @@ func TestPolicyMigrationPreservesLegacyRowsAndEnforcesCollectionScope(t *testing
 		t.Fatal(err)
 	}
 	var missing, count int
-	if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM (SELECT * FROM expected EXCEPT SELECT project_id,id,resource_type,resource_id,action,effect,expression_json,version,created_at FROM policies WHERE collection_id IS NULL)), (SELECT count(*) FROM policies)`).Scan(&missing, &count); err != nil || missing != 0 || count != 2 {
+	if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM (SELECT * FROM expected EXCEPT SELECT project_id,id,resource_type,resource_id,action,effect,expression_json,version,created_at FROM policies WHERE collection_id IS NULL)), (SELECT count(*) FROM policies WHERE resource_type='record')`).Scan(&missing, &count); err != nil || missing != 0 || count != 2 {
 		t.Fatalf("preserved legacy policies: missing=%d, count=%d, err=%v", missing, count, err)
 	}
 	insert := `INSERT INTO policies(project_id,id,resource_type,action,effect,expression_json,version,created_at,collection_id)
@@ -40,7 +40,7 @@ func TestPolicyMigrationPreservesLegacyRowsAndEnforcesCollectionScope(t *testing
 	if _, err := db.ExecContext(ctx, "DELETE FROM collections WHERE project_id='p' AND id='c'"); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM policies").Scan(&count); err != nil || count != 2 {
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM policies WHERE resource_type='record'").Scan(&count); err != nil || count != 2 {
 		t.Fatalf("cascade count=%d, err=%v", count, err)
 	}
 }

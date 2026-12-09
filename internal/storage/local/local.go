@@ -54,10 +54,12 @@ type stageToken struct {
 	size   int64
 	digest [sha256.Size]byte
 
-	mu    sync.Mutex
-	owner *Adapter
-	name  string
-	info  os.FileInfo
+	mu        sync.Mutex
+	owner     *Adapter
+	name      string
+	info      os.FileInfo
+	consumed  bool
+	discarded bool
 }
 
 func (t *stageToken) Size() int64               { return t.size }
@@ -327,7 +329,7 @@ func (a *Adapter) Commit(ctx context.Context, staged storage.StagedBlob, blobID 
 	defer a.stagingMu.RUnlock()
 	token.mu.Lock()
 	defer token.mu.Unlock()
-	if token.info == nil {
+	if token.consumed {
 		return storage.ErrInvalid
 	}
 
@@ -344,11 +346,39 @@ func (a *Adapter) Commit(ctx context.Context, staged storage.StagedBlob, blobID 
 	}
 	published, err = publish(a.staging, token.name, file, info, a.objects, blobID)
 	if published {
-		token.info = nil
+		token.consumed = true
+		token.discarded = err == nil
 	}
 	if err != nil {
 		return fmt.Errorf("commit staged upload: %w", err)
 	}
+	return nil
+}
+
+// Discard removes only the owned staging entry. It also handles an interrupted
+// publication that left a second link in staging. It never opens the destination.
+func (a *Adapter) Discard(ctx context.Context, staged storage.StagedBlob) error {
+	token, ok := staged.(*stageToken)
+	if !ok || token == nil || token.owner != a {
+		return storage.ErrInvalid
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if err := a.check(ctx); err != nil {
+		return err
+	}
+	a.stagingMu.RLock()
+	defer a.stagingMu.RUnlock()
+	token.mu.Lock()
+	defer token.mu.Unlock()
+	if token.discarded {
+		return nil
+	}
+	if err := removeStage(a.staging, token.name, token.info); err != nil {
+		return err
+	}
+	token.consumed = true
+	token.discarded = true
 	return nil
 }
 

@@ -21,6 +21,7 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/k18labs/nucleus/console"
 	"github.com/k18labs/nucleus/internal/admin"
+	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/config"
 	"github.com/k18labs/nucleus/internal/database"
@@ -30,6 +31,8 @@ import (
 	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/projects"
+	"github.com/k18labs/nucleus/internal/storage"
+	"github.com/k18labs/nucleus/internal/storage/local"
 	"google.golang.org/grpc"
 )
 
@@ -115,6 +118,10 @@ func canonicalDatabasePath(path string) (string, error) {
 
 // App owns the standalone listeners, database, repositories, and instance lock.
 type App struct {
+	storageLock  *StorageLock
+	httpHandlers sync.RWMutex
+	blobs        storage.BlobStore
+	storage      *storage.Service
 	server       *http.Server
 	grpcServer   *grpc.Server
 	grpcListener net.Listener
@@ -181,6 +188,44 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		return nil, err
 	}
 
+	if strings.TrimSpace(cfg.Storage.Path) == "" {
+		return nil, fmt.Errorf("storage path must not be blank")
+	}
+	root, err := filepath.Abs(cfg.Storage.Path)
+	if err != nil {
+		return nil, err
+	}
+	blobs, err := local.New(root)
+	if err != nil {
+		return nil, err
+	}
+	storageLock, err := AcquireStorageLock(root)
+	if err != nil {
+		_ = blobs.Close()
+		return nil, err
+	}
+	cleanupBlobs := true
+	defer func() {
+		if cleanupBlobs {
+			_ = blobs.Close()
+			_ = storageLock.Close()
+		}
+	}()
+	if _, err = blobs.Reconcile(ctx, map[string]struct{}{}); err != nil {
+		return nil, fmt.Errorf("recover storage staging: %w", err)
+	}
+	limits := storage.Limits{
+		MaxObjectBytes:       cfg.Limits.StorageMaxObjectBytes,
+		BucketQuotaBytes:     cfg.Limits.StorageBucketQuotaBytes,
+		ProjectQuotaBytes:    cfg.Limits.StorageProjectQuotaBytes,
+		MaxConcurrentUploads: cfg.Limits.StorageMaxConcurrentUploads,
+		ReservationTTL:       cfg.Limits.StorageReservationTTL,
+	}
+	policies := policy.NewSQLiteRepository(db)
+	files, err := storage.NewService(storage.NewSQLiteRepository(db, limits), blobs, policies, audit.NewRepository(db), limits, publicOrigin)
+	if err != nil {
+		return nil, err
+	}
 	passwords, err := auth.NewDefaultPasswordManager(2)
 	if err != nil {
 		return nil, err
@@ -189,7 +234,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	if err != nil {
 		return nil, err
 	}
-	dataService := database.NewService(database.NewSQLiteRepository(db), policy.NewSQLiteRepository(db))
+	dataService := database.NewService(database.NewSQLiteRepository(db), policies)
 	cursors, err := gateway.NewCursors()
 	if err != nil {
 		return nil, err
@@ -210,6 +255,9 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	}
 	grpcServer := grpcapi.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, grpcTLS, logger, administration, publicOrigin)
 	app := &App{
+		storageLock:  storageLock,
+		blobs:        blobs,
+		storage:      files,
 		listener:     listener,
 		grpcListener: grpcListener,
 		grpcServer:   grpcServer,
@@ -224,13 +272,22 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	mux.HandleFunc("/health/live", healthHandler(func() bool { return true }))
 	mux.HandleFunc("/health/ready", healthHandler(app.ready.Load))
 	app.server = &http.Server{
-		Handler:           mux,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			app.httpHandlers.RLock()
+			defer app.httpHandlers.RUnlock()
+			if !app.ready.Load() {
+				http.Error(w, "shutting down", http.StatusServiceUnavailable)
+				return
+			}
+			mux.ServeHTTP(w, r)
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       gateway.HandlerTimeout,
 		WriteTimeout:      gateway.HandlerTimeout,
 		IdleTimeout:       30 * time.Second,
 	}
 	app.ready.Store(true)
+	cleanupBlobs = false
 	cleanupDB = false
 	cleanupLock = false
 	logger.Info("nucleus started", "operation", "start", "outcome", "ready", "listen", listener.Addr().String(), "grpc_listen", grpcListener.Addr().String())
@@ -326,9 +383,14 @@ func (a *App) Close() error {
 			<-grpcStopped
 		}
 		listenerErr := errors.Join(closeListener(a.listener), closeListener(a.grpcListener))
+		// A forced HTTP close cancels requests but can return while a handler
+		// is finishing compensation. Wait until those handlers release their readers.
+		a.httpHandlers.Lock()
+		blobErr := errors.Join(a.blobs.Close(), a.storageLock.Close())
 		dbErr := a.db.Close()
+		a.httpHandlers.Unlock()
 		lockErr := a.lock.Close()
-		a.closeErr = errors.Join(shutdownErr, listenerErr, dbErr, lockErr)
+		a.closeErr = errors.Join(shutdownErr, listenerErr, blobErr, dbErr, lockErr)
 		a.logger.Info("nucleus stopped", "operation", "shutdown", "outcome", outcome(a.closeErr))
 	})
 	return a.closeErr

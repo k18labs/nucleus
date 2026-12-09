@@ -9,9 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/persistence/sqlite"
 )
+
+var testAudit = audit.Metadata{Action: "storage.test", TargetType: "test", Outcome: "success", RequestID: "00000000-0000-4000-8000-000000000001"}
 
 var testNow = time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 
@@ -50,7 +53,7 @@ func testLimits() Limits {
 
 func createBucket(t *testing.T, repo Repository, scope identity.ProjectScope, name string) Bucket {
 	t.Helper()
-	bucket, err := repo.CreateBucket(t.Context(), scope, name, testNow)
+	bucket, err := repo.CreateBucket(t.Context(), scope, name, testNow, testAudit)
 	if err != nil {
 		t.Fatalf("CreateBucket: %v", err)
 	}
@@ -59,7 +62,7 @@ func createBucket(t *testing.T, repo Repository, scope identity.ProjectScope, na
 
 func reserve(t *testing.T, repo Repository, scope identity.ProjectScope, bucketID string, size int64) Upload {
 	t.Helper()
-	upload, err := repo.ReserveUpload(t.Context(), scope, bucketID, size)
+	upload, err := repo.ReserveUpload(t.Context(), scope, bucketID, size, testAudit)
 	if err != nil {
 		t.Fatalf("ReserveUpload: %v", err)
 	}
@@ -73,7 +76,7 @@ func complete(t *testing.T, repo Repository, scope identity.ProjectScope, upload
 	t.Helper()
 	object, err := repo.CompleteUpload(t.Context(), scope, upload.BucketID, upload.ID, ObjectCompletion{
 		BlobID: upload.ID, Size: upload.ExpectedSize, Digest: [32]byte{1}, ContentType: "application/octet-stream",
-	})
+	}, testAudit)
 	if err != nil {
 		t.Fatalf("CompleteUpload: %v", err)
 	}
@@ -85,7 +88,7 @@ func TestStorageRepositoryScopesMetadataAndNames(t *testing.T) {
 	ctx := t.Context()
 	bucket := createBucket(t, repo, a, "files")
 	other := createBucket(t, repo, b, "files")
-	if _, err := repo.CreateBucket(ctx, a, "files", testNow); !errors.Is(err, ErrConflict) {
+	if _, err := repo.CreateBucket(ctx, a, "files", testNow, testAudit); !errors.Is(err, ErrConflict) {
 		t.Fatalf("duplicate bucket: %v", err)
 	}
 	if _, err := repo.GetBucket(ctx, b, bucket.ID); !errors.Is(err, ErrNotFound) {
@@ -97,17 +100,17 @@ func TestStorageRepositoryScopesMetadataAndNames(t *testing.T) {
 	if _, err := repo.ListBuckets(ctx, identity.ProjectScope{}, "", 10); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("missing project scope: %v", err)
 	}
-	if _, err := repo.ReserveUpload(ctx, b, bucket.ID, 1); !errors.Is(err, ErrNotFound) {
+	if _, err := repo.ReserveUpload(ctx, b, bucket.ID, 1, testAudit); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("reservation for foreign bucket: %v", err)
 	}
 	upload := reserve(t, repo, a, bucket.ID, 2)
 	if _, err := repo.GetUpload(ctx, b, bucket.ID, upload.ID, testNow); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("foreign upload lookup: %v", err)
 	}
-	if _, err := repo.ReleaseUpload(ctx, b, bucket.ID, upload.ID, testNow); !errors.Is(err, ErrNotFound) {
+	if _, err := repo.ReleaseUpload(ctx, b, bucket.ID, upload.ID, testNow, testAudit); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("foreign release: %v", err)
 	}
-	if _, err := repo.CompleteUpload(ctx, b, bucket.ID, upload.ID, ObjectCompletion{BlobID: upload.ID, Size: 2}); !errors.Is(err, ErrNotFound) {
+	if _, err := repo.CompleteUpload(ctx, b, bucket.ID, upload.ID, ObjectCompletion{BlobID: upload.ID, Size: 2}, testAudit); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("foreign completion: %v", err)
 	}
 	if objects, err := repo.ListObjects(ctx, a, bucket.ID, "", 10); err != nil || len(objects) != 0 {
@@ -118,7 +121,7 @@ func TestStorageRepositoryScopesMetadataAndNames(t *testing.T) {
 		if _, err := repo.GetObject(ctx, b, bucketID, object.ID); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("foreign object lookup: %v", err)
 		}
-		if _, err := repo.DeleteObject(ctx, b, bucketID, object.ID); !errors.Is(err, ErrNotFound) {
+		if _, err := repo.DeleteObject(ctx, b, bucketID, object.ID, testAudit); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("foreign object delete: %v", err)
 		}
 	}
@@ -128,10 +131,10 @@ func TestStorageRepositoryScopesMetadataAndNames(t *testing.T) {
 	if objects, err := repo.ListObjects(ctx, a, bucket.ID, "", 10); err != nil || len(objects) != 1 || objects[0] != object {
 		t.Fatalf("committed objects: %+v, %v", objects, err)
 	}
-	if _, err := repo.CompleteUpload(ctx, a, bucket.ID, upload.ID, ObjectCompletion{BlobID: upload.ID, Size: 2}); !errors.Is(err, ErrConflict) {
+	if _, err := repo.CompleteUpload(ctx, a, bucket.ID, upload.ID, ObjectCompletion{BlobID: upload.ID, Size: 2}, testAudit); !errors.Is(err, ErrConflict) {
 		t.Fatalf("duplicate completion: %v", err)
 	}
-	if deleted, err := repo.DeleteObject(ctx, a, bucket.ID, object.ID); err != nil || deleted != object {
+	if deleted, err := repo.DeleteObject(ctx, a, bucket.ID, object.ID, testAudit); err != nil || deleted != object {
 		t.Fatalf("delete metadata: %+v, %v", deleted, err)
 	}
 	if _, err := repo.GetObject(ctx, a, bucket.ID, object.ID); !errors.Is(err, ErrNotFound) {
@@ -145,32 +148,32 @@ func TestStorageRepositoryAccountsForReservedAndCommittedBytes(t *testing.T) {
 	first := createBucket(t, repo, a, "first")
 	second := createBucket(t, repo, a, "second")
 	foreign := createBucket(t, repo, b, "first")
-	if _, err := repo.ReserveUpload(ctx, a, first.ID, 7); !errors.Is(err, ErrObjectTooLarge) {
+	if _, err := repo.ReserveUpload(ctx, a, first.ID, 7, testAudit); !errors.Is(err, ErrObjectTooLarge) {
 		t.Fatalf("oversized reservation: %v", err)
 	}
 	upload := reserve(t, repo, a, first.ID, 6)
-	if _, err := repo.ReserveUpload(ctx, a, first.ID, 4); !errors.Is(err, ErrBucketQuota) {
+	if _, err := repo.ReserveUpload(ctx, a, first.ID, 4, testAudit); !errors.Is(err, ErrBucketQuota) {
 		t.Fatalf("bucket quota with reserved bytes: %v", err)
 	}
-	if _, err := repo.CompleteUpload(ctx, a, first.ID, upload.ID, ObjectCompletion{BlobID: upload.ID, Size: 5}); !errors.Is(err, ErrSizeMismatch) {
+	if _, err := repo.CompleteUpload(ctx, a, first.ID, upload.ID, ObjectCompletion{BlobID: upload.ID, Size: 5}, testAudit); !errors.Is(err, ErrSizeMismatch) {
 		t.Fatalf("completion size mismatch: %v", err)
 	}
 	object := complete(t, repo, a, upload)
-	if _, err := repo.ReserveUpload(ctx, a, first.ID, 4); !errors.Is(err, ErrBucketQuota) {
+	if _, err := repo.ReserveUpload(ctx, a, first.ID, 4, testAudit); !errors.Is(err, ErrBucketQuota) {
 		t.Fatalf("bucket quota with committed bytes: %v", err)
 	}
 	other := reserve(t, repo, a, second.ID, 6)
-	if _, err := repo.ReserveUpload(ctx, a, second.ID, 1); !errors.Is(err, ErrProjectQuota) {
+	if _, err := repo.ReserveUpload(ctx, a, second.ID, 1, testAudit); !errors.Is(err, ErrProjectQuota) {
 		t.Fatalf("project quota across buckets: %v", err)
 	}
 	reserve(t, repo, b, foreign.ID, 6)
 	for range 2 {
-		if released, err := repo.ReleaseUpload(ctx, a, second.ID, other.ID, testNow); err != nil || released.State != UploadReleased {
+		if released, err := repo.ReleaseUpload(ctx, a, second.ID, other.ID, testNow, testAudit); err != nil || released.State != UploadReleased {
 			t.Fatalf("release: %+v, %v", released, err)
 		}
 	}
 	reserve(t, repo, a, second.ID, 6)
-	if _, err := repo.DeleteObject(ctx, a, first.ID, object.ID); err != nil {
+	if _, err := repo.DeleteObject(ctx, a, first.ID, object.ID, testAudit); err != nil {
 		t.Fatal(err)
 	}
 	reserve(t, repo, a, first.ID, 6)
@@ -202,7 +205,7 @@ func TestStorageRepositorySerializesConcurrentReservations(t *testing.T) {
 				}
 				workers.Go(func() {
 					<-start
-					_, err := repo.ReserveUpload(t.Context(), scope, bucketID, 3)
+					_, err := repo.ReserveUpload(t.Context(), scope, bucketID, 3, testAudit)
 					results <- err
 				})
 			}
@@ -243,20 +246,20 @@ func TestStorageRepositoryExpiresReservationsAtDeadline(t *testing.T) {
 	if expired, err := repo.GetUpload(t.Context(), scope, bucket.ID, upload.ID, deadline); err != nil || expired.State != UploadExpired {
 		t.Fatalf("expired upload: %+v, %v", expired, err)
 	}
-	if _, err := repo.CompleteUpload(t.Context(), scope, bucket.ID, upload.ID, ObjectCompletion{BlobID: upload.ID, Size: 6}); !errors.Is(err, ErrUploadExpired) {
+	if _, err := repo.CompleteUpload(t.Context(), scope, bucket.ID, upload.ID, ObjectCompletion{BlobID: upload.ID, Size: 6}, testAudit); !errors.Is(err, ErrUploadExpired) {
 		t.Fatalf("expired completion: %v", err)
 	}
-	if _, err := repo.ReserveUpload(t.Context(), scope, bucket.ID, 6); err != nil {
+	if _, err := repo.ReserveUpload(t.Context(), scope, bucket.ID, 6, testAudit); err != nil {
 		t.Fatalf("expired reservation still holds quota: %v", err)
 	}
 	// A completion may have captured its timestamp before waiting for the
 	// writer. Once the capacity was reassigned, that timestamp cannot revive
 	// the previous reservation.
 	repo.now = func() time.Time { return deadline.Add(-time.Nanosecond) }
-	if _, err := repo.CompleteUpload(t.Context(), scope, bucket.ID, upload.ID, ObjectCompletion{BlobID: upload.ID, Size: 6}); !errors.Is(err, ErrUploadExpired) {
+	if _, err := repo.CompleteUpload(t.Context(), scope, bucket.ID, upload.ID, ObjectCompletion{BlobID: upload.ID, Size: 6}, testAudit); !errors.Is(err, ErrUploadExpired) {
 		t.Fatalf("completion with stale time after capacity was reassigned: %v", err)
 	}
-	if expired, err := repo.ReleaseUpload(t.Context(), scope, bucket.ID, upload.ID, deadline); err != nil || expired.State != UploadExpired {
+	if expired, err := repo.ReleaseUpload(t.Context(), scope, bucket.ID, upload.ID, deadline, testAudit); err != nil || expired.State != UploadExpired {
 		t.Fatalf("expired release: %+v, %v", expired, err)
 	}
 }
@@ -268,7 +271,7 @@ func TestStorageRepositoryRollsBackCompletionIfBlobMetadataConflicts(t *testing.
 	committed := complete(t, repo, a, reserve(t, repo, a, first.ID, 1))
 	pending := reserve(t, repo, b, second.ID, 1)
 	payload := ObjectCompletion{BlobID: committed.BlobID, Size: 1}
-	if _, err := repo.CompleteUpload(t.Context(), b, second.ID, pending.ID, payload); !errors.Is(err, ErrConflict) {
+	if _, err := repo.CompleteUpload(t.Context(), b, second.ID, pending.ID, payload, testAudit); !errors.Is(err, ErrConflict) {
 		t.Fatalf("reuse of committed blob ID: %v", err)
 	}
 	if upload, err := repo.GetUpload(t.Context(), b, second.ID, pending.ID, testNow); err != nil || upload.State != UploadReserved {
@@ -278,7 +281,7 @@ func TestStorageRepositoryRollsBackCompletionIfBlobMetadataConflicts(t *testing.
 		t.Fatalf("objects after failed metadata write: %+v, %v", objects, err)
 	}
 	complete(t, repo, b, pending)
-	if _, err := repo.ReleaseUpload(t.Context(), b, second.ID, pending.ID, testNow); !errors.Is(err, ErrConflict) {
+	if _, err := repo.ReleaseUpload(t.Context(), b, second.ID, pending.ID, testNow, testAudit); !errors.Is(err, ErrConflict) {
 		t.Fatalf("release after completed upload: %v", err)
 	}
 }
@@ -299,7 +302,7 @@ func TestStorageRepositorySamplesReservationTimeAfterWriterWait(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		upload, err := repo.ReserveUpload(t.Context(), scope, bucket.ID, 1)
+		upload, err := repo.ReserveUpload(t.Context(), scope, bucket.ID, 1, testAudit)
 		done <- result{upload, err}
 	}()
 	waitForStorageWriter(t, db)
@@ -330,7 +333,7 @@ func TestStorageRepositoryChecksCompletionExpiryAfterWriterWait(t *testing.T) {
 	writer := holdStorageWriter(t, db)
 	done := make(chan error, 1)
 	go func() {
-		_, err := repo.CompleteUpload(t.Context(), scope, bucket.ID, upload.ID, ObjectCompletion{BlobID: upload.ID, Size: 1})
+		_, err := repo.CompleteUpload(t.Context(), scope, bucket.ID, upload.ID, ObjectCompletion{BlobID: upload.ID, Size: 1}, testAudit)
 		done <- err
 	}()
 	waitForStorageWriter(t, db)

@@ -216,9 +216,40 @@ func testConfig(t *testing.T) config.Config {
 	cfg.Server.Listen = "127.0.0.1:0"
 	cfg.Server.GRPCListen = "127.0.0.1:0"
 	cfg.Database.Path = filepath.Join(t.TempDir(), "data", "nucleus.db")
+	cfg.Storage.Path = filepath.Join(t.TempDir(), "objects")
 	return cfg
 }
 
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func TestStorageRecoveryPrecedesListeners(t *testing.T) {
+	cfg := testConfig(t)
+	app, err := Start(t.Context(), cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(cfg.Storage.Path, "staging", "abandoned")
+	if err = os.WriteFile(stage, []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app, err = Start(t.Context(), cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Close()
+	if _, err = os.Stat(stage); !os.IsNotExist(err) {
+		t.Fatal("stage survived recovery", err)
+	}
+	if err = os.Mkdir(stage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if app, err = Start(t.Context(), cfg, discardLogger()); err == nil {
+		app.Close()
+		t.Fatal("started after failed recovery")
+	}
 }

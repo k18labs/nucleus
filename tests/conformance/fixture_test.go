@@ -33,6 +33,7 @@ type fixture struct {
 func startFixture(t testing.TB) *fixture {
 	t.Helper()
 	cfg := config.Default()
+	cfg.Storage.Path = filepath.Join(t.TempDir(), "objects")
 	cfg.Database.Path = filepath.Join(t.TempDir(), "test.db")
 	cfg.Server.Listen, cfg.Server.GRPCListen = "127.0.0.1:0", "127.0.0.1:0"
 	app, err := core.Start(t.Context(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
