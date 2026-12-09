@@ -168,6 +168,16 @@ func migrate(ctx context.Context, db *sql.DB, migrationFS fs.FS) error {
 	if err != nil {
 		return err
 	}
+	// Capture the source schema before applying any pending migration. Version
+	// 0018 uses this stable origin to decide whether old row snapshots need a
+	// project-wide replay checkpoint. The value and all resulting rows are
+	// persisted in the same transaction as migration 0018.
+	sourceVersion := 0
+	for version := range applied {
+		if version > sourceVersion {
+			sourceVersion = version
+		}
+	}
 	if err := validateApplied(migrations, applied); err != nil {
 		return err
 	}
@@ -178,6 +188,11 @@ func migrate(ctx context.Context, db *sql.DB, migrationFS fs.FS) error {
 		if _, err := tx.ExecContext(ctx, string(m.contents)); err != nil {
 			return fmt.Errorf("apply migration %s: %w", m.name, err)
 		}
+		if m.version == 18 {
+			if err := initializeReplayCheckpoints(ctx, tx, sourceVersion); err != nil {
+				return fmt.Errorf("initialize replay checkpoint migration context: %w", err)
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, checksum, applied_at) VALUES (?, ?, ?)`, m.version, m.checksum[:], time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			return fmt.Errorf("record migration %s: %w", m.name, err)
 		}
@@ -186,6 +201,24 @@ func migrate(ctx context.Context, db *sql.DB, migrationFS fs.FS) error {
 		return fmt.Errorf("commit sqlite migrations: %w", err)
 	}
 	return nil
+}
+
+func initializeReplayCheckpoints(ctx context.Context, tx *sql.Tx, sourceVersion int) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO outbox_replay_checkpoint_context(singleton,source_schema_version,recorded_at) VALUES(1,?,?)`, sourceVersion, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		return err
+	}
+	// Pre-tombstone sources need a refresh fence across every project's full
+	// migration-time history. An already-intermediate schema-17 database is
+	// upgraded conservatively because its previous migration used a private
+	// delete-derived boundary. Schema 16 can replay retained deletes from its
+	// tombstones and therefore receives no checkpoint.
+	if sourceVersion > 15 && sourceVersion < 17 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO outbox_replay_checkpoints(project_id,sequence)
+		SELECT projects.id, COALESCE(outbox_sequence.last_sequence,0)
+		FROM projects LEFT JOIN outbox_sequence ON outbox_sequence.project_id=projects.id`)
+	return err
 }
 
 // CheckMigrations verifies the complete embedded catalog using read-only queries.

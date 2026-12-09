@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1754,7 +1755,7 @@ func TestLegacyDeleteWithoutUnconditionalReadDoesNotCue(t *testing.T) {
 	c.Close()
 }
 
-func TestLegacyDeleteCutoverRefreshesOwnerSnapshotsWithoutRowActivity(t *testing.T) {
+func TestLegacyReplayCheckpointRefreshesOwnerSnapshotsWithoutRowActivity(t *testing.T) {
 	h := newHubHarness(t, DefaultConfig())
 	ctx := t.Context()
 	adminService := admin.NewService(h.f.db, h.f.auth)
@@ -1822,7 +1823,7 @@ func TestLegacyDeleteCutoverRefreshesOwnerSnapshotsWithoutRowActivity(t *testing
 	if _, err := h.f.db.ExecContext(ctx, `DELETE FROM record_tombstones WHERE project_id=? AND collection_id=? AND record_id=?`, h.scope.ProjectID(), collection.ID, deletedOwnerRow.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.f.db.ExecContext(ctx, `INSERT INTO outbox_legacy_delete_cutover(project_id,sequence) VALUES(?,?)`, h.scope.ProjectID(), deleteEvent.Sequence); err != nil {
+	if _, err := h.f.db.ExecContext(ctx, `INSERT INTO outbox_replay_checkpoints(project_id,sequence) VALUES(?,?)`, h.scope.ProjectID(), deleteEvent.Sequence); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1879,6 +1880,140 @@ func TestLegacyDeleteCutoverRefreshesOwnerSnapshotsWithoutRowActivity(t *testing
 	ownerClient.Close()
 	otherClient.Close()
 	fresh.Close()
+}
+
+func TestSchema16TombstonedDeleteReplaysWithoutMigrationCue(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	ctx := t.Context()
+	collection, err := h.records.CreateCollection(ctx, h.scope, "schema16-replay", database.CollectionSchema{Fields: map[string]database.Field{
+		"owner": {Type: database.FieldTypeString, Required: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(ctx, `INSERT INTO policies(project_id,id,collection_id,resource_type,action,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),?,'record','record.read','allow','{"op":"eq","field":"record.owner","compare_field":"principal.id"}',1,?)`, h.scope.ProjectID(), collection.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	anchor, err := h.records.CreateRecord(ctx, h.scope, collection.ID, map[string]json.RawMessage{"owner": json.RawMessage(`"` + h.scope.Principal().ID() + `"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := h.append(t, anchor, outbox.EventRecordCreated)
+	record, err := h.records.CreateRecord(ctx, h.scope, collection.ID, map[string]json.RawMessage{"owner": json.RawMessage(`"` + h.scope.Principal().ID() + `"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = h.append(t, record, outbox.EventRecordCreated)
+	deleteWithSnapshot, ok := h.records.(interface {
+		DeleteRecordWithSnapshot(context.Context, identity.ProjectScope, string, string, int64, map[string]json.RawMessage) error
+	})
+	if !ok {
+		t.Fatal("test repository does not support tombstone snapshots")
+	}
+	if err := deleteWithSnapshot.DeleteRecordWithSnapshot(ctx, h.scope, collection.ID, record.ID, record.Version, map[string]json.RawMessage{
+		"owner": json.RawMessage(`"` + h.scope.Principal().ID() + `"`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deleted := h.append(t, record, outbox.EventRecordDeleted)
+	if len(deleted.DeleteSnapshot) == 0 {
+		t.Fatal("schema-16-style delete has no authorization tombstone")
+	}
+	allowedDelete, authErr := h.dbService.AuthorizeRecordDeleteSnapshot(ctx, h.scope, collection.ID, record.ID, deleted.DeleteSnapshot, nil)
+	if authErr != nil || !allowedDelete {
+		t.Fatalf("tombstoned delete authorization = %v, %v; snapshot=%s principal=%s", allowedDelete, authErr, deleted.DeleteSnapshot, h.scope.Principal().ID())
+	}
+	events, err := h.events.ListAfter(ctx, h.scope, created.Sequence, 10)
+	if err != nil || len(events) != 2 || events[1].Sequence != deleted.Sequence {
+		t.Fatalf("schema-16 replay page=%+v err=%v, want both post-cursor events", events, err)
+	}
+	client := h.open(t)
+	cursor := created.EventID
+	if err := client.SubscribeCursorRequest(ctx, "schema16-sub", collection.ID, &cursor, nil, "schema16-request"); err != nil {
+		t.Fatal(err)
+	}
+	ack := readMessage(t, client)
+	if ack.Type != "subscribed" || ack.Sequence != created.Sequence {
+		t.Fatalf("schema-16 cursor was not accepted: %+v", ack)
+	}
+	if err := h.hub.poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	replayed := readMessage(t, client)
+	if replayed.Type != string(outbox.EventRecordDeleted) || replayed.EventID != deleted.EventID || replayed.Sequence != deleted.Sequence {
+		t.Fatalf("tombstone-backed schema-16 delete did not replay normally: %+v, want event %s at %d", replayed, deleted.EventID, deleted.Sequence)
+	}
+	client.Close()
+}
+
+func TestMigrationCheckpointHidesPrivateUpdateVersusDeleteWireTrace(t *testing.T) {
+	trace := func(t *testing.T, privateEvent outbox.EventType) []Message {
+		t.Helper()
+		h := newHubHarness(t, DefaultConfig())
+		ctx := t.Context()
+		collection, err := h.records.CreateCollection(ctx, h.scope, "migration-privacy", database.CollectionSchema{Fields: map[string]database.Field{
+			"owner": {Type: database.FieldTypeString, Required: true},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		visible, err := h.records.CreateRecord(ctx, h.scope, collection.ID, map[string]json.RawMessage{
+			"owner": json.RawMessage(`"` + h.scope.Principal().ID() + `"`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := h.append(t, visible, outbox.EventRecordCreated)
+		const sharedCursor = "11111111-1111-4111-8111-111111111111"
+		if _, err := h.f.db.ExecContext(ctx, `UPDATE outbox SET event_id=? WHERE project_id=? AND sequence=1`, sharedCursor, h.scope.ProjectID()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.f.db.ExecContext(ctx, `UPDATE outbox_sequence SET last_event_id=? WHERE project_id=?`, sharedCursor, h.scope.ProjectID()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.f.db.ExecContext(ctx, `INSERT INTO policies(project_id,id,collection_id,resource_type,action,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),?,'record','record.read','allow','{"op":"eq","field":"record.owner","compare_field":"principal.id"}',1,?)`, h.scope.ProjectID(), collection.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.f.db.ExecContext(ctx, `UPDATE outbox_sequence SET last_sequence=2,last_event_id='shared-private-two' WHERE project_id=?`, h.scope.ProjectID()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.f.db.ExecContext(ctx, `INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES(?,2,'shared-private-two',?,?, 'private-row',2,?)`, h.scope.ProjectID(), privateEvent, collection.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.f.db.ExecContext(ctx, `UPDATE outbox_sequence SET last_sequence=3,last_event_id='shared-visible-three' WHERE project_id=?`, h.scope.ProjectID()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.f.db.ExecContext(ctx, `INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES(?,3,'shared-visible-three','record.updated',?,? ,2,?)`, h.scope.ProjectID(), collection.ID, visible.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.f.db.ExecContext(ctx, `INSERT INTO outbox_replay_checkpoints(project_id,sequence) VALUES(?,3)`, h.scope.ProjectID()); err != nil {
+			t.Fatal(err)
+		}
+		client := h.open(t)
+		cursor := sharedCursor
+		if err := client.SubscribeCursorRequest(ctx, "same-sub", collection.ID, &cursor, nil, "same-request"); err != nil {
+			t.Fatal(err)
+		}
+		ack := readMessage(t, client)
+		if ack.Type != "subscribed" || ack.EventID != sharedCursor || ack.Sequence != first.Sequence {
+			t.Fatalf("valid cursor ack = %+v", ack)
+		}
+		if err := h.hub.poll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		cue := readMessage(t, client)
+		if cue.Type != "resync_required" || cue.EventID != "" || cue.Sequence != 0 || cue.CollectionID != "" || cue.ResourceID != "" {
+			t.Fatalf("checkpoint cue exposed private activity: %+v", cue)
+		}
+		client.Close()
+		return []Message{ack, cue}
+	}
+
+	updateTrace := trace(t, outbox.EventRecordUpdated)
+	deleteTrace := trace(t, outbox.EventRecordDeleted)
+	if !reflect.DeepEqual(updateTrace, deleteTrace) {
+		t.Fatalf("row-restricted peer-visible trace differs for private update versus delete:\nupdate: %+v\ndelete: %+v", updateTrace, deleteTrace)
+	}
 }
 
 type pageBarrierOutbox struct {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -193,10 +194,10 @@ func TestMigrateAppliesCoreSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 17 {
-		t.Fatalf("migration count = %d, want 17", count)
+	if count != 18 {
+		t.Fatalf("migration count = %d, want 18", count)
 	}
-	for _, table := range []string{"outbox_sequence", "outbox", "record_tombstones", "outbox_legacy_delete_cutover"} {
+	for _, table := range []string{"outbox_sequence", "outbox", "record_tombstones", "outbox_legacy_delete_cutover", "outbox_replay_checkpoints", "outbox_replay_checkpoint_context"} {
 		var present int
 		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&present); err != nil || present != 1 {
 			t.Fatalf("migration 0013 table %s present=%d, err=%v", table, present, err)
@@ -242,43 +243,179 @@ func TestMigrateAppliesCoreSchemaAndIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestPopulatedPreTombstoneUpgradeRecordsHighestLegacyDeleteBoundary(t *testing.T) {
+func TestReplayCheckpointMigrationRollbackRetriesWithOriginalSourceVersion(t *testing.T) {
+	for _, sourceVersion := range []int{15, 16} {
+		t.Run(fmt.Sprintf("source_schema_%d", sourceVersion), func(t *testing.T) {
+			ctx := context.Background()
+			db := openDatabase(t)
+			if err := migrate(ctx, db, migrationFSThrough(t, sourceVersion)); err != nil {
+				t.Fatalf("migrate to schema %d: %v", sourceVersion, err)
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES('retry-project','retry-project','Retry','active','2026-12-09T00:00:00Z')`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO outbox_sequence(project_id,last_sequence,last_event_id) VALUES('retry-project',4,'retry-head')`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, `CREATE TRIGGER inject_v18_failure BEFORE INSERT ON schema_migrations WHEN NEW.version=18 BEGIN SELECT RAISE(ABORT,'injected checkpoint migration failure'); END`); err != nil {
+				t.Fatal(err)
+			}
+			if err := Migrate(ctx, db); err == nil {
+				t.Fatal("Migrate succeeded despite injected version-18 failure")
+			}
+			var migrationCount, checkpointTableCount int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations WHERE version=18`).Scan(&migrationCount); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='outbox_replay_checkpoints'`).Scan(&checkpointTableCount); err != nil {
+				t.Fatal(err)
+			}
+			var highestVersion int
+			if err := db.QueryRowContext(ctx, `SELECT max(version) FROM schema_migrations`).Scan(&highestVersion); err != nil {
+				t.Fatal(err)
+			}
+			if migrationCount != 0 || checkpointTableCount != 0 || highestVersion != sourceVersion {
+				t.Fatalf("failed migration left partial state: migration rows=%d checkpoint table=%d highest schema=%d; want source %d", migrationCount, checkpointTableCount, highestVersion, sourceVersion)
+			}
+			if _, err := db.ExecContext(ctx, `DROP TRIGGER inject_v18_failure`); err != nil {
+				t.Fatal(err)
+			}
+			if err := Migrate(ctx, db); err != nil {
+				t.Fatalf("retry migration: %v", err)
+			}
+			var recordedSource int
+			if err := db.QueryRowContext(ctx, `SELECT source_schema_version FROM outbox_replay_checkpoint_context WHERE singleton=1`).Scan(&recordedSource); err != nil {
+				t.Fatal(err)
+			}
+			var checkpointCount int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM outbox_replay_checkpoints WHERE project_id='retry-project'`).Scan(&checkpointCount); err != nil {
+				t.Fatal(err)
+			}
+			if recordedSource != sourceVersion {
+				t.Fatalf("retry recorded source %d, want %d", recordedSource, sourceVersion)
+			}
+			if sourceVersion <= 15 {
+				var checkpoint int64
+				if err := db.QueryRowContext(ctx, `SELECT sequence FROM outbox_replay_checkpoints WHERE project_id='retry-project'`).Scan(&checkpoint); err != nil {
+					t.Fatal(err)
+				}
+				if checkpoint != 4 || checkpointCount != 1 {
+					t.Fatalf("schema-%d retry checkpoint=%d rows=%d, want head 4 and one row", sourceVersion, checkpoint, checkpointCount)
+				}
+			} else if checkpointCount != 0 {
+				t.Fatalf("schema-%d retry created %d checkpoints, want none", sourceVersion, checkpointCount)
+			}
+		})
+	}
+}
+
+func TestPreTombstoneMigrationCheckpointsProjectHeadIndependentOfEventType(t *testing.T) {
 	ctx := context.Background()
 	db := openDatabase(t)
 	if err := migrate(ctx, db, migrationFSThrough(t, 15)); err != nil {
 		t.Fatalf("migrate to pre-tombstone schema: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES('legacy-project','legacy-project','Legacy','active','2026-12-09T00:00:00Z')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO collections(id,project_id,name,schema_json,schema_version,created_at) VALUES('legacy-collection','legacy-project','Legacy','{"fields":{}}',1,'2026-12-09T00:00:00Z')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO outbox_sequence(project_id,last_sequence,last_event_id) VALUES('legacy-project',3,'event-three')`); err != nil {
-		t.Fatal(err)
-	}
-	for _, event := range []struct {
-		seq      int
-		id       string
-		typeName string
+	for _, history := range []struct {
+		project string
+		op      string
 	}{
-		{1, "event-one", "record.created"},
-		{2, "event-delete", "record.deleted"},
-		{3, "event-three", "record.created"},
+		{"update-history", "record.updated"},
+		{"delete-history", "record.deleted"},
 	} {
-		if _, err := db.ExecContext(ctx, `INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES('legacy-project',?,?,?,?,?,1,?)`, event.seq, event.id, event.typeName, "legacy-collection", "row-"+event.id, "2026-12-09T00:00:00.000000000Z"); err != nil {
+		if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES(?,?,?,'active','2026-12-09T00:00:00Z')`, history.project, history.project, history.project); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO collections(id,project_id,name,schema_json,schema_version,created_at) VALUES(?,?,'items','{"fields":{}}',1,'2026-12-09T00:00:00Z')`, history.project+"-items", history.project); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO outbox_sequence(project_id,last_sequence,last_event_id) VALUES(?,3,'cursor-three')`, history.project); err != nil {
+			t.Fatal(err)
+		}
+		for sequence, kind := range []string{"record.created", history.op, "record.updated"} {
+			if _, err := db.ExecContext(ctx, `INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES(?,?,?,?,?,'private-row',1,'2026-12-09T00:00:00Z')`, history.project, sequence+1, fmt.Sprintf("%s-event-%d", history.project, sequence+1), kind, history.project+"-items"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES('empty-history','empty-history','Empty history','active','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
 	}
 	if err := Migrate(ctx, db); err != nil {
 		t.Fatalf("upgrade populated pre-tombstone schema: %v", err)
 	}
-	var boundary int64
-	if err := db.QueryRowContext(ctx, `SELECT sequence FROM outbox_legacy_delete_cutover WHERE project_id='legacy-project'`).Scan(&boundary); err != nil {
+	var updateHead, deleteHead, emptyHead int64
+	for project, target := range map[string]*int64{"update-history": &updateHead, "delete-history": &deleteHead, "empty-history": &emptyHead} {
+		if err := db.QueryRowContext(ctx, `SELECT sequence FROM outbox_replay_checkpoints WHERE project_id=?`, project).Scan(target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if updateHead != 3 || deleteHead != updateHead || emptyHead != 0 {
+		t.Fatalf("migration checkpoints depend on event type or omit empty projects: update=%d delete=%d empty=%d, want 3, 3, 0", updateHead, deleteHead, emptyHead)
+	}
+}
+
+func TestSchema17MigrationBackfillsEveryProjectHead(t *testing.T) {
+	ctx := context.Background()
+	db := openDatabase(t)
+	if err := migrate(ctx, db, migrationFSThrough(t, 17)); err != nil {
+		t.Fatalf("migrate to schema 17: %v", err)
+	}
+	for _, project := range []string{"eventful-a", "eventful-b", "empty"} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES(?,?,?,'active','2026-12-09T00:00:00Z')`, project, project, project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, project := range []string{"eventful-a", "eventful-b"} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO outbox_sequence(project_id,last_sequence,last_event_id) VALUES(?,2,'event-head')`, project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatalf("upgrade existing schema 17: %v", err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM outbox_replay_checkpoints`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if boundary != 2 {
-		t.Fatalf("legacy delete boundary = %d, want highest pre-tombstone delete sequence 2", boundary)
+	if count != 3 {
+		t.Fatalf("schema-17 upgrade checkpoint rows=%d, want every project (3)", count)
+	}
+	var sourceVersion int
+	if err := db.QueryRowContext(ctx, `SELECT source_schema_version FROM outbox_replay_checkpoint_context WHERE singleton=1`).Scan(&sourceVersion); err != nil || sourceVersion != 17 {
+		t.Fatalf("schema-17 upgrade source version=%d, err=%v", sourceVersion, err)
+	}
+}
+
+func TestSchema16TombstoneUpgradeDoesNotCreateReplayCheckpoint(t *testing.T) {
+	ctx := context.Background()
+	db := openDatabase(t)
+	if err := migrate(ctx, db, migrationFSThrough(t, 16)); err != nil {
+		t.Fatalf("migrate to schema 16: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES('schema16','schema16','Schema 16','active','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO collections(id,project_id,name,schema_json,schema_version,created_at) VALUES('schema16-items','schema16','items','{"fields":{}}',1,'2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO outbox_sequence(project_id,last_sequence,last_event_id) VALUES('schema16',2,'delete-event')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES('schema16',1,'create-event','record.created','schema16-items','owned-row',1,'2026-12-09T00:00:00Z'),('schema16',2,'delete-event','record.deleted','schema16-items','owned-row',2,'2026-12-09T00:00:01Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO record_tombstones(project_id,collection_id,record_id,record_version,data_json,deleted_at) VALUES('schema16','schema16-items','owned-row',2,'{}','2026-12-09T00:00:01Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatalf("upgrade populated schema 16: %v", err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM outbox_replay_checkpoints WHERE project_id='schema16'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("schema-16 tombstone-complete project acquired a replay checkpoint (%d rows), want normal replay", count)
 	}
 }
 

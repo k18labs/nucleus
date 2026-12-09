@@ -73,7 +73,7 @@ type Repository interface {
 	Watermark(ctx context.Context, scope identity.ProjectScope) (eventID string, sequence int64, ok bool, err error)
 	EarliestSequence(ctx context.Context, scope identity.ProjectScope) (int64, error)
 	PrunedThrough(ctx context.Context, scope identity.ProjectScope) (int64, error)
-	LegacyDeleteCutover(ctx context.Context, scope identity.ProjectScope) (sequence int64, ok bool, err error)
+	ReplayCheckpoint(ctx context.Context, scope identity.ProjectScope) (sequence int64, ok bool, err error)
 	Prune(ctx context.Context, scope identity.ProjectScope, before time.Time, batch int) (int, error)
 }
 

@@ -606,18 +606,18 @@ func (h *Hub) poll(ctx context.Context) error {
 			continue
 		}
 		blockedReplay := make(map[*subscription]bool)
-		legacyDeleteThrough, hasLegacyDeleteCutover, cutoverErr := h.events.LegacyDeleteCutover(ctx, serviceScope)
-		if cutoverErr != nil {
+		migrationCheckpoint, hasMigrationCheckpoint, checkpointErr := h.events.ReplayCheckpoint(ctx, serviceScope)
+		if checkpointErr != nil {
 			for _, item := range targets {
 				blockedReplay[item.sub] = true
 			}
-		} else if hasLegacyDeleteCutover {
+		} else if hasMigrationCheckpoint {
 			for _, item := range targets {
 				c, s := item.conn, item.sub
 				c.mu.Lock()
 				live, after := c.subs[s.id] == s && !c.closed, s.after
 				c.mu.Unlock()
-				if !live || after >= legacyDeleteThrough {
+				if !live || after >= migrationCheckpoint {
 					continue
 				}
 				currentScope, scopeErr := h.currentScope(ctx, c.identitySnapshot())
@@ -642,7 +642,7 @@ func (h *Hub) poll(ctx context.Context) error {
 					continue
 				}
 				marker := Message{Type: "resync_required", SubscriptionID: s.id}
-				queued, current := h.enqueueSubscription(c, s, marker, func() { s.after = legacyDeleteThrough })
+				queued, current := h.enqueueSubscription(c, s, marker, func() { s.after = migrationCheckpoint })
 				if current {
 					blockedReplay[s] = true
 				}

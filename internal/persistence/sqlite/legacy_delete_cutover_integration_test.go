@@ -163,11 +163,11 @@ func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(
 		t.Fatalf("upgrade populated legacy database after reopen: %v", err)
 	}
 	var cutover int64
-	if err := db.QueryRowContext(ctx, `SELECT sequence FROM outbox_legacy_delete_cutover WHERE project_id=?`, project.ID).Scan(&cutover); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT sequence FROM outbox_replay_checkpoints WHERE project_id=?`, project.ID).Scan(&cutover); err != nil {
 		t.Fatal(err)
 	}
 	if cutover != deleteEvent.Sequence {
-		t.Fatalf("cutover=%d, want highest pre-tombstone delete sequence %d", cutover, deleteEvent.Sequence)
+		t.Fatalf("checkpoint=%d, want migration-time project head %d", cutover, deleteEvent.Sequence)
 	}
 
 	login, err = auth.NewService(db, passwords)
