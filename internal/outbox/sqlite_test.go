@@ -239,6 +239,10 @@ func TestOutboxPruneIsBoundedAndReportsOldestCursor(t *testing.T) {
 	if pruned, err := events.PrunedThrough(t.Context(), serviceScope); err != nil || pruned != 3 {
 		t.Fatalf("pruned-through watermark = %d, %v; want 3", pruned, err)
 	}
+	createRecord(t, records, scope, c.ID, "after-prune")
+	if sequence, err := events.FindSequence(t.Context(), serviceScope, watermarkID); err != nil || sequence != watermarkSequence {
+		t.Fatalf("retention watermark after append = %d, %v; want %d", sequence, err, watermarkSequence)
+	}
 }
 
 func TestOutboxPruneDoesNotRemoveAnotherProjectRows(t *testing.T) {

@@ -63,6 +63,11 @@ func AppendRecordTx(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope
 	if err != nil {
 		return fmt.Errorf("generate outbox event ID: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO outbox_cursor_alias(project_id,event_id,sequence)
+		SELECT project_id,last_event_id,last_sequence FROM outbox_sequence s WHERE project_id=? AND last_event_id<>''
+		AND NOT EXISTS (SELECT 1 FROM outbox WHERE project_id=s.project_id AND event_id=s.last_event_id)`, scope.ProjectID()); err != nil {
+		return fmt.Errorf("preserve prior outbox watermark: %w", err)
+	}
 	var sequence int64
 	err = tx.QueryRowContext(ctx, `INSERT INTO outbox_sequence(project_id, last_sequence, last_event_id)
 		VALUES(?, 1, ?)

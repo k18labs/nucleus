@@ -219,6 +219,40 @@ func TestHubPollsOneBoundedPagePerSubscriptionAndFansOutInOrder(t *testing.T) {
 	}
 }
 
+func TestHubReplaySequencesAreMonotonicAcrossSubscriptions(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	other, err := h.records.CreateCollection(t.Context(), h.scope, "realtime-other", database.CollectionSchema{Fields: map[string]database.Field{"label": {Type: database.FieldTypeString, Required: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,collection_id,resource_type,action,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),?,'record','record.read','allow','{"op":"true"}',1,?)`, h.scope.ProjectID(), other.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	first := h.record(t, "first")
+	second, err := h.records.CreateRecord(t.Context(), h.scope, other.ID, map[string]json.RawMessage{"label": json.RawMessage(`"second"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := h.open(t)
+	zero := ""
+	if err := c.SubscribeCursorRequest(t.Context(), "one", h.collection.ID, &zero, nil, "r1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SubscribeCursorRequest(t.Context(), "two", other.ID, &zero, nil, "r2"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	_ = readMessage(t, c)
+	if err := h.hub.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	m1, m2 := readMessage(t, c), readMessage(t, c)
+	if m1.Sequence != 1 || m2.Sequence != 2 || m1.ResourceID != first.ID || m2.ResourceID != second.ID {
+		t.Fatalf("cross-subscription replay order = (%d,%s), (%d,%s)", m1.Sequence, m1.ResourceID, m2.Sequence, m2.ResourceID)
+	}
+	c.Close()
+}
+
 func TestHubLiveSubscriptionDoesNotWaitForAnotherSubscriptionsReplayBacklog(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ReplayPageSize = 1
@@ -608,6 +642,38 @@ func TestWriterRevokedBeforeAdmissionNeverStartsSocketWrite(t *testing.T) {
 	c.Close()
 }
 
+func TestWriterAdmissionWinsRevocationBeforeSocketCallback(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	c := h.open(t)
+	h.subscribe(t, c, "admitted", "", nil)
+	c.mu.Lock()
+	s := c.subs["admitted"]
+	c.mu.Unlock()
+	m := Message{Type: "record.updated", SubscriptionID: s.id, RequestID: s.requestID, Generation: s.generation}
+	entered, release := make(chan struct{}), make(chan struct{})
+	c.beforeWrite = func() { close(entered); <-release }
+	result := make(chan bool, 1)
+	go func() {
+		written, _ := c.WriteMessageIfCurrent(m, func() error { result <- true; return nil })
+		if !written {
+			result <- false
+		}
+	}()
+	<-entered // admittedFrame is set; socket callback has not started yet.
+	h.hub.stopSubscription(c, s, outbox.Event{})
+	close(release)
+	select {
+	case wrote := <-result:
+		if !wrote {
+			t.Fatal("revocation invalidated a frame already admitted before callback")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("admitted writer did not reach socket callback")
+	}
+	c.beforeWrite = nil
+	c.Close()
+}
+
 func TestOverflowMarkerUsesActualEventPolicyAndOwnerCollectionAccess(t *testing.T) {
 	h := newHubHarness(t, DefaultConfig())
 	c := h.open(t)
@@ -887,6 +953,42 @@ func TestHubResyncsForForeignAndPrunedCursors(t *testing.T) {
 	if m := readMessage(t, c); m.Type != "resync_required" {
 		t.Fatalf("pruned cursor marker=%+v", m)
 	}
+}
+
+func TestRetentionResyncAllowsOwnerScopedCollectionGrantWithoutForeignWatermark(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	ownerCollection, err := h.records.CreateCollection(t.Context(), h.scope, "retention-owner", database.CollectionSchema{Fields: map[string]database.Field{"owner": {Type: database.FieldTypeString, Required: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,collection_id,resource_type,action,effect,expression_json,version,created_at) VALUES(?,?,?,'record','record.read','allow','{"op":"eq","field":"record.owner","compare_field":"principal.id"}',1,?)`, h.scope.ProjectID(), uuid.NewString(), ownerCollection.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.record(t, "pruned-from-another-collection")
+	c := h.open(t)
+	zero := ""
+	if err := c.SubscribeCursorRequest(t.Context(), "owner-retention", ownerCollection.ID, &zero, nil, "owner-retention-request"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	serviceScope, err := identity.NewServiceScope("retention-test", h.scope.ProjectID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.events.Prune(t.Context(), serviceScope, time.Now().Add(time.Hour), outbox.MaxPruneBatch); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hub.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	marker := readMessage(t, c)
+	if marker.Type != "resync_required" || marker.EventID != "" || marker.Sequence != 0 {
+		t.Fatalf("retention resync leaked foreign watermark: %+v", marker)
+	}
+	if c.IsClosed() {
+		t.Fatal("authorized owner-scoped subscriber was closed during retention resync")
+	}
+	c.Close()
 }
 
 func TestHubUsesCurrentPolicyFilterAndMembership(t *testing.T) {
@@ -1236,14 +1338,8 @@ func TestHubPruneProcessesMoreThanOneBatchAndReportsMetrics(t *testing.T) {
 	if err := h.hub.prune(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.hub.Stats().RetentionRowsPruned; got != outbox.MaxPruneBatch {
-		t.Fatalf("first fair retention pass pruned %d rows; want %d", got, outbox.MaxPruneBatch)
-	}
-	if err := h.hub.prune(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	if got := h.hub.Stats(); got.RetentionRowsPruned != outbox.MaxPruneBatch+1 || got.RetentionFailures != 0 {
-		t.Fatalf("retention metrics after second pass = %+v", got)
+		t.Fatalf("retention metrics after bounded multi-batch pass = %+v", got)
 	}
 }
 

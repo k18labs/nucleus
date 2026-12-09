@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -89,6 +90,7 @@ type Connection struct {
 	closed         bool
 	channelClosed  bool
 	dropped        bool
+	beforeWrite    func()
 	nextGeneration uint64
 }
 
@@ -451,9 +453,41 @@ func (h *Hub) poll(ctx context.Context) error {
 				if !needsResync {
 					continue
 				}
+				currentScope, scopeErr := h.currentScope(ctx, c.identitySnapshot())
+				if scopeErr != nil {
+					if errors.Is(scopeErr, ErrInvalidTicket) {
+						h.dropAsync(c)
+					}
+					continue
+				}
 				m := Message{Type: "resync_required", SubscriptionID: s.id}
 				if hasWatermark {
-					m.EventID, m.Sequence = watermarkID, watermarkSequence
+					sequence, lookupErr := h.events.FindSequence(ctx, currentScope, watermarkID)
+					if lookupErr == nil {
+						rows, listErr := h.events.ListAfter(ctx, currentScope, sequence-1, 1)
+						if listErr != nil {
+							continue
+						}
+						if len(rows) == 1 && rows[0].EventID == watermarkID && rows[0].CollectionID == s.collection {
+							allowed, authErr := h.db.AuthorizeRecordEvent(ctx, currentScope, rows[0].CollectionID, rows[0].ResourceID, string(rows[0].Type), s.filter)
+							if authErr != nil && !errors.Is(authErr, database.ErrDenied) && !errors.Is(authErr, database.ErrNotFound) {
+								continue
+							}
+							if allowed && authErr == nil {
+								m.EventID, m.Sequence = watermarkID, watermarkSequence
+							}
+						}
+					} else if !errors.Is(lookupErr, outbox.ErrNotFound) {
+						continue
+					}
+				}
+				if m.EventID == "" {
+					if authErr := h.db.AuthorizeCollectionResync(ctx, currentScope, s.collection); authErr != nil {
+						if errors.Is(authErr, database.ErrDenied) || errors.Is(authErr, database.ErrNotFound) {
+							h.stopSubscription(c, s, outbox.Event{})
+						}
+						continue
+					}
 				}
 				queued, current := h.enqueueSubscription(c, s, m, func() { s.after = watermarkSequence })
 				if !current {
@@ -465,6 +499,11 @@ func (h *Hub) poll(ctx context.Context) error {
 				}
 			}
 		}
+		type replayItem struct {
+			target target
+			event  outbox.Event
+		}
+		items := make([]replayItem, 0)
 		for _, t := range targets {
 			c, s := t.conn, t.sub
 			c.mu.Lock()
@@ -479,16 +518,24 @@ func (h *Hub) poll(ctx context.Context) error {
 				continue
 			}
 			for _, ev := range events {
-				lag := time.Since(ev.CreatedAt)
-				if lag < 0 {
-					lag = 0
-				}
-				if lag > latestLag {
-					latestLag = lag
-				}
-				if h.dispatchSubscriptionEvent(ctx, c, s, ev) {
-					break
-				}
+				items = append(items, replayItem{target: t, event: ev})
+			}
+		}
+		sort.SliceStable(items, func(i, j int) bool { return items[i].event.Sequence < items[j].event.Sequence })
+		blocked := make(map[*subscription]bool)
+		for _, item := range items {
+			if blocked[item.target.sub] {
+				continue
+			}
+			lag := time.Since(item.event.CreatedAt)
+			if lag < 0 {
+				lag = 0
+			}
+			if lag > latestLag {
+				latestLag = lag
+			}
+			if h.dispatchSubscriptionEvent(ctx, item.target.conn, item.target.sub, item.event) {
+				blocked[item.target.sub] = true
 			}
 		}
 	}
@@ -658,6 +705,9 @@ func (c *Connection) WriteMessageIfCurrentContext(ctx context.Context, m Message
 	c.mu.Unlock()
 	if !valid {
 		return false, nil
+	}
+	if c.beforeWrite != nil {
+		c.beforeWrite()
 	}
 	if overflowMarker {
 		// Access can change after overflow queued this marker. Resolve any
@@ -872,6 +922,7 @@ func (h *Hub) prune(ctx context.Context) error {
 	}
 	var removedTotal uint64
 	var firstErr error
+	const maxBatchesPerProjectTick = 4
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			firstErr = err
@@ -884,10 +935,18 @@ func (h *Hub) prune(ctx context.Context) error {
 			}
 			continue
 		}
-		removed, err := h.events.Prune(ctx, scope, time.Now().Add(-h.cfg.Retention), outbox.MaxPruneBatch)
-		removedTotal += uint64(removed)
-		if err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("prune project %s outbox: %w", id, err)
+		for batch := 0; batch < maxBatchesPerProjectTick; batch++ {
+			removed, err := h.events.Prune(ctx, scope, time.Now().Add(-h.cfg.Retention), outbox.MaxPruneBatch)
+			removedTotal += uint64(removed)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("prune project %s outbox: %w", id, err)
+				}
+				break
+			}
+			if removed < outbox.MaxPruneBatch {
+				break
+			}
 		}
 	}
 	if len(ids) > 0 {

@@ -3,8 +3,13 @@ package sqlite
 import (
 	"context"
 	"encoding/hex"
+	"fmt"
 	"path/filepath"
 	"testing"
+	"testing/fstest"
+
+	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/outbox"
 )
 
 func TestRealtimeOutboxMigrationChecksumAndConstraints(t *testing.T) {
@@ -57,5 +62,116 @@ func TestRealtimeOutboxMigrationChecksumAndConstraints(t *testing.T) {
 	var remaining int
 	if err := db.QueryRow(`SELECT count(*) FROM outbox WHERE project_id='project-a'`).Scan(&remaining); err != nil || remaining != 0 {
 		t.Fatalf("outbox rows after project deletion = %d, %v", remaining, err)
+	}
+}
+
+func TestRealtimeRetentionMigrationRecoversPartiallyPrunedSchema13(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nucleus.db")
+	db, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	legacy := fstest.MapFS{}
+	for version := 1; version <= 13; version++ {
+		name := fmt.Sprintf("migrations/%04d_", version)
+		entries, err := migrationFiles.ReadDir("migrations")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if len(entry.Name()) >= len(name)-len("migrations/") && entry.Name()[:4] == fmt.Sprintf("%04d", version) {
+				data, err := migrationFiles.ReadFile("migrations/" + entry.Name())
+				if err != nil {
+					t.Fatal(err)
+				}
+				legacy["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
+				break
+			}
+		}
+	}
+	if err := migrate(context.Background(), db, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO projects(id,slug,name,status,created_at) VALUES('legacy','legacy','Legacy','active','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO collections(project_id,id,name,schema_json,schema_version,created_at) VALUES('legacy','items','items','{"fields":{}}',1,'2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO outbox_sequence(project_id,last_sequence) VALUES('legacy',5)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES('legacy',5,'a0c3cfd9-8abd-4c60-b3ed-d5dcb8c41f3e','record.created','items','r5',1,'2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM outbox`); err != nil {
+		t.Fatal(err)
+	} // schema-13 retention already pruned all rows
+	if _, err := db.Exec(`INSERT INTO projects(id,slug,name,status,created_at) VALUES('partial','partial','Partial','active','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO collections(project_id,id,name,schema_json,schema_version,created_at) VALUES('partial','items','items','{"fields":{}}',1,'2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO outbox_sequence(project_id,last_sequence) VALUES('partial',5)`); err != nil {
+		t.Fatal(err)
+	}
+	for sequence, eventID := range map[int]string{4: "b0c3cfd9-8abd-4c60-b3ed-d5dcb8c41f3e", 5: "c0c3cfd9-8abd-4c60-b3ed-d5dcb8c41f3e"} {
+		if _, err := db.Exec(`INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES('partial',?,?,'record.created','items','r',1,'2026-12-09T00:00:00Z')`, sequence, eventID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Migrate(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	var pruned int64
+	if err := db.QueryRow(`SELECT pruned_through FROM outbox_sequence WHERE project_id='legacy'`).Scan(&pruned); err != nil {
+		t.Fatal(err)
+	}
+	if pruned != 5 {
+		t.Fatalf("pruned_through = %d, want 5", pruned)
+	}
+	if err := db.QueryRow(`SELECT pruned_through FROM outbox_sequence WHERE project_id='partial'`).Scan(&pruned); err != nil {
+		t.Fatal(err)
+	}
+	if pruned != 3 {
+		t.Fatalf("partially pruned history watermark = %d, want 3", pruned)
+	}
+	scope, err := identity.NewServiceScope("migration-test", "legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := outbox.NewSQLiteRepository(db)
+	watermark, sequence, ok, err := repo.Watermark(context.Background(), scope)
+	if err != nil || !ok || sequence != 5 {
+		t.Fatalf("legacy watermark = %q %d %v %v", watermark, sequence, ok, err)
+	}
+	if got, err := repo.FindSequence(context.Background(), scope, watermark); err != nil || got != 5 {
+		t.Fatalf("legacy watermark cursor = %d %v", got, err)
+	}
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := outbox.AppendRecordTx(context.Background(), tx, scope, "items", "new", outbox.EventRecordCreated, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.FindSequence(context.Background(), scope, watermark); err != nil || got != 5 {
+		t.Fatalf("legacy watermark after append = %d %v", got, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo = outbox.NewSQLiteRepository(db)
+	if got, err := repo.FindSequence(context.Background(), scope, watermark); err != nil || got != 5 {
+		t.Fatalf("legacy watermark after restart = %d %v", got, err)
 	}
 }
