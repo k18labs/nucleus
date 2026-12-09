@@ -114,11 +114,8 @@ func parseConfig(cfg Config) (*pgx.ConnConfig, error) {
 	if err != nil {
 		return nil, errors.New("could not parse PostgreSQL connection configuration")
 	}
-	switch query.Get("sslmode") {
-	case "require", "verify-ca", "verify-full":
-		if err := validateTLSEndpoints(parsed); err != nil {
-			return nil, err
-		}
+	if err := validateTLSEndpoints(parsed, *target); err != nil {
+		return nil, err
 	}
 	parsed.RuntimeParams["standard_conforming_strings"] = "on"
 	if parsed.ConnectTimeout <= 0 || parsed.ConnectTimeout > connectTimeout {
@@ -127,18 +124,40 @@ func parseConfig(cfg Config) (*pgx.ConnConfig, error) {
 	return parsed, nil
 }
 
-func validateTLSEndpoints(cfg *pgx.ConnConfig) error {
-	// pgx deliberately skips TLS for a Unix socket, including a fallback.
-	const message = "PostgreSQL TLS mode requires TCP endpoints with TLS"
-	if network, _ := pgconn.NetworkAddress(cfg.Host, cfg.Port); network != "tcp" || cfg.TLSConfig == nil {
-		return errors.New(message)
+func validateTLSEndpoints(cfg *pgx.ConnConfig, target url.URL) error {
+	if network, _ := pgconn.NetworkAddress(cfg.Host, cfg.Port); network == "unix" {
+		return validateSocketTLS(target)
 	}
 	for _, fallback := range cfg.Fallbacks {
-		if network, _ := pgconn.NetworkAddress(fallback.Host, fallback.Port); network != "tcp" || fallback.TLSConfig == nil {
-			return errors.New(message)
+		if network, _ := pgconn.NetworkAddress(fallback.Host, fallback.Port); network == "unix" {
+			return validateSocketTLS(target)
 		}
 	}
 	return nil
+}
+
+func validateSocketTLS(target url.URL) error {
+	// pgx omits TLS setup on Unix sockets. Parse the same options with a
+	// TCP host to see whether pgx would permit a plaintext connection.
+	// This also accounts for TLS options from the environment and service
+	// files without duplicating pgx's option precedence or TLS rules.
+	query := target.Query()
+	query.Set("host", "localhost")
+	query.Set("port", "5432")
+	target.RawQuery = strings.ReplaceAll(query.Encode(), "+", "%20")
+	tcp, err := pgx.ParseConfig(target.String())
+	if err != nil {
+		return errors.New("could not validate PostgreSQL TLS configuration")
+	}
+	if tcp.TLSConfig == nil {
+		return nil
+	}
+	for _, fallback := range tcp.Fallbacks {
+		if fallback.TLSConfig == nil {
+			return nil
+		}
+	}
+	return errors.New("PostgreSQL TLS mode requires TCP endpoints with TLS")
 }
 
 func supportedTLSMode(mode string) bool {

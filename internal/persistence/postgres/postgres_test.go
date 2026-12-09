@@ -3,16 +3,20 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/k18labs/nucleus/internal/persistence/testdb"
 )
 
@@ -206,38 +210,67 @@ func TestOpenRedactsURLOnFailure(t *testing.T) {
 	}
 }
 
-func TestOpenRedactsFailedReplacementConnection(t *testing.T) {
-	admin := testdb.OpenPostgres(t)
-	ctx := t.Context()
-	user := "nucleus_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	password := "test-password-" + user
-	role := pgx.Identifier{user}.Sanitize()
-	// The generated password contains only ASCII letters, digits, and hyphens/underscores.
-	if _, err := admin.ExecContext(ctx, "CREATE ROLE "+role+" LOGIN PASSWORD '"+password+"'"); err != nil {
-		t.Fatal("could not create temporary connection test role")
+func TestRedactingConnectorDiscardsDriverError(t *testing.T) {
+	const private = "private PostgreSQL connection details"
+	for _, tc := range []struct {
+		name       string
+		raw, cause error
+	}{
+		{"connection failure", errors.New(private), nil},
+		{"canceled", fmt.Errorf("%s: %w", private, context.Canceled), context.Canceled},
+		{"deadline", fmt.Errorf("%s: %w", private, context.DeadlineExceeded), context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := redactingConnector{failingConnector{tc.raw}}
+			conn, err := connector.Connect(t.Context())
+			if conn != nil || err == nil {
+				t.Fatal("failed connection did not return a sanitized error")
+			}
+			if strings.Contains(err.Error(), private) || errors.Is(err, tc.raw) {
+				t.Fatal("connector disclosed the original connection error")
+			}
+			switch tc.cause {
+			case nil:
+				if errors.Unwrap(err) != nil {
+					t.Fatal("connection failure retained a wrapped error")
+				}
+			default:
+				if !errors.Is(err, tc.cause) {
+					t.Fatal("connector discarded the context status")
+				}
+			}
+		})
 	}
-	t.Cleanup(func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if _, err := admin.ExecContext(cleanup, "DROP ROLE "+role); err != nil {
-			t.Error("could not drop temporary connection test role")
-		}
-	})
+}
 
-	dsn, err := url.Parse(testdb.PostgresDSN(t))
+type failingConnector struct{ err error }
+
+func (c failingConnector) Connect(context.Context) (driver.Conn, error) { return nil, c.err }
+func (failingConnector) Driver() driver.Driver                          { return nil }
+
+func TestPoolRedactsFailedReplacementConnection(t *testing.T) {
+	ctx := t.Context()
+	dsn := testdb.PostgresDSN(t)
+	cfg, err := parseConfig(testConfig(dsn))
 	if err != nil {
-		t.Fatal("invalid fixture DSN")
+		t.Fatal(err)
 	}
-	dsn.User = url.UserPassword(user, password)
-	db, err := Open(ctx, testConfig(dsn.String()))
-	if err != nil {
-		t.Fatal("could not open a pool for the temporary test role")
+	const private = "private replacement dial details"
+	originalDial := cfg.DialFunc
+	var reject atomic.Bool
+	cfg.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if reject.Load() {
+			return nil, errors.New(private)
+		}
+		return originalDial(ctx, network, address)
 	}
+	db := sql.OpenDB(redactingConnector{stdlib.GetConnector(*cfg)})
 	defer db.Close()
-	if _, err := admin.ExecContext(ctx, "ALTER ROLE "+role+" NOLOGIN"); err != nil {
-		t.Fatal("could not disable the temporary connection test role")
+	if err := db.PingContext(ctx); err != nil {
+		t.Fatal("could not connect to the isolated PostgreSQL schema")
 	}
-	// Close the successful idle connection so the next query must authenticate again.
+
+	reject.Store(true)
 	db.SetMaxIdleConns(0)
 	var value int
 	err = db.QueryRowContext(ctx, "SELECT 1").Scan(&value)
@@ -248,8 +281,8 @@ func TestOpenRedactsFailedReplacementConnection(t *testing.T) {
 	if errors.As(err, &raw) {
 		t.Fatal("the replacement query exposed a raw connection error")
 	}
-	for _, setting := range []string{user, password, strings.TrimPrefix(dsn.Path, "/"), dsn.String()} {
-		if strings.Contains(err.Error(), setting) {
+	for _, setting := range []string{cfg.User, cfg.Password, cfg.Database, dsn, private} {
+		if setting != "" && strings.Contains(err.Error(), setting) {
 			t.Fatal("the replacement query exposed connection details")
 		}
 	}
@@ -281,5 +314,64 @@ func TestTLSRequiringModesRejectUnixSocketEndpoints(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestTLSOptionsRejectSocketsWhenTheyImplyTLS(t *testing.T) {
+	serviceFile := filepath.Join(t.TempDir(), "pg_service.conf")
+	if err := os.WriteFile(serviceFile, []byte("[nucleus]\nsslrootcert=system\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, option, value, env string
+	}{
+		{"direct choice in URL", "sslnegotiation", "direct", ""},
+		{"direct choice in environment", "sslnegotiation", "direct", "PGSSLNEGOTIATION"},
+		{"system roots in URL", "sslrootcert", "system", ""},
+		{"system roots in environment", "sslrootcert", "system", "PGSSLROOTCERT"},
+		{"system roots in service file", "service", "nucleus", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PGSSLNEGOTIATION", "")
+			t.Setenv("PGSSLROOTCERT", "")
+			t.Setenv("PGSERVICE", "")
+			if tc.env != "" {
+				t.Setenv(tc.env, tc.value)
+			}
+			for _, endpoint := range []struct{ name, hosts string }{
+				{"primary", "/var/run/postgresql"},
+				{"fallback", "127.0.0.1,/var/run/postgresql"},
+			} {
+				t.Run(endpoint.name, func(t *testing.T) {
+					target := url.URL{Scheme: "postgres", Host: "localhost", Path: "/nucleus"}
+					params := url.Values{"sslmode": {"prefer"}, "host": {endpoint.hosts}}
+					if tc.env == "" {
+						params.Set(tc.option, tc.value)
+					}
+					if tc.option == "service" {
+						params.Set("servicefile", serviceFile)
+					}
+					target.RawQuery = strings.ReplaceAll(params.Encode(), "+", "%20")
+					_, err := parseConfig(testConfig(target.String()))
+					if err == nil || !strings.Contains(err.Error(), "TCP endpoints") {
+						t.Fatalf("expected TLS endpoint validation to reject the socket, got %v", err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestOptionalTLSModesPermitSockets(t *testing.T) {
+	t.Setenv("PGSSLNEGOTIATION", "")
+	t.Setenv("PGSSLROOTCERT", "")
+	t.Setenv("PGSERVICE", "")
+	for _, mode := range []string{"allow", "prefer", "disable"} {
+		t.Run(mode, func(t *testing.T) {
+			_, err := parseConfig(testConfig("postgres://user@localhost/nucleus?host=%2Fvar%2Frun%2Fpostgresql&sslmode=" + mode))
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
