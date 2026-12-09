@@ -5,6 +5,12 @@
     },
     "version": "v1.6.0"
   },
+  "github.com/coder/websocket": {
+    "notices": {
+      "LICENSE.txt": "cc0975a5f6305145bdd7b41ce9479632fdac3870e6ac4281f28017f18c767c4e"
+    },
+    "version": "v1.8.16"
+  },
   "github.com/dustin/go-humanize": {
     "notices": {
       "LICENSE": "a973b4498c13eb74baa2a8e5c351426a6826f2fcdd909916dbe53ee2e755fd71"

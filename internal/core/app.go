@@ -28,9 +28,12 @@ import (
 	"github.com/k18labs/nucleus/internal/gateway"
 	grpcapi "github.com/k18labs/nucleus/internal/gateway/grpc"
 	"github.com/k18labs/nucleus/internal/gateway/rest"
+	wsadapter "github.com/k18labs/nucleus/internal/gateway/websocket"
+	"github.com/k18labs/nucleus/internal/outbox"
 	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/projects"
+	"github.com/k18labs/nucleus/internal/realtime"
 	"github.com/k18labs/nucleus/internal/storage"
 	"github.com/k18labs/nucleus/internal/storage/local"
 	"google.golang.org/grpc"
@@ -122,6 +125,11 @@ type App struct {
 	httpHandlers sync.RWMutex
 	blobs        storage.BlobStore
 	storage      *storage.Service
+	tickets      *realtime.Tickets
+	realtimeHub  *realtime.Hub
+	wsHandler    *wsadapter.Handler
+	hubCancel    context.CancelFunc
+	hubDone      chan struct{}
 	server       *http.Server
 	grpcServer   *grpc.Server
 	grpcListener net.Listener
@@ -239,12 +247,25 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		return nil, err
 	}
 	dataService := database.NewService(database.NewSQLiteRepository(db), policies)
+	tickets, err := realtime.NewTickets(authService, realtime.TicketConfig{TTL: cfg.Realtime.TicketTTL, GlobalLimit: cfg.Realtime.TicketLimit, PerSessionLimit: cfg.Realtime.TicketsPerSession})
+	if err != nil {
+		return nil, err
+	}
+	realtimeHub, err := realtime.NewHub(authService, dataService, outbox.NewSQLiteRepository(db), catalog, tickets, realtime.ConfigFrom(cfg.Realtime), logger)
+	if err != nil {
+		return nil, err
+	}
+	wsHandler, err := wsadapter.New(tickets, realtimeHub, publicOrigin, cfg.Realtime.MaxFrameBytes, cfg.Realtime.QueueEvents)
+	if err != nil {
+		return nil, err
+	}
 	cursors, err := gateway.NewCursors()
 	if err != nil {
 		return nil, err
 	}
 	administration := admin.NewService(db, authService)
 	api := rest.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, administration, publicOrigin, files)
+	api.SetRealtimeTickets(tickets)
 	listener, err := listen(cfg.Server.Listen, tlsConfig)
 	if err != nil {
 		return nil, err
@@ -262,6 +283,9 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		storageLock:  storageLock,
 		blobs:        blobs,
 		storage:      files,
+		tickets:      tickets,
+		realtimeHub:  realtimeHub,
+		wsHandler:    wsHandler,
 		listener:     listener,
 		grpcListener: grpcListener,
 		grpcServer:   grpcServer,
@@ -272,6 +296,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/console/", console.Handler())
+	mux.Handle("/v1/realtime", wsHandler)
 	mux.Handle("/v1/", api)
 	mux.HandleFunc("/health/live", healthHandler(func() bool { return true }))
 	mux.HandleFunc("/health/ready", healthHandler(app.ready.Load))
@@ -279,7 +304,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			app.httpHandlers.RLock()
 			defer app.httpHandlers.RUnlock()
-			if !app.ready.Load() {
+			if !app.ready.Load() && r.URL.Path != "/health/live" {
 				http.Error(w, "shutting down", http.StatusServiceUnavailable)
 				return
 			}
@@ -290,6 +315,20 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		WriteTimeout:      gateway.HandlerTimeout,
 		IdleTimeout:       30 * time.Second,
 	}
+	hubCtx, hubCancel := context.WithCancel(context.Background())
+	app.hubCancel = hubCancel
+	app.hubDone = make(chan struct{})
+	hubStarted := make(chan struct{})
+	go func() {
+		close(hubStarted)
+		err := realtimeHub.Run(hubCtx)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			app.ready.Store(false)
+			logger.Error("realtime dispatcher stopped", "error", err)
+		}
+		close(app.hubDone)
+	}()
+	<-hubStarted
 	app.ready.Store(true)
 	cleanupBlobs = false
 	cleanupDB = false
@@ -371,6 +410,22 @@ func (a *App) Close() error {
 		a.ready.Store(false)
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
+		if a.hubCancel != nil {
+			a.hubCancel()
+		}
+		if a.hubDone != nil {
+			select {
+			case <-a.hubDone:
+			case <-shutdownCtx.Done():
+			}
+		}
+		var realtimeErr error
+		if a.realtimeHub != nil {
+			realtimeErr = errors.Join(realtimeErr, a.realtimeHub.Close(shutdownCtx))
+		}
+		if a.wsHandler != nil {
+			realtimeErr = errors.Join(realtimeErr, a.wsHandler.Close(shutdownCtx))
+		}
 		grpcStopped := make(chan struct{})
 		go func() {
 			a.grpcServer.GracefulStop()
@@ -394,7 +449,7 @@ func (a *App) Close() error {
 		dbErr := a.db.Close()
 		a.httpHandlers.Unlock()
 		lockErr := a.lock.Close()
-		a.closeErr = errors.Join(shutdownErr, listenerErr, blobErr, dbErr, lockErr)
+		a.closeErr = errors.Join(realtimeErr, shutdownErr, listenerErr, blobErr, dbErr, lockErr)
 		a.logger.Info("nucleus stopped", "operation", "shutdown", "outcome", outcome(a.closeErr))
 	})
 	return a.closeErr

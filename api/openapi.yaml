@@ -1,11 +1,44 @@
 openapi: 3.1.0
 info:
   title: nucleus REST API
-  version: 0.5.0
+  version: 0.6.0
   description: Standalone project database, administration, and private object storage API. Cookie mutations require exact Origin and X-Nucleus-CSRF. JSON timestamps use UTC RFC3339. Error responses
     include a server-generated request_id. Project registration requires verification delivery and is
     disabled in this milestone.
 paths:
+  /v1/projects/{project_id}/realtime/tickets:
+    post:
+      operationId: createRealtimeTicket
+      summary: Create a short-lived single-use WebSocket ticket
+      description: The returned ticket is a credential. Send it only as the nucleus.auth.<ticket> WebSocket subprotocol; never place it in a URL or log it.
+      security:
+      - bearerAuth: []
+      - browserAccess: []
+        browserRefresh: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/BrowserSessionID'
+      - $ref: '#/components/parameters/BrowserOrigin'
+      - $ref: '#/components/parameters/BrowserCSRF'
+      responses:
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '201':
+          description: Ticket created. Expires within 60 seconds and can be consumed once.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RealtimeTicket'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/Limited'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /health/live:
     get:
       operationId: getLiveness
@@ -1854,6 +1887,21 @@ components:
           schema:
             $ref: '#/components/schemas/RequestError'
   schemas:
+    RealtimeTicket:
+      type: object
+      additionalProperties: false
+      required:
+      - ticket
+      - expires_at
+      properties:
+        ticket:
+          type: string
+          minLength: 43
+          maxLength: 43
+          description: Single-use base64url credential; do not store or log.
+        expires_at:
+          type: string
+          format: date-time
     RequestError:
       type: object
       additionalProperties: false

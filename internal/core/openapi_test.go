@@ -194,10 +194,13 @@ func TestOpenAPIResponsesMatchServedRoutes(t *testing.T) {
 	call("GET", "/health/live", "", nil, 200)
 	call("GET", "/health/ready", "", nil, 200)
 	call("GET", cols, "", nil, 401)
+	call("POST", base+"/realtime/tickets", "", nil, 401)
 	creds := call("POST", base+"/auth/login", loginBody, nil, 200)
 	refreshToken = creds["refresh_token"].(string)
 	creds = call("POST", base+"/auth/refresh", `{"refresh_token":"`+refreshToken+`"}`, nil, 200)
 	f.token = creds["access_token"].(string)
+	call("POST", base+"/realtime/tickets", `{"unexpected":true}`, nil, 400)
+	call("POST", base+"/realtime/tickets", "", nil, 201)
 	call("GET", base+"/auth/me", "", nil, 200)
 	collectionID = call("POST", cols, `{"name":"docs","schema":{"fields":{}}}`, nil, 201)["id"].(string)
 	call("GET", cols, "", nil, 200)
@@ -334,6 +337,7 @@ func TestOpenAPIBrowserMutationCredentialsAndHeaders(t *testing.T) {
 	const base = "/v1/projects/{project_id}"
 	type operation struct{ method, path string }
 	shared := []operation{
+		{"post", base + "/realtime/tickets"},
 		{"post", "/v1/projects"}, {"post", base + "/adopt-starter"}, {"post", base + "/invitations"},
 		{"post", base + "/users/{user_id}/disable"}, {"post", base + "/sessions/{session_id}/revoke"},
 		{"post", base + "/memberships/grant"}, {"post", base + "/memberships/revoke"},

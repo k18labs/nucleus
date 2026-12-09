@@ -17,6 +17,7 @@ import (
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/gateway"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/realtime"
 	"github.com/k18labs/nucleus/internal/storage"
 )
 
@@ -26,6 +27,7 @@ type Handler struct {
 	auth     *auth.Service
 	data     *database.Service
 	files    *storage.Service
+	tickets  *realtime.Tickets
 	cursors  *gateway.Cursors
 	limiter  *gateway.CredentialLimiter
 	maxBytes int64
@@ -71,11 +73,16 @@ func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.Cr
 	h.sessionRoutes()
 	h.adminRoutes()
 	h.storageRoutes()
+	h.register("POST", base+"/realtime/tickets", projectRoute, h.realtimeTicket)
 	// net/http's default errors are plain text. Keep the v1 error contract
 	// for disabled routes and unsupported methods as well.
 	h.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { writeError(w, database.ErrNotFound) })
 	return h
 }
+
+// SetRealtimeTickets installs the process-local, single-use ticket issuer.
+// The route remains unavailable until the realtime service is wired.
+func (h *Handler) SetRealtimeTickets(tickets *realtime.Tickets) { h.tickets = tickets }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), gateway.HandlerTimeout)
