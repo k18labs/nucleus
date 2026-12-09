@@ -54,8 +54,8 @@ func TestOperatorManagementRequiresCurrentPasswordProof(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := service.AddOperator(ctx, freshSession, identity.PlatformRoleAuditor, "rotated@example.test", "a long passphrase for tests"); err != nil {
-					t.Fatalf("new access credential failed while proof was fresh: %v", err)
+				if _, err := service.AddOperator(ctx, freshSession, identity.PlatformRoleAuditor, "rotated@example.test", "a long passphrase for tests"); !errors.Is(err, ErrRecentPasswordRequired) {
+					t.Fatalf("rotated credential inherited the previous password proof: %v", err)
 				}
 				if _, err := service.AddOperator(ctx, session, identity.PlatformRoleAuditor, "rejected@example.test", "a long passphrase for tests"); !errors.Is(err, ErrInvalidCredentials) {
 					t.Fatalf("old access credential after rotation with fresh proof: %v", err)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	v1 "github.com/k18labs/nucleus/api/proto/nucleus/v1"
+	"github.com/k18labs/nucleus/internal/admin"
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/database"
@@ -25,8 +26,11 @@ import (
 )
 
 type service struct {
+	v1.UnimplementedAdminServiceServer
 	v1.UnimplementedAuthServiceServer
 	v1.UnimplementedDatabaseServiceServer
+	admin    *admin.Service
+	origin   string
 	auth     *auth.Service
 	data     *database.Service
 	cursors  *gateway.Cursors
@@ -35,8 +39,8 @@ type service struct {
 	logger   *slog.Logger
 }
 
-func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, tlsConfig *tls.Config, logger *slog.Logger) *grpc.Server {
-	s := &service{auth: a, data: d, cursors: c, limiter: l, maxBytes: maxBytes, logger: logger}
+func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, tlsConfig *tls.Config, logger *slog.Logger, administration *admin.Service, origin string) *grpc.Server {
+	s := &service{admin: administration, origin: origin, auth: a, data: d, cursors: c, limiter: l, maxBytes: maxBytes, logger: logger}
 	opts := []grpc.ServerOption{
 		grpc.MaxRecvMsgSize(int(min(maxBytes, int64(math.MaxInt)))),
 		grpc.MaxHeaderListSize(16 * 1024),
@@ -49,11 +53,14 @@ func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.Cr
 	server := grpc.NewServer(opts...)
 	v1.RegisterAuthServiceServer(server, s)
 	v1.RegisterDatabaseServiceServer(server, s)
+	v1.RegisterAdminServiceServer(server, s)
 	return server
 }
 
 type callKey struct{}
 type callState struct {
+	principal         auth.AuthenticatedPrincipal
+	platform          identity.PlatformScope
 	credentialProject string
 	scope             identity.ProjectScope
 	token             string
@@ -97,11 +104,14 @@ func safeError(err error) error {
 func (s *service) guard(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
 	ctx, cancel := context.WithTimeout(ctx, gateway.HandlerTimeout)
 	defer cancel()
-	if info.FullMethod == v1.AuthService_Login_FullMethodName || info.FullMethod == v1.AuthService_Refresh_FullMethodName {
-		budget := &s.limiter.Login
-		if info.FullMethod == v1.AuthService_Refresh_FullMethodName {
-			budget = &s.limiter.Refresh
-		}
+	var budget interface{ Allow(string) bool }
+	switch info.FullMethod {
+	case v1.AuthService_Refresh_FullMethodName, v1.AuthService_OperatorRefresh_FullMethodName:
+		budget = &s.limiter.Refresh
+	case v1.AuthService_Login_FullMethodName, v1.AuthService_OperatorLogin_FullMethodName, v1.AuthService_StepUp_FullMethodName, v1.AuthService_OperatorStepUp_FullMethodName, v1.AuthService_CompleteInvitation_FullMethodName:
+		budget = &s.limiter.Login
+	}
+	if budget != nil {
 		p, ok := peer.FromContext(ctx)
 		if !ok || p.Addr == nil || !budget.Allow(p.Addr.String()) {
 			return nil, gateway.ErrCredentialLimit
@@ -121,25 +131,50 @@ func (s *service) guard(ctx context.Context, req any, info *grpc.UnaryServerInfo
 }
 
 func (s *service) authorize(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
-	project := req.(interface{ GetProjectId() string }).GetProjectId()
-	if project == "" {
-		return nil, database.ErrInvalid
+	if len(metadata.ValueFromIncomingContext(ctx, "cookie")) != 0 {
+		return nil, auth.ErrInvalidCredentials
 	}
-	switch info.FullMethod {
-	case v1.AuthService_Login_FullMethodName, v1.AuthService_Refresh_FullMethodName:
+	method := info.FullMethod
+	project := ""
+	if p, ok := req.(interface{ GetProjectId() string }); ok {
+		project = p.GetProjectId()
+		if project == "" {
+			return nil, database.ErrInvalid
+		}
+	}
+	switch method {
+	case v1.AuthService_Login_FullMethodName, v1.AuthService_Refresh_FullMethodName, v1.AuthService_OperatorLogin_FullMethodName, v1.AuthService_OperatorRefresh_FullMethodName, v1.AuthService_CompleteInvitation_FullMethodName:
 		return next(ctx, req)
 	}
 	token, ok := gateway.Authorization(metadata.ValueFromIncomingContext(ctx, "authorization"), "Bearer")
 	if !ok {
 		return nil, auth.ErrInvalidCredentials
 	}
-	principal, err := s.auth.ValidateAccess(ctx, token)
+	p, err := s.auth.ValidateAccess(ctx, token)
 	if err != nil {
 		return nil, err
 	}
-	scope, err := s.auth.ResolveProjectScope(ctx, principal, project)
+	call := state(ctx)
+	call.principal, call.token = p, token
+	switch method {
+	case v1.AuthService_OperatorGetMe_FullMethodName, v1.AuthService_OperatorStepUp_FullMethodName, v1.AuthService_OperatorLogout_FullMethodName, v1.AdminService_CreateProject_FullMethodName, v1.AdminService_AdoptStarter_FullMethodName, v1.AdminService_ListPlatformAudit_FullMethodName:
+		call.platform, err = s.auth.ResolvePlatformScope(ctx, p)
+	case v1.AdminService_ListProjects_FullMethodName:
+	case v1.AuthService_StepUp_FullMethodName:
+		if p.Principal().Type() != identity.PrincipalUser || p.ProjectID() != project {
+			return nil, auth.ErrProjectAccessDenied
+		}
+	default:
+		call.scope, err = s.auth.ResolveProjectScope(ctx, p, project)
+	}
 	if err != nil {
 		return nil, err
+	}
+	switch method {
+	case v1.AdminService_CreateProject_FullMethodName, v1.AdminService_AdoptStarter_FullMethodName, v1.AdminService_CreateInvitation_FullMethodName, v1.AdminService_DisableUser_FullMethodName, v1.AdminService_GrantRole_FullMethodName, v1.AdminService_RevokeRole_FullMethodName, v1.AdminService_RevokeSession_FullMethodName, v1.AdminService_ReplacePolicy_FullMethodName:
+		if err := s.auth.RequireRecentPassword(ctx, p); err != nil {
+			return nil, err
+		}
 	}
 	if c, ok := req.(interface{ GetCollectionId() string }); ok && c.GetCollectionId() == "" {
 		return nil, database.ErrInvalid
@@ -147,7 +182,5 @@ func (s *service) authorize(ctx context.Context, req any, info *grpc.UnaryServer
 	if r, ok := req.(interface{ GetRecordId() string }); ok && r.GetRecordId() == "" {
 		return nil, database.ErrInvalid
 	}
-	call := state(ctx)
-	call.scope, call.token = scope, token
 	return next(ctx, req)
 }

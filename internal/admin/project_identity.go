@@ -21,18 +21,18 @@ var (
 
 // ProjectUser contains account metadata for project administrators.
 type ProjectUser struct {
-	ID         string
-	Email      string
-	Status     string
-	CreatedAt  time.Time
-	VerifiedAt *time.Time
+	ID         string     `json:"id"`
+	Email      string     `json:"email"`
+	Status     string     `json:"status"`
+	CreatedAt  time.Time  `json:"created_at"`
+	VerifiedAt *time.Time `json:"verified_at"`
 }
 
 type Membership struct {
-	PrincipalType identity.PrincipalType
-	PrincipalID   string
-	RoleName      string
-	CreatedAt     time.Time
+	PrincipalType identity.PrincipalType `json:"principal_type"`
+	PrincipalID   string                 `json:"principal_id"`
+	RoleName      string                 `json:"role_name"`
+	CreatedAt     time.Time              `json:"created_at"`
 }
 
 // MembershipPosition uses the exact key of the last returned membership.
@@ -44,12 +44,12 @@ type MembershipPosition struct {
 
 // ProjectSession contains safe metadata for a project user session.
 type ProjectSession struct {
-	ID              string
-	UserID          string
-	CreatedAt       time.Time
-	AccessExpiresAt time.Time
-	ExpiresAt       time.Time
-	RevokedAt       *time.Time
+	ID              string     `json:"id"`
+	UserID          string     `json:"user_id"`
+	CreatedAt       time.Time  `json:"created_at"`
+	AccessExpiresAt time.Time  `json:"access_expires_at"`
+	ExpiresAt       time.Time  `json:"expires_at"`
+	RevokedAt       *time.Time `json:"revoked_at"`
 }
 
 type Page[T any, Position comparable] struct {

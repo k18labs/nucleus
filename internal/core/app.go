@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+	"github.com/k18labs/nucleus/internal/admin"
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/config"
 	"github.com/k18labs/nucleus/internal/database"
@@ -188,7 +189,8 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	if err != nil {
 		return nil, err
 	}
-	api := rest.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes)
+	administration := admin.NewService(db, authService)
+	api := rest.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, administration, cfg.Server.PublicURL)
 	listener, err := listen(cfg.Server.Listen, tlsConfig)
 	if err != nil {
 		return nil, err
@@ -201,7 +203,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	if tlsConfig != nil {
 		listener = tls.NewListener(listener, tlsConfig)
 	}
-	grpcServer := grpcapi.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, grpcTLS, logger)
+	grpcServer := grpcapi.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, grpcTLS, logger, administration, cfg.Server.PublicURL)
 	app := &App{
 		listener:     listener,
 		grpcListener: grpcListener,

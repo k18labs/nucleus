@@ -37,3 +37,32 @@ Make a fresh nucleus installation usable through documented interfaces: securely
 - Operator MFA and WebAuthn remain deferred to v1.0. Password step-up is required for sensitive v0.4 management actions.
 - Performance evidence will cover only measured local workloads. Linux reference p95, sustained throughput, CPU/RSS, startup, and realtime remain unmeasured until those environments/services exist.
 - Supported browser/runtime versions and dependency licenses must be recorded in the compatibility matrix and lockfile. No gRPC-Web, storage, realtime, queue, secret, function, PostgreSQL, or S3 client is advertised.
+
+
+### Browser and cursor contract
+
+The browser obtains a pre-session random nonce with `GET /v1/auth/browser/csrf`.
+The response body and a ten-minute `__Host-` cookie carry the same nonce. Login
+checks the header and cookie in constant time and replaces the pre-session
+cookie. The authenticated CSRF token uses HMAC-SHA-256 keyed by the random
+refresh credential over a domain-separated access credential. The tokens
+rotate together. The CSRF endpoint recovers the token for a newly opened tab
+and reports the non-secret session ID when access remains valid. Same-origin
+read restrictions and the absence of CORS protect the response.
+
+Refresh clients take a Web Lock shared by all tabs on the origin, fetch the CSRF
+state inside the lock and check the session ID. A tab whose credential was
+already refreshed reuses the new CSRF state. A change of account requires a new
+sign-in flow. Application mutations are never automatically replayed.
+
+Project, membership, user, session and audit lists use authenticated, encrypted
+keyset cursors with a fifteen-minute lifetime. Both transports use the same
+operation names and position types, including the exact stored project
+timestamp string and the complete membership tuple. Cursors bind to the
+principal, session project, requested project, operation, and effective limit.
+Cursor encryption keys are process-local, so a restart requires a fresh list.
+
+Regenerate the administration sections of `api/openapi.yaml` with
+`python api/generate_admin_openapi.py`. The base OpenAPI contract is maintained
+directly in YAML. The protobuf tool versions and generation command are in
+`api/proto/README.md`.

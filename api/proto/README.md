@@ -1,10 +1,10 @@
 # Nucleus v1 gRPC
 
-The listener configured by `server.grpc_listen` serves the four AuthService methods and seven DatabaseService methods declared in [database.proto](nucleus/v1/database.proto). Supply `project_id` on every call. The listener uses the REST certificate and key. Cleartext requires a loopback address.
+The listener configured by `server.grpc_listen` serves the AuthService, DatabaseService and AdminService methods declared in [database.proto](nucleus/v1/database.proto). Supply `project_id` for project-scoped calls. Platform operations and membership-based project discovery omit it. The listener uses the REST certificate and key. Cleartext requires a loopback address.
 
 ## Credentials and request limits
 
-Send exactly one `authorization` metadata entry. For Login, use `Basic <base64(email:password)>`. For Refresh, use `Bearer <refresh_token>`. For Logout, GetMe, and all DatabaseService methods, use `Bearer <access_token>`. Login attempts from one TCP peer IP share the REST login budget. The application returns a generated `x-request-id` response header and gRPC status codes for dispatched calls. HTTP/2 framing, message decoding, and message-size errors can occur before dispatch.
+Send exactly one `authorization` metadata entry. For Login and OperatorLogin, use `Basic <base64(email:password)>`. For Refresh and OperatorRefresh, use `Bearer <refresh_token>`. CompleteInvitation uses a one-time invitation bearer plus one `nucleus-password-bin` entry containing the new password. All other methods require `Bearer <access_token>`. StepUp and OperatorStepUp additionally require one `nucleus-password-bin` with the current password. StepUp checks the project user on the current session. OperatorStepUp checks the current platform account. Rotation clears the five-minute password proof. Cookie metadata is rejected. Login attempts from one TCP peer IP share the REST login budget. The application returns a generated `x-request-id` response header and gRPC status codes for dispatched calls. HTTP/2 framing, message decoding, and message-size errors can occur before dispatch.
 
 The server caps a unary protobuf message at `limits.request_bytes`, the incoming HTTP/2 header list at 16 KiB, and dispatched calls at 30 seconds. Clients can request shorter deadlines. For large list responses, choose a smaller page size or configure the client's maximum receive size for the expected page.
 

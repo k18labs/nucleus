@@ -9,7 +9,7 @@ can be applied.
 | Version | Supported |
 | --- | --- |
 | 0.1.x | Yes |
-| v0.3 development branch | Pre-release, report issues privately |
+| v0.4 development branch | Pre-release, report issues privately |
 | Earlier versions | No |
 
 ## Privately report a vulnerability
@@ -33,8 +33,7 @@ private advisory. Please allow time for investigation before public disclosure.
 
 ## Current security boundary
 
-The supported v0.1 release exposes loopback health checks. The v0.3 development
-branch adds the following standalone project boundary.
+The supported v0.1 release exposes loopback health checks. The v0.4 development branch enforces the following standalone boundaries.
 
 | Entry point | Required authority |
 | --- | --- |
@@ -42,6 +41,9 @@ branch adds the following standalone project boundary.
 | REST/gRPC Login | Verified active user and password for the selected project |
 | REST/gRPC Refresh | Valid unexpired refresh token for its original project and an active principal |
 | Logout and current identity | Live access session and current membership in the selected project |
+| Platform administration | Active operator session and explicit platform permission |
+| Project administration | Live membership and the action permission for the selected project |
+| Project discovery | Active identity and explicit memberships |
 | All collection and record methods | Live access session, membership, explicit action permission and applicable policy allow |
 
 Each scoped call rechecks the session, user status, membership and role permissions.
@@ -55,6 +57,7 @@ successful credential issuance.
 
 Login and refresh each admit five attempts per TCP peer IP per fixed minute,
 with up to 4,096 tracked peers per operation. REST and gRPC share each budget.
+Step-up and invitation completion use the login budget.
 Both guards run before credential processing or audit writes. After the limit,
 clients can retry in the next window. Admitted refreshes rotate credentials and
 replay revokes the session family. Only the actual peer address sets the budget. Deploying a proxy can put multiple clients in a single budget.
@@ -68,9 +71,30 @@ audit event with the schema or rolls both back. Audit rows have append-only appl
 and SQL controls, subject to host administrator access. Registration stays
 disabled until a verification delivery adapter exists. Operator MFA, production
 backup/restore, audit retention, per-project quotas and independent production
-security assessment remain outstanding. The administration console, SDKs,
-object storage, realtime, queues, secrets, functions, PostgreSQL and S3 are
-outside this milestone.
+security assessment remain outstanding. The console and full TypeScript SDK are pending. Object storage, realtime, queues,
+secrets, functions, PostgreSQL and S3 are later milestones.
 
 See the [scope and persistence decisions](docs/adr/0005-standalone-database-api.md)
 and [transport conformance tests](tests/conformance/README.md).
+
+
+### Browser sessions and administrative writes
+
+Configure `server.public_url` as the exact origin used to open the console. The
+REST API issues host-only, Secure, HttpOnly, SameSite=Strict cookies. All cookie
+mutations require this Origin and the `X-Nucleus-CSRF` header. Obtain the initial
+token from `GET /v1/auth/browser/csrf` on the same origin. After login, the header
+token binds to both opaque session credentials and changes on refresh. Cookies
+expire together so a client can refresh an expired access credential. The server
+enforces access expiry on every protected request. Bearer and cookie credentials
+cannot be combined.
+
+Sensitive administrative writes require password verification on the current
+live access credential within five minutes. Rotation clears the proof. A client
+receiving `STEP_UP_REQUIRED` can prompt for the password and submit it to the
+matching step-up route. Verify the intended mutation before resubmitting it.
+The only response containing an invitation credential is the authorized invite
+response. Its link keeps the one-time token in the URL fragment. Submit that
+token and the user's chosen password in the completion request body. Protect
+these links and redact authorization, cookies, CSRF headers, password metadata
+and bodies in upstream proxy logging.

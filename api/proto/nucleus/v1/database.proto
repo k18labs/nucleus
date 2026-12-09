@@ -13,6 +13,15 @@ service AuthService {
   rpc Refresh(ProjectRequest) returns (Credentials);
   rpc Logout(ProjectRequest) returns (google.protobuf.Empty);
   rpc GetMe(ProjectRequest) returns (Identity);
+  rpc OperatorLogin(google.protobuf.Empty) returns (Credentials);
+  rpc OperatorRefresh(google.protobuf.Empty) returns (Credentials);
+  rpc OperatorLogout(google.protobuf.Empty) returns (google.protobuf.Empty);
+  rpc OperatorGetMe(google.protobuf.Empty) returns (PlatformIdentity);
+  // Use the access bearer and one nucleus-password-bin metadata entry.
+  rpc OperatorStepUp(google.protobuf.Empty) returns (google.protobuf.Empty);
+  rpc StepUp(ProjectRequest) returns (google.protobuf.Empty);
+  // Invitation bearer and nucleus-password-bin metadata.
+  rpc CompleteInvitation(ProjectRequest) returns (google.protobuf.Empty);
 }
 
 service DatabaseService {
@@ -124,3 +133,53 @@ message DeleteRecordRequest {
   // Required positive version of the record to delete.
   optional int64 expected_version = 4;
 }
+
+service AdminService {
+  rpc CreateProject(CreateProjectRequest) returns (Project);
+  rpc AdoptStarter(ProjectRequest) returns (Project);
+  rpc ListProjects(PageRequest) returns (ProjectPage);
+  rpc ListUsers(ProjectPageRequest) returns (UserPage);
+  rpc CreateInvitation(InviteRequest) returns (Invitation);
+  rpc DisableUser(UserRequest) returns (google.protobuf.Empty);
+  rpc ListMemberships(ProjectPageRequest) returns (MembershipPage);
+  rpc GrantRole(RoleRequest) returns (google.protobuf.Empty);
+  rpc RevokeRole(RoleRequest) returns (google.protobuf.Empty);
+  rpc ListSessions(ProjectPageRequest) returns (SessionPage);
+  rpc RevokeSession(SessionRequest) returns (google.protobuf.Empty);
+  rpc ListPolicies(PolicyRequest) returns (PolicySet);
+  rpc ReplacePolicy(ReplacePolicyRequest) returns (PolicySet);
+  rpc PreviewPolicy(PreviewPolicyRequest) returns (PolicyPreview);
+  rpc ListProjectAudit(ProjectPageRequest) returns (AuditPage);
+  rpc ListPlatformAudit(PageRequest) returns (AuditPage);
+}
+
+message PlatformIdentity {
+  string principal_id = 1;
+  string principal_type = 2;
+  string platform_role = 3;
+}
+message PageRequest { optional int64 limit = 1; optional string cursor = 2; }
+message ProjectPageRequest { string project_id = 1; optional int64 limit = 2; optional string cursor = 3; }
+message CreateProjectRequest { string name = 1; string slug = 2; }
+message Project { string id = 1; string name = 2; string slug = 3; string status = 4; google.protobuf.Timestamp created_at = 5; }
+message ProjectPage { repeated Project items = 1; optional string next_cursor = 2; }
+message ProjectUser { string id = 1; string email = 2; string status = 3; google.protobuf.Timestamp created_at = 4; google.protobuf.Timestamp verified_at = 5; }
+message UserPage { repeated ProjectUser items = 1; optional string next_cursor = 2; }
+message InviteRequest { string project_id = 1; string email = 2; }
+message Invitation { string user_id = 1; string verification_url = 2; google.protobuf.Timestamp expires_at = 3; }
+message UserRequest { string project_id = 1; string user_id = 2; }
+message Membership { string principal_type = 1; string principal_id = 2; string role_name = 3; google.protobuf.Timestamp created_at = 4; }
+message MembershipPage { repeated Membership items = 1; optional string next_cursor = 2; }
+message RoleRequest { string project_id = 1; string principal_type = 2; string principal_id = 3; string role_name = 4; }
+message Session { string id = 1; string user_id = 2; google.protobuf.Timestamp created_at = 3; google.protobuf.Timestamp access_expires_at = 4; google.protobuf.Timestamp expires_at = 5; google.protobuf.Timestamp revoked_at = 6; }
+message SessionPage { repeated Session items = 1; optional string next_cursor = 2; }
+message SessionRequest { string project_id = 1; string session_id = 2; }
+message PolicyRequest { string project_id = 1; string collection_id = 2; string action = 3; }
+message PolicyRule { string effect = 1; bytes expression_json = 2; }
+message InheritedPolicyRule { string effect = 1; bytes expression_json = 2; string scope = 3; string resource_id = 4; int64 version = 5; }
+message PolicySet { string action = 1; int64 version = 2; repeated PolicyRule rules = 3; repeated InheritedPolicyRule inherited_rules = 4; }
+message ReplacePolicyRequest { string project_id = 1; string collection_id = 2; string action = 3; optional int64 expected_version = 4; repeated PolicyRule rules = 5; }
+message PreviewPolicyRequest { string project_id = 1; string collection_id = 2; string action = 3; bytes expression_json = 4; bytes sample_data_json = 5; }
+message PolicyPreview { bool matches = 1; }
+message AuditEvent { string id = 1; string project_id = 2; string actor_type = 3; string actor_id = 4; string action = 5; string target_type = 6; string target_id = 7; string outcome = 8; string request_id = 9; google.protobuf.Timestamp created_at = 10; }
+message AuditPage { repeated AuditEvent items = 1; optional string next_cursor = 2; }

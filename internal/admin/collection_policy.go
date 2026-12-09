@@ -194,7 +194,18 @@ func inheritedPolicies(ctx context.Context, tx *sql.Tx, projectID, collectionID,
 	return inherited, nil
 }
 
+// ReplaceSessionPolicy revalidates the current session after taking the writer lock.
+func (s *Service) ReplaceSessionPolicy(ctx context.Context, actor auth.AuthenticatedPrincipal, scope identity.ProjectScope, collectionID, action string, expectedVersion int64, rules []PolicyRule) (PolicySet, error) {
+	if actor.Principal() != scope.Principal() || actor.ProjectID() != "" && actor.ProjectID() != scope.ProjectID() {
+		return PolicySet{}, ErrDenied
+	}
+	return s.replacePolicy(ctx, scope, collectionID, action, expectedVersion, rules, &actor)
+}
+
 func (s *Service) ReplacePolicy(ctx context.Context, scope identity.ProjectScope, collectionID, action string, expectedVersion int64, rules []PolicyRule) (PolicySet, error) {
+	return s.replacePolicy(ctx, scope, collectionID, action, expectedVersion, rules, nil)
+}
+func (s *Service) replacePolicy(ctx context.Context, scope identity.ProjectScope, collectionID, action string, expectedVersion int64, rules []PolicyRule, actor *auth.AuthenticatedPrincipal) (PolicySet, error) {
 	if err := checkPolicyTarget(scope, collectionID, action); err != nil {
 		return PolicySet{}, err
 	}
@@ -213,6 +224,11 @@ func (s *Service) ReplacePolicy(ctx context.Context, scope identity.ProjectScope
 		ON CONFLICT(project_id,collection_id,action) DO NOTHING`, action, scope.ProjectID(), collectionID)
 	if err != nil {
 		return PolicySet{}, err
+	}
+	if actor != nil {
+		if err := s.auth.RequireRecentPasswordTx(ctx, tx, *actor); err != nil {
+			return PolicySet{}, err
+		}
 	}
 	collection, err := policyCollection(ctx, tx, scope, collectionID)
 	if err != nil {

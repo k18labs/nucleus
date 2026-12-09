@@ -8,11 +8,11 @@ type Status string
 const StatusActive Status = "active"
 
 type Project struct {
-	ID        string
-	Name      string
-	Slug      string
-	Status    Status
-	CreatedAt time.Time
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Slug      string    `json:"slug"`
+	Status    Status    `json:"status"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // PagePosition is an internal keyset position for the transport to encode in a cursor.

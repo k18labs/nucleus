@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -131,9 +132,11 @@ func (m *PasswordManager) acquire(ctx context.Context) error {
 
 func (m *PasswordManager) release() { <-m.slots }
 
+var ErrInvalidPassword = errors.New("invalid password length")
+
 func validatePassword(password string) error {
 	if len(password) < 12 || len(password) > maxPasswordBytes {
-		return fmt.Errorf("password must be between 12 and %d bytes", maxPasswordBytes)
+		return fmt.Errorf("%w: password must be between 12 and %d bytes", ErrInvalidPassword, maxPasswordBytes)
 	}
 	return nil
 }

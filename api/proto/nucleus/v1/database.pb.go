@@ -956,6 +956,1646 @@ func (x *DeleteRecordRequest) GetExpectedVersion() int64 {
 	return 0
 }
 
+type PlatformIdentity struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PrincipalId   string                 `protobuf:"bytes,1,opt,name=principal_id,json=principalId,proto3" json:"principal_id,omitempty"`
+	PrincipalType string                 `protobuf:"bytes,2,opt,name=principal_type,json=principalType,proto3" json:"principal_type,omitempty"`
+	PlatformRole  string                 `protobuf:"bytes,3,opt,name=platform_role,json=platformRole,proto3" json:"platform_role,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PlatformIdentity) Reset() {
+	*x = PlatformIdentity{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PlatformIdentity) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PlatformIdentity) ProtoMessage() {}
+
+func (x *PlatformIdentity) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PlatformIdentity.ProtoReflect.Descriptor instead.
+func (*PlatformIdentity) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *PlatformIdentity) GetPrincipalId() string {
+	if x != nil {
+		return x.PrincipalId
+	}
+	return ""
+}
+
+func (x *PlatformIdentity) GetPrincipalType() string {
+	if x != nil {
+		return x.PrincipalType
+	}
+	return ""
+}
+
+func (x *PlatformIdentity) GetPlatformRole() string {
+	if x != nil {
+		return x.PlatformRole
+	}
+	return ""
+}
+
+type PageRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Limit         *int64                 `protobuf:"varint,1,opt,name=limit,proto3,oneof" json:"limit,omitempty"`
+	Cursor        *string                `protobuf:"bytes,2,opt,name=cursor,proto3,oneof" json:"cursor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PageRequest) Reset() {
+	*x = PageRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PageRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PageRequest) ProtoMessage() {}
+
+func (x *PageRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PageRequest.ProtoReflect.Descriptor instead.
+func (*PageRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *PageRequest) GetLimit() int64 {
+	if x != nil && x.Limit != nil {
+		return *x.Limit
+	}
+	return 0
+}
+
+func (x *PageRequest) GetCursor() string {
+	if x != nil && x.Cursor != nil {
+		return *x.Cursor
+	}
+	return ""
+}
+
+type ProjectPageRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Limit         *int64                 `protobuf:"varint,2,opt,name=limit,proto3,oneof" json:"limit,omitempty"`
+	Cursor        *string                `protobuf:"bytes,3,opt,name=cursor,proto3,oneof" json:"cursor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProjectPageRequest) Reset() {
+	*x = ProjectPageRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProjectPageRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProjectPageRequest) ProtoMessage() {}
+
+func (x *ProjectPageRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProjectPageRequest.ProtoReflect.Descriptor instead.
+func (*ProjectPageRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *ProjectPageRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *ProjectPageRequest) GetLimit() int64 {
+	if x != nil && x.Limit != nil {
+		return *x.Limit
+	}
+	return 0
+}
+
+func (x *ProjectPageRequest) GetCursor() string {
+	if x != nil && x.Cursor != nil {
+		return *x.Cursor
+	}
+	return ""
+}
+
+type CreateProjectRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Slug          string                 `protobuf:"bytes,2,opt,name=slug,proto3" json:"slug,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreateProjectRequest) Reset() {
+	*x = CreateProjectRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateProjectRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateProjectRequest) ProtoMessage() {}
+
+func (x *CreateProjectRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateProjectRequest.ProtoReflect.Descriptor instead.
+func (*CreateProjectRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *CreateProjectRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *CreateProjectRequest) GetSlug() string {
+	if x != nil {
+		return x.Slug
+	}
+	return ""
+}
+
+type Project struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Slug          string                 `protobuf:"bytes,3,opt,name=slug,proto3" json:"slug,omitempty"`
+	Status        string                 `protobuf:"bytes,4,opt,name=status,proto3" json:"status,omitempty"`
+	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Project) Reset() {
+	*x = Project{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Project) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Project) ProtoMessage() {}
+
+func (x *Project) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Project.ProtoReflect.Descriptor instead.
+func (*Project) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *Project) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *Project) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *Project) GetSlug() string {
+	if x != nil {
+		return x.Slug
+	}
+	return ""
+}
+
+func (x *Project) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *Project) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+type ProjectPage struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Items         []*Project             `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	NextCursor    *string                `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3,oneof" json:"next_cursor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProjectPage) Reset() {
+	*x = ProjectPage{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProjectPage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProjectPage) ProtoMessage() {}
+
+func (x *ProjectPage) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProjectPage.ProtoReflect.Descriptor instead.
+func (*ProjectPage) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *ProjectPage) GetItems() []*Project {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+func (x *ProjectPage) GetNextCursor() string {
+	if x != nil && x.NextCursor != nil {
+		return *x.NextCursor
+	}
+	return ""
+}
+
+type ProjectUser struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Email         string                 `protobuf:"bytes,2,opt,name=email,proto3" json:"email,omitempty"`
+	Status        string                 `protobuf:"bytes,3,opt,name=status,proto3" json:"status,omitempty"`
+	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	VerifiedAt    *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=verified_at,json=verifiedAt,proto3" json:"verified_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProjectUser) Reset() {
+	*x = ProjectUser{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProjectUser) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProjectUser) ProtoMessage() {}
+
+func (x *ProjectUser) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProjectUser.ProtoReflect.Descriptor instead.
+func (*ProjectUser) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *ProjectUser) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *ProjectUser) GetEmail() string {
+	if x != nil {
+		return x.Email
+	}
+	return ""
+}
+
+func (x *ProjectUser) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *ProjectUser) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *ProjectUser) GetVerifiedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.VerifiedAt
+	}
+	return nil
+}
+
+type UserPage struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Items         []*ProjectUser         `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	NextCursor    *string                `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3,oneof" json:"next_cursor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UserPage) Reset() {
+	*x = UserPage{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UserPage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UserPage) ProtoMessage() {}
+
+func (x *UserPage) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UserPage.ProtoReflect.Descriptor instead.
+func (*UserPage) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *UserPage) GetItems() []*ProjectUser {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+func (x *UserPage) GetNextCursor() string {
+	if x != nil && x.NextCursor != nil {
+		return *x.NextCursor
+	}
+	return ""
+}
+
+type InviteRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Email         string                 `protobuf:"bytes,2,opt,name=email,proto3" json:"email,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InviteRequest) Reset() {
+	*x = InviteRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InviteRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InviteRequest) ProtoMessage() {}
+
+func (x *InviteRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InviteRequest.ProtoReflect.Descriptor instead.
+func (*InviteRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *InviteRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *InviteRequest) GetEmail() string {
+	if x != nil {
+		return x.Email
+	}
+	return ""
+}
+
+type Invitation struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	UserId          string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	VerificationUrl string                 `protobuf:"bytes,2,opt,name=verification_url,json=verificationUrl,proto3" json:"verification_url,omitempty"`
+	ExpiresAt       *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *Invitation) Reset() {
+	*x = Invitation{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Invitation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Invitation) ProtoMessage() {}
+
+func (x *Invitation) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Invitation.ProtoReflect.Descriptor instead.
+func (*Invitation) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *Invitation) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *Invitation) GetVerificationUrl() string {
+	if x != nil {
+		return x.VerificationUrl
+	}
+	return ""
+}
+
+func (x *Invitation) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+type UserRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	UserId        string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UserRequest) Reset() {
+	*x = UserRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UserRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UserRequest) ProtoMessage() {}
+
+func (x *UserRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UserRequest.ProtoReflect.Descriptor instead.
+func (*UserRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *UserRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *UserRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+type Membership struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PrincipalType string                 `protobuf:"bytes,1,opt,name=principal_type,json=principalType,proto3" json:"principal_type,omitempty"`
+	PrincipalId   string                 `protobuf:"bytes,2,opt,name=principal_id,json=principalId,proto3" json:"principal_id,omitempty"`
+	RoleName      string                 `protobuf:"bytes,3,opt,name=role_name,json=roleName,proto3" json:"role_name,omitempty"`
+	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Membership) Reset() {
+	*x = Membership{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Membership) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Membership) ProtoMessage() {}
+
+func (x *Membership) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Membership.ProtoReflect.Descriptor instead.
+func (*Membership) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *Membership) GetPrincipalType() string {
+	if x != nil {
+		return x.PrincipalType
+	}
+	return ""
+}
+
+func (x *Membership) GetPrincipalId() string {
+	if x != nil {
+		return x.PrincipalId
+	}
+	return ""
+}
+
+func (x *Membership) GetRoleName() string {
+	if x != nil {
+		return x.RoleName
+	}
+	return ""
+}
+
+func (x *Membership) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+type MembershipPage struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Items         []*Membership          `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	NextCursor    *string                `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3,oneof" json:"next_cursor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MembershipPage) Reset() {
+	*x = MembershipPage{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MembershipPage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MembershipPage) ProtoMessage() {}
+
+func (x *MembershipPage) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MembershipPage.ProtoReflect.Descriptor instead.
+func (*MembershipPage) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *MembershipPage) GetItems() []*Membership {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+func (x *MembershipPage) GetNextCursor() string {
+	if x != nil && x.NextCursor != nil {
+		return *x.NextCursor
+	}
+	return ""
+}
+
+type RoleRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	PrincipalType string                 `protobuf:"bytes,2,opt,name=principal_type,json=principalType,proto3" json:"principal_type,omitempty"`
+	PrincipalId   string                 `protobuf:"bytes,3,opt,name=principal_id,json=principalId,proto3" json:"principal_id,omitempty"`
+	RoleName      string                 `protobuf:"bytes,4,opt,name=role_name,json=roleName,proto3" json:"role_name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RoleRequest) Reset() {
+	*x = RoleRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoleRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoleRequest) ProtoMessage() {}
+
+func (x *RoleRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoleRequest.ProtoReflect.Descriptor instead.
+func (*RoleRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *RoleRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *RoleRequest) GetPrincipalType() string {
+	if x != nil {
+		return x.PrincipalType
+	}
+	return ""
+}
+
+func (x *RoleRequest) GetPrincipalId() string {
+	if x != nil {
+		return x.PrincipalId
+	}
+	return ""
+}
+
+func (x *RoleRequest) GetRoleName() string {
+	if x != nil {
+		return x.RoleName
+	}
+	return ""
+}
+
+type Session struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Id              string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	UserId          string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	CreatedAt       *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	AccessExpiresAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=access_expires_at,json=accessExpiresAt,proto3" json:"access_expires_at,omitempty"`
+	ExpiresAt       *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	RevokedAt       *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=revoked_at,json=revokedAt,proto3" json:"revoked_at,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *Session) Reset() {
+	*x = Session{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Session) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Session) ProtoMessage() {}
+
+func (x *Session) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Session.ProtoReflect.Descriptor instead.
+func (*Session) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *Session) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *Session) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *Session) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *Session) GetAccessExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.AccessExpiresAt
+	}
+	return nil
+}
+
+func (x *Session) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+func (x *Session) GetRevokedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.RevokedAt
+	}
+	return nil
+}
+
+type SessionPage struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Items         []*Session             `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	NextCursor    *string                `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3,oneof" json:"next_cursor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionPage) Reset() {
+	*x = SessionPage{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionPage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionPage) ProtoMessage() {}
+
+func (x *SessionPage) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionPage.ProtoReflect.Descriptor instead.
+func (*SessionPage) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *SessionPage) GetItems() []*Session {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+func (x *SessionPage) GetNextCursor() string {
+	if x != nil && x.NextCursor != nil {
+		return *x.NextCursor
+	}
+	return ""
+}
+
+type SessionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	SessionId     string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionRequest) Reset() {
+	*x = SessionRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionRequest) ProtoMessage() {}
+
+func (x *SessionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionRequest.ProtoReflect.Descriptor instead.
+func (*SessionRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *SessionRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *SessionRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+type PolicyRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	CollectionId  string                 `protobuf:"bytes,2,opt,name=collection_id,json=collectionId,proto3" json:"collection_id,omitempty"`
+	Action        string                 `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PolicyRequest) Reset() {
+	*x = PolicyRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PolicyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PolicyRequest) ProtoMessage() {}
+
+func (x *PolicyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PolicyRequest.ProtoReflect.Descriptor instead.
+func (*PolicyRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *PolicyRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *PolicyRequest) GetCollectionId() string {
+	if x != nil {
+		return x.CollectionId
+	}
+	return ""
+}
+
+func (x *PolicyRequest) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+type PolicyRule struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Effect         string                 `protobuf:"bytes,1,opt,name=effect,proto3" json:"effect,omitempty"`
+	ExpressionJson []byte                 `protobuf:"bytes,2,opt,name=expression_json,json=expressionJson,proto3" json:"expression_json,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *PolicyRule) Reset() {
+	*x = PolicyRule{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PolicyRule) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PolicyRule) ProtoMessage() {}
+
+func (x *PolicyRule) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PolicyRule.ProtoReflect.Descriptor instead.
+func (*PolicyRule) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *PolicyRule) GetEffect() string {
+	if x != nil {
+		return x.Effect
+	}
+	return ""
+}
+
+func (x *PolicyRule) GetExpressionJson() []byte {
+	if x != nil {
+		return x.ExpressionJson
+	}
+	return nil
+}
+
+type InheritedPolicyRule struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Effect         string                 `protobuf:"bytes,1,opt,name=effect,proto3" json:"effect,omitempty"`
+	ExpressionJson []byte                 `protobuf:"bytes,2,opt,name=expression_json,json=expressionJson,proto3" json:"expression_json,omitempty"`
+	Scope          string                 `protobuf:"bytes,3,opt,name=scope,proto3" json:"scope,omitempty"`
+	ResourceId     string                 `protobuf:"bytes,4,opt,name=resource_id,json=resourceId,proto3" json:"resource_id,omitempty"`
+	Version        int64                  `protobuf:"varint,5,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *InheritedPolicyRule) Reset() {
+	*x = InheritedPolicyRule{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InheritedPolicyRule) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InheritedPolicyRule) ProtoMessage() {}
+
+func (x *InheritedPolicyRule) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InheritedPolicyRule.ProtoReflect.Descriptor instead.
+func (*InheritedPolicyRule) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *InheritedPolicyRule) GetEffect() string {
+	if x != nil {
+		return x.Effect
+	}
+	return ""
+}
+
+func (x *InheritedPolicyRule) GetExpressionJson() []byte {
+	if x != nil {
+		return x.ExpressionJson
+	}
+	return nil
+}
+
+func (x *InheritedPolicyRule) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+func (x *InheritedPolicyRule) GetResourceId() string {
+	if x != nil {
+		return x.ResourceId
+	}
+	return ""
+}
+
+func (x *InheritedPolicyRule) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+type PolicySet struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Action         string                 `protobuf:"bytes,1,opt,name=action,proto3" json:"action,omitempty"`
+	Version        int64                  `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	Rules          []*PolicyRule          `protobuf:"bytes,3,rep,name=rules,proto3" json:"rules,omitempty"`
+	InheritedRules []*InheritedPolicyRule `protobuf:"bytes,4,rep,name=inherited_rules,json=inheritedRules,proto3" json:"inherited_rules,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *PolicySet) Reset() {
+	*x = PolicySet{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PolicySet) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PolicySet) ProtoMessage() {}
+
+func (x *PolicySet) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PolicySet.ProtoReflect.Descriptor instead.
+func (*PolicySet) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *PolicySet) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+func (x *PolicySet) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *PolicySet) GetRules() []*PolicyRule {
+	if x != nil {
+		return x.Rules
+	}
+	return nil
+}
+
+func (x *PolicySet) GetInheritedRules() []*InheritedPolicyRule {
+	if x != nil {
+		return x.InheritedRules
+	}
+	return nil
+}
+
+type ReplacePolicyRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId       string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	CollectionId    string                 `protobuf:"bytes,2,opt,name=collection_id,json=collectionId,proto3" json:"collection_id,omitempty"`
+	Action          string                 `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"`
+	ExpectedVersion *int64                 `protobuf:"varint,4,opt,name=expected_version,json=expectedVersion,proto3,oneof" json:"expected_version,omitempty"`
+	Rules           []*PolicyRule          `protobuf:"bytes,5,rep,name=rules,proto3" json:"rules,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ReplacePolicyRequest) Reset() {
+	*x = ReplacePolicyRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReplacePolicyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReplacePolicyRequest) ProtoMessage() {}
+
+func (x *ReplacePolicyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReplacePolicyRequest.ProtoReflect.Descriptor instead.
+func (*ReplacePolicyRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *ReplacePolicyRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *ReplacePolicyRequest) GetCollectionId() string {
+	if x != nil {
+		return x.CollectionId
+	}
+	return ""
+}
+
+func (x *ReplacePolicyRequest) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+func (x *ReplacePolicyRequest) GetExpectedVersion() int64 {
+	if x != nil && x.ExpectedVersion != nil {
+		return *x.ExpectedVersion
+	}
+	return 0
+}
+
+func (x *ReplacePolicyRequest) GetRules() []*PolicyRule {
+	if x != nil {
+		return x.Rules
+	}
+	return nil
+}
+
+type PreviewPolicyRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId      string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	CollectionId   string                 `protobuf:"bytes,2,opt,name=collection_id,json=collectionId,proto3" json:"collection_id,omitempty"`
+	Action         string                 `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"`
+	ExpressionJson []byte                 `protobuf:"bytes,4,opt,name=expression_json,json=expressionJson,proto3" json:"expression_json,omitempty"`
+	SampleDataJson []byte                 `protobuf:"bytes,5,opt,name=sample_data_json,json=sampleDataJson,proto3" json:"sample_data_json,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *PreviewPolicyRequest) Reset() {
+	*x = PreviewPolicyRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PreviewPolicyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PreviewPolicyRequest) ProtoMessage() {}
+
+func (x *PreviewPolicyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PreviewPolicyRequest.ProtoReflect.Descriptor instead.
+func (*PreviewPolicyRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *PreviewPolicyRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *PreviewPolicyRequest) GetCollectionId() string {
+	if x != nil {
+		return x.CollectionId
+	}
+	return ""
+}
+
+func (x *PreviewPolicyRequest) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+func (x *PreviewPolicyRequest) GetExpressionJson() []byte {
+	if x != nil {
+		return x.ExpressionJson
+	}
+	return nil
+}
+
+func (x *PreviewPolicyRequest) GetSampleDataJson() []byte {
+	if x != nil {
+		return x.SampleDataJson
+	}
+	return nil
+}
+
+type PolicyPreview struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Matches       bool                   `protobuf:"varint,1,opt,name=matches,proto3" json:"matches,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PolicyPreview) Reset() {
+	*x = PolicyPreview{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PolicyPreview) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PolicyPreview) ProtoMessage() {}
+
+func (x *PolicyPreview) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PolicyPreview.ProtoReflect.Descriptor instead.
+func (*PolicyPreview) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *PolicyPreview) GetMatches() bool {
+	if x != nil {
+		return x.Matches
+	}
+	return false
+}
+
+type AuditEvent struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	ProjectId     string                 `protobuf:"bytes,2,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	ActorType     string                 `protobuf:"bytes,3,opt,name=actor_type,json=actorType,proto3" json:"actor_type,omitempty"`
+	ActorId       string                 `protobuf:"bytes,4,opt,name=actor_id,json=actorId,proto3" json:"actor_id,omitempty"`
+	Action        string                 `protobuf:"bytes,5,opt,name=action,proto3" json:"action,omitempty"`
+	TargetType    string                 `protobuf:"bytes,6,opt,name=target_type,json=targetType,proto3" json:"target_type,omitempty"`
+	TargetId      string                 `protobuf:"bytes,7,opt,name=target_id,json=targetId,proto3" json:"target_id,omitempty"`
+	Outcome       string                 `protobuf:"bytes,8,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	RequestId     string                 `protobuf:"bytes,9,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuditEvent) Reset() {
+	*x = AuditEvent{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuditEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuditEvent) ProtoMessage() {}
+
+func (x *AuditEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuditEvent.ProtoReflect.Descriptor instead.
+func (*AuditEvent) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *AuditEvent) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *AuditEvent) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *AuditEvent) GetActorType() string {
+	if x != nil {
+		return x.ActorType
+	}
+	return ""
+}
+
+func (x *AuditEvent) GetActorId() string {
+	if x != nil {
+		return x.ActorId
+	}
+	return ""
+}
+
+func (x *AuditEvent) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+func (x *AuditEvent) GetTargetType() string {
+	if x != nil {
+		return x.TargetType
+	}
+	return ""
+}
+
+func (x *AuditEvent) GetTargetId() string {
+	if x != nil {
+		return x.TargetId
+	}
+	return ""
+}
+
+func (x *AuditEvent) GetOutcome() string {
+	if x != nil {
+		return x.Outcome
+	}
+	return ""
+}
+
+func (x *AuditEvent) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *AuditEvent) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+type AuditPage struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Items         []*AuditEvent          `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	NextCursor    *string                `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3,oneof" json:"next_cursor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuditPage) Reset() {
+	*x = AuditPage{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuditPage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuditPage) ProtoMessage() {}
+
+func (x *AuditPage) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuditPage.ProtoReflect.Descriptor instead.
+func (*AuditPage) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *AuditPage) GetItems() []*AuditEvent {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+func (x *AuditPage) GetNextCursor() string {
+	if x != nil && x.NextCursor != nil {
+		return *x.NextCursor
+	}
+	return ""
+}
+
 var File_nucleus_v1_database_proto protoreflect.FileDescriptor
 
 const file_nucleus_v1_database_proto_rawDesc = "" +
@@ -1058,12 +2698,176 @@ const file_nucleus_v1_database_proto_rawDesc = "" +
 	"\rcollection_id\x18\x02 \x01(\tR\fcollectionId\x12\x1b\n" +
 	"\trecord_id\x18\x03 \x01(\tR\brecordId\x12.\n" +
 	"\x10expected_version\x18\x04 \x01(\x03H\x00R\x0fexpectedVersion\x88\x01\x01B\x13\n" +
-	"\x11_expected_version2\x84\x02\n" +
+	"\x11_expected_version\"\x81\x01\n" +
+	"\x10PlatformIdentity\x12!\n" +
+	"\fprincipal_id\x18\x01 \x01(\tR\vprincipalId\x12%\n" +
+	"\x0eprincipal_type\x18\x02 \x01(\tR\rprincipalType\x12#\n" +
+	"\rplatform_role\x18\x03 \x01(\tR\fplatformRole\"Z\n" +
+	"\vPageRequest\x12\x19\n" +
+	"\x05limit\x18\x01 \x01(\x03H\x00R\x05limit\x88\x01\x01\x12\x1b\n" +
+	"\x06cursor\x18\x02 \x01(\tH\x01R\x06cursor\x88\x01\x01B\b\n" +
+	"\x06_limitB\t\n" +
+	"\a_cursor\"\x80\x01\n" +
+	"\x12ProjectPageRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x19\n" +
+	"\x05limit\x18\x02 \x01(\x03H\x00R\x05limit\x88\x01\x01\x12\x1b\n" +
+	"\x06cursor\x18\x03 \x01(\tH\x01R\x06cursor\x88\x01\x01B\b\n" +
+	"\x06_limitB\t\n" +
+	"\a_cursor\">\n" +
+	"\x14CreateProjectRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04slug\x18\x02 \x01(\tR\x04slug\"\x94\x01\n" +
+	"\aProject\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
+	"\x04slug\x18\x03 \x01(\tR\x04slug\x12\x16\n" +
+	"\x06status\x18\x04 \x01(\tR\x06status\x129\n" +
+	"\n" +
+	"created_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"n\n" +
+	"\vProjectPage\x12)\n" +
+	"\x05items\x18\x01 \x03(\v2\x13.nucleus.v1.ProjectR\x05items\x12$\n" +
+	"\vnext_cursor\x18\x02 \x01(\tH\x00R\n" +
+	"nextCursor\x88\x01\x01B\x0e\n" +
+	"\f_next_cursor\"\xc3\x01\n" +
+	"\vProjectUser\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
+	"\x05email\x18\x02 \x01(\tR\x05email\x12\x16\n" +
+	"\x06status\x18\x03 \x01(\tR\x06status\x129\n" +
+	"\n" +
+	"created_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x12;\n" +
+	"\vverified_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"verifiedAt\"o\n" +
+	"\bUserPage\x12-\n" +
+	"\x05items\x18\x01 \x03(\v2\x17.nucleus.v1.ProjectUserR\x05items\x12$\n" +
+	"\vnext_cursor\x18\x02 \x01(\tH\x00R\n" +
+	"nextCursor\x88\x01\x01B\x0e\n" +
+	"\f_next_cursor\"D\n" +
+	"\rInviteRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x14\n" +
+	"\x05email\x18\x02 \x01(\tR\x05email\"\x8b\x01\n" +
+	"\n" +
+	"Invitation\x12\x17\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\x12)\n" +
+	"\x10verification_url\x18\x02 \x01(\tR\x0fverificationUrl\x129\n" +
+	"\n" +
+	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"E\n" +
+	"\vUserRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\"\xae\x01\n" +
+	"\n" +
+	"Membership\x12%\n" +
+	"\x0eprincipal_type\x18\x01 \x01(\tR\rprincipalType\x12!\n" +
+	"\fprincipal_id\x18\x02 \x01(\tR\vprincipalId\x12\x1b\n" +
+	"\trole_name\x18\x03 \x01(\tR\broleName\x129\n" +
+	"\n" +
+	"created_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"t\n" +
+	"\x0eMembershipPage\x12,\n" +
+	"\x05items\x18\x01 \x03(\v2\x16.nucleus.v1.MembershipR\x05items\x12$\n" +
+	"\vnext_cursor\x18\x02 \x01(\tH\x00R\n" +
+	"nextCursor\x88\x01\x01B\x0e\n" +
+	"\f_next_cursor\"\x93\x01\n" +
+	"\vRoleRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12%\n" +
+	"\x0eprincipal_type\x18\x02 \x01(\tR\rprincipalType\x12!\n" +
+	"\fprincipal_id\x18\x03 \x01(\tR\vprincipalId\x12\x1b\n" +
+	"\trole_name\x18\x04 \x01(\tR\broleName\"\xab\x02\n" +
+	"\aSession\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\x129\n" +
+	"\n" +
+	"created_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x12F\n" +
+	"\x11access_expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x0faccessExpiresAt\x129\n" +
+	"\n" +
+	"expires_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x129\n" +
+	"\n" +
+	"revoked_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\trevokedAt\"n\n" +
+	"\vSessionPage\x12)\n" +
+	"\x05items\x18\x01 \x03(\v2\x13.nucleus.v1.SessionR\x05items\x12$\n" +
+	"\vnext_cursor\x18\x02 \x01(\tH\x00R\n" +
+	"nextCursor\x88\x01\x01B\x0e\n" +
+	"\f_next_cursor\"N\n" +
+	"\x0eSessionRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\"k\n" +
+	"\rPolicyRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12#\n" +
+	"\rcollection_id\x18\x02 \x01(\tR\fcollectionId\x12\x16\n" +
+	"\x06action\x18\x03 \x01(\tR\x06action\"M\n" +
+	"\n" +
+	"PolicyRule\x12\x16\n" +
+	"\x06effect\x18\x01 \x01(\tR\x06effect\x12'\n" +
+	"\x0fexpression_json\x18\x02 \x01(\fR\x0eexpressionJson\"\xa7\x01\n" +
+	"\x13InheritedPolicyRule\x12\x16\n" +
+	"\x06effect\x18\x01 \x01(\tR\x06effect\x12'\n" +
+	"\x0fexpression_json\x18\x02 \x01(\fR\x0eexpressionJson\x12\x14\n" +
+	"\x05scope\x18\x03 \x01(\tR\x05scope\x12\x1f\n" +
+	"\vresource_id\x18\x04 \x01(\tR\n" +
+	"resourceId\x12\x18\n" +
+	"\aversion\x18\x05 \x01(\x03R\aversion\"\xb5\x01\n" +
+	"\tPolicySet\x12\x16\n" +
+	"\x06action\x18\x01 \x01(\tR\x06action\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\x03R\aversion\x12,\n" +
+	"\x05rules\x18\x03 \x03(\v2\x16.nucleus.v1.PolicyRuleR\x05rules\x12H\n" +
+	"\x0finherited_rules\x18\x04 \x03(\v2\x1f.nucleus.v1.InheritedPolicyRuleR\x0einheritedRules\"\xe5\x01\n" +
+	"\x14ReplacePolicyRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12#\n" +
+	"\rcollection_id\x18\x02 \x01(\tR\fcollectionId\x12\x16\n" +
+	"\x06action\x18\x03 \x01(\tR\x06action\x12.\n" +
+	"\x10expected_version\x18\x04 \x01(\x03H\x00R\x0fexpectedVersion\x88\x01\x01\x12,\n" +
+	"\x05rules\x18\x05 \x03(\v2\x16.nucleus.v1.PolicyRuleR\x05rulesB\x13\n" +
+	"\x11_expected_version\"\xc5\x01\n" +
+	"\x14PreviewPolicyRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12#\n" +
+	"\rcollection_id\x18\x02 \x01(\tR\fcollectionId\x12\x16\n" +
+	"\x06action\x18\x03 \x01(\tR\x06action\x12'\n" +
+	"\x0fexpression_json\x18\x04 \x01(\fR\x0eexpressionJson\x12(\n" +
+	"\x10sample_data_json\x18\x05 \x01(\fR\x0esampleDataJson\")\n" +
+	"\rPolicyPreview\x12\x18\n" +
+	"\amatches\x18\x01 \x01(\bR\amatches\"\xbf\x02\n" +
+	"\n" +
+	"AuditEvent\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x02 \x01(\tR\tprojectId\x12\x1d\n" +
+	"\n" +
+	"actor_type\x18\x03 \x01(\tR\tactorType\x12\x19\n" +
+	"\bactor_id\x18\x04 \x01(\tR\aactorId\x12\x16\n" +
+	"\x06action\x18\x05 \x01(\tR\x06action\x12\x1f\n" +
+	"\vtarget_type\x18\x06 \x01(\tR\n" +
+	"targetType\x12\x1b\n" +
+	"\ttarget_id\x18\a \x01(\tR\btargetId\x12\x18\n" +
+	"\aoutcome\x18\b \x01(\tR\aoutcome\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\t \x01(\tR\trequestId\x129\n" +
+	"\n" +
+	"created_at\x18\n" +
+	" \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"o\n" +
+	"\tAuditPage\x12,\n" +
+	"\x05items\x18\x01 \x03(\v2\x16.nucleus.v1.AuditEventR\x05items\x12$\n" +
+	"\vnext_cursor\x18\x02 \x01(\tH\x00R\n" +
+	"nextCursor\x88\x01\x01B\x0e\n" +
+	"\f_next_cursor2\xdd\x05\n" +
 	"\vAuthService\x12<\n" +
 	"\x05Login\x12\x1a.nucleus.v1.ProjectRequest\x1a\x17.nucleus.v1.Credentials\x12>\n" +
 	"\aRefresh\x12\x1a.nucleus.v1.ProjectRequest\x1a\x17.nucleus.v1.Credentials\x12<\n" +
 	"\x06Logout\x12\x1a.nucleus.v1.ProjectRequest\x1a\x16.google.protobuf.Empty\x129\n" +
-	"\x05GetMe\x12\x1a.nucleus.v1.ProjectRequest\x1a\x14.nucleus.v1.Identity2\xa0\x04\n" +
+	"\x05GetMe\x12\x1a.nucleus.v1.ProjectRequest\x1a\x14.nucleus.v1.Identity\x12@\n" +
+	"\rOperatorLogin\x12\x16.google.protobuf.Empty\x1a\x17.nucleus.v1.Credentials\x12B\n" +
+	"\x0fOperatorRefresh\x12\x16.google.protobuf.Empty\x1a\x17.nucleus.v1.Credentials\x12@\n" +
+	"\x0eOperatorLogout\x12\x16.google.protobuf.Empty\x1a\x16.google.protobuf.Empty\x12E\n" +
+	"\rOperatorGetMe\x12\x16.google.protobuf.Empty\x1a\x1c.nucleus.v1.PlatformIdentity\x12@\n" +
+	"\x0eOperatorStepUp\x12\x16.google.protobuf.Empty\x1a\x16.google.protobuf.Empty\x12<\n" +
+	"\x06StepUp\x12\x1a.nucleus.v1.ProjectRequest\x1a\x16.google.protobuf.Empty\x12H\n" +
+	"\x12CompleteInvitation\x12\x1a.nucleus.v1.ProjectRequest\x1a\x16.google.protobuf.Empty2\xa0\x04\n" +
 	"\x0fDatabaseService\x12Z\n" +
 	"\x0fListCollections\x12\".nucleus.v1.ListCollectionsRequest\x1a#.nucleus.v1.ListCollectionsResponse\x12O\n" +
 	"\x10CreateCollection\x12#.nucleus.v1.CreateCollectionRequest\x1a\x16.nucleus.v1.Collection\x12N\n" +
@@ -1071,7 +2875,25 @@ const file_nucleus_v1_database_proto_rawDesc = "" +
 	"\tGetRecord\x12\x1c.nucleus.v1.GetRecordRequest\x1a\x12.nucleus.v1.Record\x12C\n" +
 	"\fCreateRecord\x12\x1f.nucleus.v1.CreateRecordRequest\x1a\x12.nucleus.v1.Record\x12C\n" +
 	"\fUpdateRecord\x12\x1f.nucleus.v1.UpdateRecordRequest\x1a\x12.nucleus.v1.Record\x12G\n" +
-	"\fDeleteRecord\x12\x1f.nucleus.v1.DeleteRecordRequest\x1a\x16.google.protobuf.EmptyB;Z9github.com/k18labs/nucleus/api/proto/nucleus/v1;nucleusv1b\x06proto3"
+	"\fDeleteRecord\x12\x1f.nucleus.v1.DeleteRecordRequest\x1a\x16.google.protobuf.Empty2\xe7\b\n" +
+	"\fAdminService\x12F\n" +
+	"\rCreateProject\x12 .nucleus.v1.CreateProjectRequest\x1a\x13.nucleus.v1.Project\x12?\n" +
+	"\fAdoptStarter\x12\x1a.nucleus.v1.ProjectRequest\x1a\x13.nucleus.v1.Project\x12@\n" +
+	"\fListProjects\x12\x17.nucleus.v1.PageRequest\x1a\x17.nucleus.v1.ProjectPage\x12A\n" +
+	"\tListUsers\x12\x1e.nucleus.v1.ProjectPageRequest\x1a\x14.nucleus.v1.UserPage\x12E\n" +
+	"\x10CreateInvitation\x12\x19.nucleus.v1.InviteRequest\x1a\x16.nucleus.v1.Invitation\x12>\n" +
+	"\vDisableUser\x12\x17.nucleus.v1.UserRequest\x1a\x16.google.protobuf.Empty\x12M\n" +
+	"\x0fListMemberships\x12\x1e.nucleus.v1.ProjectPageRequest\x1a\x1a.nucleus.v1.MembershipPage\x12<\n" +
+	"\tGrantRole\x12\x17.nucleus.v1.RoleRequest\x1a\x16.google.protobuf.Empty\x12=\n" +
+	"\n" +
+	"RevokeRole\x12\x17.nucleus.v1.RoleRequest\x1a\x16.google.protobuf.Empty\x12G\n" +
+	"\fListSessions\x12\x1e.nucleus.v1.ProjectPageRequest\x1a\x17.nucleus.v1.SessionPage\x12C\n" +
+	"\rRevokeSession\x12\x1a.nucleus.v1.SessionRequest\x1a\x16.google.protobuf.Empty\x12@\n" +
+	"\fListPolicies\x12\x19.nucleus.v1.PolicyRequest\x1a\x15.nucleus.v1.PolicySet\x12H\n" +
+	"\rReplacePolicy\x12 .nucleus.v1.ReplacePolicyRequest\x1a\x15.nucleus.v1.PolicySet\x12L\n" +
+	"\rPreviewPolicy\x12 .nucleus.v1.PreviewPolicyRequest\x1a\x19.nucleus.v1.PolicyPreview\x12I\n" +
+	"\x10ListProjectAudit\x12\x1e.nucleus.v1.ProjectPageRequest\x1a\x15.nucleus.v1.AuditPage\x12C\n" +
+	"\x11ListPlatformAudit\x12\x17.nucleus.v1.PageRequest\x1a\x15.nucleus.v1.AuditPageB;Z9github.com/k18labs/nucleus/api/proto/nucleus/v1;nucleusv1b\x06proto3"
 
 var (
 	file_nucleus_v1_database_proto_rawDescOnce sync.Once
@@ -1085,7 +2907,7 @@ func file_nucleus_v1_database_proto_rawDescGZIP() []byte {
 	return file_nucleus_v1_database_proto_rawDescData
 }
 
-var file_nucleus_v1_database_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_nucleus_v1_database_proto_msgTypes = make([]protoimpl.MessageInfo, 40)
 var file_nucleus_v1_database_proto_goTypes = []any{
 	(*ProjectRequest)(nil),          // 0: nucleus.v1.ProjectRequest
 	(*Credentials)(nil),             // 1: nucleus.v1.Credentials
@@ -1101,44 +2923,134 @@ var file_nucleus_v1_database_proto_goTypes = []any{
 	(*CreateRecordRequest)(nil),     // 11: nucleus.v1.CreateRecordRequest
 	(*UpdateRecordRequest)(nil),     // 12: nucleus.v1.UpdateRecordRequest
 	(*DeleteRecordRequest)(nil),     // 13: nucleus.v1.DeleteRecordRequest
-	(*timestamppb.Timestamp)(nil),   // 14: google.protobuf.Timestamp
-	(*emptypb.Empty)(nil),           // 15: google.protobuf.Empty
+	(*PlatformIdentity)(nil),        // 14: nucleus.v1.PlatformIdentity
+	(*PageRequest)(nil),             // 15: nucleus.v1.PageRequest
+	(*ProjectPageRequest)(nil),      // 16: nucleus.v1.ProjectPageRequest
+	(*CreateProjectRequest)(nil),    // 17: nucleus.v1.CreateProjectRequest
+	(*Project)(nil),                 // 18: nucleus.v1.Project
+	(*ProjectPage)(nil),             // 19: nucleus.v1.ProjectPage
+	(*ProjectUser)(nil),             // 20: nucleus.v1.ProjectUser
+	(*UserPage)(nil),                // 21: nucleus.v1.UserPage
+	(*InviteRequest)(nil),           // 22: nucleus.v1.InviteRequest
+	(*Invitation)(nil),              // 23: nucleus.v1.Invitation
+	(*UserRequest)(nil),             // 24: nucleus.v1.UserRequest
+	(*Membership)(nil),              // 25: nucleus.v1.Membership
+	(*MembershipPage)(nil),          // 26: nucleus.v1.MembershipPage
+	(*RoleRequest)(nil),             // 27: nucleus.v1.RoleRequest
+	(*Session)(nil),                 // 28: nucleus.v1.Session
+	(*SessionPage)(nil),             // 29: nucleus.v1.SessionPage
+	(*SessionRequest)(nil),          // 30: nucleus.v1.SessionRequest
+	(*PolicyRequest)(nil),           // 31: nucleus.v1.PolicyRequest
+	(*PolicyRule)(nil),              // 32: nucleus.v1.PolicyRule
+	(*InheritedPolicyRule)(nil),     // 33: nucleus.v1.InheritedPolicyRule
+	(*PolicySet)(nil),               // 34: nucleus.v1.PolicySet
+	(*ReplacePolicyRequest)(nil),    // 35: nucleus.v1.ReplacePolicyRequest
+	(*PreviewPolicyRequest)(nil),    // 36: nucleus.v1.PreviewPolicyRequest
+	(*PolicyPreview)(nil),           // 37: nucleus.v1.PolicyPreview
+	(*AuditEvent)(nil),              // 38: nucleus.v1.AuditEvent
+	(*AuditPage)(nil),               // 39: nucleus.v1.AuditPage
+	(*timestamppb.Timestamp)(nil),   // 40: google.protobuf.Timestamp
+	(*emptypb.Empty)(nil),           // 41: google.protobuf.Empty
 }
 var file_nucleus_v1_database_proto_depIdxs = []int32{
-	14, // 0: nucleus.v1.Credentials.access_expires_at:type_name -> google.protobuf.Timestamp
-	14, // 1: nucleus.v1.Credentials.refresh_expires_at:type_name -> google.protobuf.Timestamp
-	14, // 2: nucleus.v1.Collection.created_at:type_name -> google.protobuf.Timestamp
-	14, // 3: nucleus.v1.Record.created_at:type_name -> google.protobuf.Timestamp
-	14, // 4: nucleus.v1.Record.updated_at:type_name -> google.protobuf.Timestamp
+	40, // 0: nucleus.v1.Credentials.access_expires_at:type_name -> google.protobuf.Timestamp
+	40, // 1: nucleus.v1.Credentials.refresh_expires_at:type_name -> google.protobuf.Timestamp
+	40, // 2: nucleus.v1.Collection.created_at:type_name -> google.protobuf.Timestamp
+	40, // 3: nucleus.v1.Record.created_at:type_name -> google.protobuf.Timestamp
+	40, // 4: nucleus.v1.Record.updated_at:type_name -> google.protobuf.Timestamp
 	3,  // 5: nucleus.v1.ListCollectionsResponse.items:type_name -> nucleus.v1.Collection
 	4,  // 6: nucleus.v1.ListRecordsResponse.items:type_name -> nucleus.v1.Record
-	0,  // 7: nucleus.v1.AuthService.Login:input_type -> nucleus.v1.ProjectRequest
-	0,  // 8: nucleus.v1.AuthService.Refresh:input_type -> nucleus.v1.ProjectRequest
-	0,  // 9: nucleus.v1.AuthService.Logout:input_type -> nucleus.v1.ProjectRequest
-	0,  // 10: nucleus.v1.AuthService.GetMe:input_type -> nucleus.v1.ProjectRequest
-	6,  // 11: nucleus.v1.DatabaseService.ListCollections:input_type -> nucleus.v1.ListCollectionsRequest
-	5,  // 12: nucleus.v1.DatabaseService.CreateCollection:input_type -> nucleus.v1.CreateCollectionRequest
-	8,  // 13: nucleus.v1.DatabaseService.ListRecords:input_type -> nucleus.v1.ListRecordsRequest
-	10, // 14: nucleus.v1.DatabaseService.GetRecord:input_type -> nucleus.v1.GetRecordRequest
-	11, // 15: nucleus.v1.DatabaseService.CreateRecord:input_type -> nucleus.v1.CreateRecordRequest
-	12, // 16: nucleus.v1.DatabaseService.UpdateRecord:input_type -> nucleus.v1.UpdateRecordRequest
-	13, // 17: nucleus.v1.DatabaseService.DeleteRecord:input_type -> nucleus.v1.DeleteRecordRequest
-	1,  // 18: nucleus.v1.AuthService.Login:output_type -> nucleus.v1.Credentials
-	1,  // 19: nucleus.v1.AuthService.Refresh:output_type -> nucleus.v1.Credentials
-	15, // 20: nucleus.v1.AuthService.Logout:output_type -> google.protobuf.Empty
-	2,  // 21: nucleus.v1.AuthService.GetMe:output_type -> nucleus.v1.Identity
-	7,  // 22: nucleus.v1.DatabaseService.ListCollections:output_type -> nucleus.v1.ListCollectionsResponse
-	3,  // 23: nucleus.v1.DatabaseService.CreateCollection:output_type -> nucleus.v1.Collection
-	9,  // 24: nucleus.v1.DatabaseService.ListRecords:output_type -> nucleus.v1.ListRecordsResponse
-	4,  // 25: nucleus.v1.DatabaseService.GetRecord:output_type -> nucleus.v1.Record
-	4,  // 26: nucleus.v1.DatabaseService.CreateRecord:output_type -> nucleus.v1.Record
-	4,  // 27: nucleus.v1.DatabaseService.UpdateRecord:output_type -> nucleus.v1.Record
-	15, // 28: nucleus.v1.DatabaseService.DeleteRecord:output_type -> google.protobuf.Empty
-	18, // [18:29] is the sub-list for method output_type
-	7,  // [7:18] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	40, // 7: nucleus.v1.Project.created_at:type_name -> google.protobuf.Timestamp
+	18, // 8: nucleus.v1.ProjectPage.items:type_name -> nucleus.v1.Project
+	40, // 9: nucleus.v1.ProjectUser.created_at:type_name -> google.protobuf.Timestamp
+	40, // 10: nucleus.v1.ProjectUser.verified_at:type_name -> google.protobuf.Timestamp
+	20, // 11: nucleus.v1.UserPage.items:type_name -> nucleus.v1.ProjectUser
+	40, // 12: nucleus.v1.Invitation.expires_at:type_name -> google.protobuf.Timestamp
+	40, // 13: nucleus.v1.Membership.created_at:type_name -> google.protobuf.Timestamp
+	25, // 14: nucleus.v1.MembershipPage.items:type_name -> nucleus.v1.Membership
+	40, // 15: nucleus.v1.Session.created_at:type_name -> google.protobuf.Timestamp
+	40, // 16: nucleus.v1.Session.access_expires_at:type_name -> google.protobuf.Timestamp
+	40, // 17: nucleus.v1.Session.expires_at:type_name -> google.protobuf.Timestamp
+	40, // 18: nucleus.v1.Session.revoked_at:type_name -> google.protobuf.Timestamp
+	28, // 19: nucleus.v1.SessionPage.items:type_name -> nucleus.v1.Session
+	32, // 20: nucleus.v1.PolicySet.rules:type_name -> nucleus.v1.PolicyRule
+	33, // 21: nucleus.v1.PolicySet.inherited_rules:type_name -> nucleus.v1.InheritedPolicyRule
+	32, // 22: nucleus.v1.ReplacePolicyRequest.rules:type_name -> nucleus.v1.PolicyRule
+	40, // 23: nucleus.v1.AuditEvent.created_at:type_name -> google.protobuf.Timestamp
+	38, // 24: nucleus.v1.AuditPage.items:type_name -> nucleus.v1.AuditEvent
+	0,  // 25: nucleus.v1.AuthService.Login:input_type -> nucleus.v1.ProjectRequest
+	0,  // 26: nucleus.v1.AuthService.Refresh:input_type -> nucleus.v1.ProjectRequest
+	0,  // 27: nucleus.v1.AuthService.Logout:input_type -> nucleus.v1.ProjectRequest
+	0,  // 28: nucleus.v1.AuthService.GetMe:input_type -> nucleus.v1.ProjectRequest
+	41, // 29: nucleus.v1.AuthService.OperatorLogin:input_type -> google.protobuf.Empty
+	41, // 30: nucleus.v1.AuthService.OperatorRefresh:input_type -> google.protobuf.Empty
+	41, // 31: nucleus.v1.AuthService.OperatorLogout:input_type -> google.protobuf.Empty
+	41, // 32: nucleus.v1.AuthService.OperatorGetMe:input_type -> google.protobuf.Empty
+	41, // 33: nucleus.v1.AuthService.OperatorStepUp:input_type -> google.protobuf.Empty
+	0,  // 34: nucleus.v1.AuthService.StepUp:input_type -> nucleus.v1.ProjectRequest
+	0,  // 35: nucleus.v1.AuthService.CompleteInvitation:input_type -> nucleus.v1.ProjectRequest
+	6,  // 36: nucleus.v1.DatabaseService.ListCollections:input_type -> nucleus.v1.ListCollectionsRequest
+	5,  // 37: nucleus.v1.DatabaseService.CreateCollection:input_type -> nucleus.v1.CreateCollectionRequest
+	8,  // 38: nucleus.v1.DatabaseService.ListRecords:input_type -> nucleus.v1.ListRecordsRequest
+	10, // 39: nucleus.v1.DatabaseService.GetRecord:input_type -> nucleus.v1.GetRecordRequest
+	11, // 40: nucleus.v1.DatabaseService.CreateRecord:input_type -> nucleus.v1.CreateRecordRequest
+	12, // 41: nucleus.v1.DatabaseService.UpdateRecord:input_type -> nucleus.v1.UpdateRecordRequest
+	13, // 42: nucleus.v1.DatabaseService.DeleteRecord:input_type -> nucleus.v1.DeleteRecordRequest
+	17, // 43: nucleus.v1.AdminService.CreateProject:input_type -> nucleus.v1.CreateProjectRequest
+	0,  // 44: nucleus.v1.AdminService.AdoptStarter:input_type -> nucleus.v1.ProjectRequest
+	15, // 45: nucleus.v1.AdminService.ListProjects:input_type -> nucleus.v1.PageRequest
+	16, // 46: nucleus.v1.AdminService.ListUsers:input_type -> nucleus.v1.ProjectPageRequest
+	22, // 47: nucleus.v1.AdminService.CreateInvitation:input_type -> nucleus.v1.InviteRequest
+	24, // 48: nucleus.v1.AdminService.DisableUser:input_type -> nucleus.v1.UserRequest
+	16, // 49: nucleus.v1.AdminService.ListMemberships:input_type -> nucleus.v1.ProjectPageRequest
+	27, // 50: nucleus.v1.AdminService.GrantRole:input_type -> nucleus.v1.RoleRequest
+	27, // 51: nucleus.v1.AdminService.RevokeRole:input_type -> nucleus.v1.RoleRequest
+	16, // 52: nucleus.v1.AdminService.ListSessions:input_type -> nucleus.v1.ProjectPageRequest
+	30, // 53: nucleus.v1.AdminService.RevokeSession:input_type -> nucleus.v1.SessionRequest
+	31, // 54: nucleus.v1.AdminService.ListPolicies:input_type -> nucleus.v1.PolicyRequest
+	35, // 55: nucleus.v1.AdminService.ReplacePolicy:input_type -> nucleus.v1.ReplacePolicyRequest
+	36, // 56: nucleus.v1.AdminService.PreviewPolicy:input_type -> nucleus.v1.PreviewPolicyRequest
+	16, // 57: nucleus.v1.AdminService.ListProjectAudit:input_type -> nucleus.v1.ProjectPageRequest
+	15, // 58: nucleus.v1.AdminService.ListPlatformAudit:input_type -> nucleus.v1.PageRequest
+	1,  // 59: nucleus.v1.AuthService.Login:output_type -> nucleus.v1.Credentials
+	1,  // 60: nucleus.v1.AuthService.Refresh:output_type -> nucleus.v1.Credentials
+	41, // 61: nucleus.v1.AuthService.Logout:output_type -> google.protobuf.Empty
+	2,  // 62: nucleus.v1.AuthService.GetMe:output_type -> nucleus.v1.Identity
+	1,  // 63: nucleus.v1.AuthService.OperatorLogin:output_type -> nucleus.v1.Credentials
+	1,  // 64: nucleus.v1.AuthService.OperatorRefresh:output_type -> nucleus.v1.Credentials
+	41, // 65: nucleus.v1.AuthService.OperatorLogout:output_type -> google.protobuf.Empty
+	14, // 66: nucleus.v1.AuthService.OperatorGetMe:output_type -> nucleus.v1.PlatformIdentity
+	41, // 67: nucleus.v1.AuthService.OperatorStepUp:output_type -> google.protobuf.Empty
+	41, // 68: nucleus.v1.AuthService.StepUp:output_type -> google.protobuf.Empty
+	41, // 69: nucleus.v1.AuthService.CompleteInvitation:output_type -> google.protobuf.Empty
+	7,  // 70: nucleus.v1.DatabaseService.ListCollections:output_type -> nucleus.v1.ListCollectionsResponse
+	3,  // 71: nucleus.v1.DatabaseService.CreateCollection:output_type -> nucleus.v1.Collection
+	9,  // 72: nucleus.v1.DatabaseService.ListRecords:output_type -> nucleus.v1.ListRecordsResponse
+	4,  // 73: nucleus.v1.DatabaseService.GetRecord:output_type -> nucleus.v1.Record
+	4,  // 74: nucleus.v1.DatabaseService.CreateRecord:output_type -> nucleus.v1.Record
+	4,  // 75: nucleus.v1.DatabaseService.UpdateRecord:output_type -> nucleus.v1.Record
+	41, // 76: nucleus.v1.DatabaseService.DeleteRecord:output_type -> google.protobuf.Empty
+	18, // 77: nucleus.v1.AdminService.CreateProject:output_type -> nucleus.v1.Project
+	18, // 78: nucleus.v1.AdminService.AdoptStarter:output_type -> nucleus.v1.Project
+	19, // 79: nucleus.v1.AdminService.ListProjects:output_type -> nucleus.v1.ProjectPage
+	21, // 80: nucleus.v1.AdminService.ListUsers:output_type -> nucleus.v1.UserPage
+	23, // 81: nucleus.v1.AdminService.CreateInvitation:output_type -> nucleus.v1.Invitation
+	41, // 82: nucleus.v1.AdminService.DisableUser:output_type -> google.protobuf.Empty
+	26, // 83: nucleus.v1.AdminService.ListMemberships:output_type -> nucleus.v1.MembershipPage
+	41, // 84: nucleus.v1.AdminService.GrantRole:output_type -> google.protobuf.Empty
+	41, // 85: nucleus.v1.AdminService.RevokeRole:output_type -> google.protobuf.Empty
+	29, // 86: nucleus.v1.AdminService.ListSessions:output_type -> nucleus.v1.SessionPage
+	41, // 87: nucleus.v1.AdminService.RevokeSession:output_type -> google.protobuf.Empty
+	34, // 88: nucleus.v1.AdminService.ListPolicies:output_type -> nucleus.v1.PolicySet
+	34, // 89: nucleus.v1.AdminService.ReplacePolicy:output_type -> nucleus.v1.PolicySet
+	37, // 90: nucleus.v1.AdminService.PreviewPolicy:output_type -> nucleus.v1.PolicyPreview
+	39, // 91: nucleus.v1.AdminService.ListProjectAudit:output_type -> nucleus.v1.AuditPage
+	39, // 92: nucleus.v1.AdminService.ListPlatformAudit:output_type -> nucleus.v1.AuditPage
+	59, // [59:93] is the sub-list for method output_type
+	25, // [25:59] is the sub-list for method input_type
+	25, // [25:25] is the sub-list for extension type_name
+	25, // [25:25] is the sub-list for extension extendee
+	0,  // [0:25] is the sub-list for field type_name
 }
 
 func init() { file_nucleus_v1_database_proto_init() }
@@ -1152,15 +3064,23 @@ func file_nucleus_v1_database_proto_init() {
 	file_nucleus_v1_database_proto_msgTypes[9].OneofWrappers = []any{}
 	file_nucleus_v1_database_proto_msgTypes[12].OneofWrappers = []any{}
 	file_nucleus_v1_database_proto_msgTypes[13].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[15].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[16].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[19].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[21].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[26].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[29].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[35].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[39].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_nucleus_v1_database_proto_rawDesc), len(file_nucleus_v1_database_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   14,
+			NumMessages:   40,
 			NumExtensions: 0,
-			NumServices:   2,
+			NumServices:   3,
 		},
 		GoTypes:           file_nucleus_v1_database_proto_goTypes,
 		DependencyIndexes: file_nucleus_v1_database_proto_depIdxs,

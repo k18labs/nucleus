@@ -503,7 +503,7 @@ func (s *Service) refresh(ctx context.Context, rawToken string, expectedType ide
 	if err != nil || updated != 1 {
 		return Credentials{}, fmt.Errorf("mark refresh token consumed: expected one row, updated %d: %w", updated, err)
 	}
-	result, err = tx.ExecContext(ctx, `UPDATE sessions SET access_hash = ?, refresh_hash = ?, access_expires_at = ?, expires_at = ? WHERE id = ? AND project_id IS ? AND revoked_at IS NULL`, accessHash[:], refreshHash[:], formatAuthTime(rotated.AccessExpiresAt), formatAuthTime(rotated.ExpiresAt), sessionID, projectID)
+	result, err = tx.ExecContext(ctx, `UPDATE sessions SET password_verified_at = NULL, access_hash = ?, refresh_hash = ?, access_expires_at = ?, expires_at = ? WHERE id = ? AND project_id IS ? AND revoked_at IS NULL`, accessHash[:], refreshHash[:], formatAuthTime(rotated.AccessExpiresAt), formatAuthTime(rotated.ExpiresAt), sessionID, projectID)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("rotate session credentials: %w", err)
 	}
@@ -525,6 +525,16 @@ func (s *Service) refresh(ctx context.Context, rawToken string, expectedType ide
 
 // Revoke ends the session associated with a still-recognized access token.
 func (s *Service) Revoke(ctx context.Context, rawToken string) error {
+	return s.revoke(ctx, rawToken, "", false)
+}
+
+// LogoutBrowser revokes the family identified by a scoped browser refresh
+// cookie, including when access has expired or rotation raced with logout.
+// An already-cleared family is an idempotent success.
+func (s *Service) LogoutBrowser(ctx context.Context, projectID, refreshToken string) error {
+	return s.revoke(ctx, refreshToken, projectID, true)
+}
+func (s *Service) revoke(ctx context.Context, rawToken, expectedProject string, browser bool) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("revoke session: auth service is unavailable")
 	}
@@ -539,17 +549,33 @@ func (s *Service) Revoke(ctx context.Context, rawToken string) error {
 	defer tx.Rollback()
 	var sessionID, principalID, principalType string
 	var projectID sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT id, principal_id, principal_type, project_id FROM sessions WHERE access_hash = ? AND revoked_at IS NULL`, hash[:]).Scan(&sessionID, &principalID, &principalType, &projectID); err != nil {
+	query := `SELECT id,principal_id,principal_type,project_id FROM sessions WHERE access_hash=? AND revoked_at IS NULL`
+	if browser {
+		// Serialize with rotation before looking up the refresh family.
+		if _, err := tx.ExecContext(ctx, `UPDATE session_refresh_tokens SET consumed_at=consumed_at WHERE 0`); err != nil {
+			return fmt.Errorf("serialize browser logout: %w", err)
+		}
+		query = `SELECT s.id,s.principal_id,s.principal_type,s.project_id FROM sessions s
+   JOIN session_refresh_tokens r ON r.session_id=s.id AND r.family_id=s.family_id
+   WHERE r.token_hash=? AND s.revoked_at IS NULL`
+	}
+	if err := tx.QueryRowContext(ctx, query, hash[:]).Scan(&sessionID, &principalID, &principalType, &projectID); err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("read session for revocation: %w", err)
 		}
+		if browser {
+			return nil
+		}
 		return ErrInvalidCredentials
+	}
+	if browser && (nullableString(projectID) != expectedProject || (principalType == string(identity.PrincipalOperator)) != (expectedProject == "")) {
+		return ErrProjectAccessDenied
 	}
 	principal, err := identity.NewPrincipal(principalID, identity.PrincipalType(principalType))
 	if err != nil {
 		return fmt.Errorf("read session principal: %w", err)
 	}
-	requestID, err := newUUID()
+	requestID, err := audit.RequestID(ctx)
 	if err != nil {
 		return err
 	}
@@ -753,7 +779,7 @@ func (s *Service) appendRefreshAudit(ctx context.Context, tx *sql.Tx, projectID 
 }
 
 func (s *Service) appendAuthAudit(ctx context.Context, tx *sql.Tx, projectID string, actor *identity.Principal, action, outcome, targetID string) error {
-	requestID, err := newUUID()
+	requestID, err := audit.RequestID(ctx)
 	if err != nil {
 		return err
 	}
@@ -761,7 +787,7 @@ func (s *Service) appendAuthAudit(ctx context.Context, tx *sql.Tx, projectID str
 	switch action {
 	case "operator.enroll", "operator.disable":
 		targetType = "operator"
-	case "auth.register", "auth.verify_email":
+	case "auth.register", "auth.verify_email", "auth.complete_invitation":
 		targetType = "user"
 	case "auth.login":
 		if projectID != "" {
@@ -852,17 +878,19 @@ func credentialHash(raw string) ([sha256.Size]byte, error) {
 	return sha256.Sum256([]byte(raw)), nil
 }
 
+var ErrInvalidEmail = errors.New("email address is invalid")
+
 func NormalizeEmail(raw string) (string, error) {
 	if raw == "" || len(raw) > 254 || strings.TrimSpace(raw) != raw {
-		return "", fmt.Errorf("email address is invalid")
+		return "", ErrInvalidEmail
 	}
 	parsed, err := mail.ParseAddress(raw)
 	if err != nil || parsed.Address != raw || strings.Count(raw, "@") != 1 {
-		return "", fmt.Errorf("email address is invalid")
+		return "", ErrInvalidEmail
 	}
 	local, domain, ok := strings.Cut(raw, "@")
 	if !ok || local == "" || domain == "" || strings.ContainsAny(raw, "\r\n\x00") {
-		return "", fmt.Errorf("email address is invalid")
+		return "", ErrInvalidEmail
 	}
 	return strings.ToLower(raw), nil
 }

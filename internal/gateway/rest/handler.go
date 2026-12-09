@@ -5,8 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/k18labs/nucleus/internal/admin"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/k18labs/nucleus/internal/audit"
@@ -17,6 +20,8 @@ import (
 )
 
 type Handler struct {
+	admin    *admin.Service
+	origin   string
 	auth     *auth.Service
 	data     *database.Service
 	cursors  *gateway.Cursors
@@ -27,9 +32,12 @@ type Handler struct {
 
 type request struct {
 	*http.Request
-	body  []byte
-	token string
-	scope identity.ProjectScope
+	body      []byte
+	token     string
+	scope     identity.ProjectScope
+	principal auth.AuthenticatedPrincipal
+	platform  identity.PlatformScope
+	browser   bool
 }
 
 type endpoint func(http.ResponseWriter, request) error
@@ -38,8 +46,9 @@ const base = "/v1/projects/{project_id}"
 const loginPath = base + "/auth/login"
 const refreshPath = base + "/auth/refresh"
 
-func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64) *Handler {
-	h := &Handler{auth: a, data: d, cursors: c, limiter: l, maxBytes: maxBytes, mux: http.NewServeMux()}
+func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, administration *admin.Service, publicURL string) *Handler {
+	origin, _ := url.Parse(publicURL)
+	h := &Handler{admin: administration, origin: origin.Scheme + "://" + origin.Host, auth: a, data: d, cursors: c, limiter: l, maxBytes: maxBytes, mux: http.NewServeMux()}
 	h.route("POST", loginPath, false, h.login)
 	h.route("POST", refreshPath, false, h.refresh)
 	h.route("POST", base+"/auth/logout", true, h.logout)
@@ -54,6 +63,8 @@ func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.Cr
 	h.route("GET", record, true, h.getRecord)
 	h.route("PATCH", record, true, h.updateRecord)
 	h.route("DELETE", record, true, h.deleteRecord)
+	h.sessionRoutes()
+	h.adminRoutes()
 	// net/http's default errors are plain text. Keep the v1 error contract
 	// for disabled routes and unsupported methods as well.
 	h.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { writeError(w, database.ErrNotFound) })
@@ -70,12 +81,30 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) route(method, path string, protected bool, call endpoint) {
+	mode := publicRoute
+	if protected {
+		mode = projectRoute
+	}
+	h.register(method, path, mode, call)
+}
+
+type accessMode int
+
+const (
+	publicRoute accessMode = iota
+	principalRoute
+	projectRoute
+	operatorRoute
+	userSessionRoute
+)
+
+func (h *Handler) register(method, path string, mode accessMode, call endpoint) {
 	h.mux.HandleFunc(method+" "+path, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != method {
 			writeError(w, database.ErrNotFound)
 			return
 		}
-		if path == loginPath && !h.limiter.Login.Allow(r.RemoteAddr) || path == refreshPath && !h.limiter.Refresh.Allow(r.RemoteAddr) {
+		if method == "POST" && ((strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/session") || strings.HasSuffix(path, "/step-up") || strings.HasSuffix(path, "/invitations/complete")) && !h.limiter.Login.Allow(r.RemoteAddr) || strings.HasSuffix(path, "/refresh") && !h.limiter.Refresh.Allow(r.RemoteAddr)) {
 			writeError(w, gateway.ErrCredentialLimit)
 			return
 		}
@@ -95,33 +124,14 @@ func (h *Handler) route(method, path string, protected bool, call endpoint) {
 			return
 		}
 		req := request{Request: r, body: body}
-		if protected {
-			if err := h.authenticate(&req); err != nil {
-				writeError(w, err)
-				return
-			}
+		if err := h.authorize(&req, path, mode); err != nil {
+			writeError(w, err)
+			return
 		}
 		if err := call(w, req); err != nil {
 			writeError(w, err)
 		}
 	})
-}
-
-func (h *Handler) authenticate(r *request) error {
-	token, ok := gateway.Authorization(r.Header.Values("Authorization"), "Bearer")
-	if !ok {
-		return auth.ErrInvalidCredentials
-	}
-	p, err := h.auth.ValidateAccess(r.Context(), token)
-	if err != nil {
-		return err
-	}
-	scope, err := h.auth.ResolveProjectScope(r.Context(), p, r.PathValue("project_id"))
-	if err != nil {
-		return err
-	}
-	r.scope, r.token = scope, token
-	return nil
 }
 
 type failure struct {
@@ -153,27 +163,45 @@ func (h *Handler) login(w http.ResponseWriter, r request) error {
 	if json.Unmarshal(fields["email"], &email) != nil || json.Unmarshal(fields["password"], &password) != nil || email == "" || password == "" {
 		return database.ErrInvalid
 	}
-	result, err := h.auth.AuthenticateUser(r.Context(), r.PathValue("project_id"), email, password)
+	var result auth.Credentials
+	if id := r.PathValue("project_id"); id != "" {
+		result, err = h.auth.AuthenticateUser(r.Context(), id, email, password)
+	} else {
+		result, err = h.auth.AuthenticateOperator(r.Context(), email, password)
+	}
 	if err != nil {
 		return err
 	}
-	return credentials(w, result)
+	return h.sendCredentials(w, r, result)
 }
 
 func (h *Handler) refresh(w http.ResponseWriter, r request) error {
-	fields, err := gateway.Object(r.body, "refresh_token")
-	if err != nil {
-		return err
-	}
 	var token string
-	if json.Unmarshal(fields["refresh_token"], &token) != nil || token == "" {
-		return database.ErrInvalid
+	if r.browser {
+		if err := emptyBody(r.body); err != nil {
+			return err
+		}
+		token = cookieValue(r.Request, refreshCookie)
+	} else {
+		fields, err := gateway.Object(r.body, "refresh_token")
+		if err != nil {
+			return err
+		}
+		if json.Unmarshal(fields["refresh_token"], &token) != nil || token == "" {
+			return database.ErrInvalid
+		}
 	}
-	result, err := h.auth.RefreshProject(r.Context(), r.PathValue("project_id"), token)
+	var result auth.Credentials
+	var err error
+	if id := r.PathValue("project_id"); id != "" {
+		result, err = h.auth.RefreshProject(r.Context(), id, token)
+	} else {
+		result, err = h.auth.RefreshOperator(r.Context(), token)
+	}
 	if err != nil {
 		return err
 	}
-	return credentials(w, result)
+	return h.sendCredentials(w, r, result)
 }
 
 func credentials(w http.ResponseWriter, c auth.Credentials) error {
@@ -182,6 +210,9 @@ func credentials(w http.ResponseWriter, c auth.Credentials) error {
 }
 
 func (h *Handler) logout(w http.ResponseWriter, r request) error {
+	if err := emptyBody(r.body); err != nil {
+		return err
+	}
 	if err := h.auth.Revoke(r.Context(), r.token); err != nil {
 		return err
 	}
@@ -190,6 +221,11 @@ func (h *Handler) logout(w http.ResponseWriter, r request) error {
 }
 
 func (h *Handler) me(w http.ResponseWriter, r request) error {
+	if r.platform.Valid() {
+		p := r.principal.Principal()
+		respond(w, 200, map[string]any{"principal_id": p.ID(), "principal_type": p.Type(), "platform_role": r.platform.Role()})
+		return nil
+	}
 	p := r.scope.Principal()
 	respond(w, 200, map[string]any{"principal_id": p.ID(), "principal_type": p.Type(), "project_id": r.scope.ProjectID(), "role_ids": r.scope.RoleIDs()})
 	return nil

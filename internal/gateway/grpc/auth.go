@@ -14,20 +14,28 @@ import (
 )
 
 func (s *service) Login(ctx context.Context, r *v1.ProjectRequest) (*v1.Credentials, error) {
-	value, ok := gateway.Authorization(metadata.ValueFromIncomingContext(ctx, "authorization"), "Basic")
-	if !ok {
-		return nil, auth.ErrInvalidCredentials
-	}
-	raw, err := base64.StdEncoding.Strict().DecodeString(value)
+	email, password, err := basicLogin(ctx)
 	if err != nil {
-		return nil, auth.ErrInvalidCredentials
-	}
-	email, password, ok := strings.Cut(string(raw), ":")
-	if !ok || email == "" || password == "" {
-		return nil, auth.ErrInvalidCredentials
+		return nil, err
 	}
 	c, err := s.auth.AuthenticateUser(ctx, r.ProjectId, email, password)
 	return credentialsResponse(ctx, c, err)
+}
+
+func basicLogin(ctx context.Context) (string, string, error) {
+	value, ok := gateway.Authorization(metadata.ValueFromIncomingContext(ctx, "authorization"), "Basic")
+	if !ok {
+		return "", "", auth.ErrInvalidCredentials
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(value)
+	if err != nil {
+		return "", "", auth.ErrInvalidCredentials
+	}
+	email, password, ok := strings.Cut(string(raw), ":")
+	if !ok || email == "" || password == "" {
+		return "", "", auth.ErrInvalidCredentials
+	}
+	return email, password, nil
 }
 
 func (s *service) Refresh(ctx context.Context, r *v1.ProjectRequest) (*v1.Credentials, error) {

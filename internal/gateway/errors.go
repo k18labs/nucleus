@@ -3,8 +3,10 @@ package gateway
 import (
 	"errors"
 
+	"github.com/k18labs/nucleus/internal/admin"
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/database"
+	"github.com/k18labs/nucleus/internal/projects"
 	"google.golang.org/grpc/codes"
 )
 
@@ -21,17 +23,19 @@ type Failure struct {
 // ClassifyError maps service failures to the public error contract of both transports.
 func ClassifyError(err error) Failure {
 	switch {
-	case errors.Is(err, database.ErrInvalid):
+	case errors.Is(err, database.ErrInvalid), errors.Is(err, projects.ErrInvalidProject), errors.Is(err, projects.ErrInvalidPage), errors.Is(err, auth.ErrInvalidProjectRole), errors.Is(err, auth.ErrInvalidVerification), errors.Is(err, auth.ErrInvalidPassword), errors.Is(err, auth.ErrInvalidEmail):
 		return Failure{400, "INVALID_ARGUMENT", codes.InvalidArgument, "Invalid request."}
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		return Failure{401, "UNAUTHENTICATED", codes.Unauthenticated, "Authentication required."}
-	case errors.Is(err, database.ErrDenied):
+	case errors.Is(err, auth.ErrRecentPasswordRequired):
+		return Failure{403, "STEP_UP_REQUIRED", codes.PermissionDenied, "A recent password verification is required."}
+	case errors.Is(err, database.ErrDenied), errors.Is(err, admin.ErrDenied), errors.Is(err, auth.ErrPlatformAccessDenied):
 		return Failure{403, "PERMISSION_DENIED", codes.PermissionDenied, "Permission denied."}
-	case errors.Is(err, database.ErrNotFound), errors.Is(err, auth.ErrProjectAccessDenied):
+	case errors.Is(err, database.ErrNotFound), errors.Is(err, auth.ErrProjectAccessDenied), errors.Is(err, admin.ErrNotFound):
 		return Failure{404, "NOT_FOUND", codes.NotFound, "Resource not found."}
 	case errors.Is(err, database.ErrStaleVersion):
 		return Failure{412, "ABORTED", codes.Aborted, "Record version has changed."}
-	case errors.Is(err, database.ErrConflict):
+	case errors.Is(err, database.ErrConflict), errors.Is(err, projects.ErrSlugExists), errors.Is(err, admin.ErrStarterUnavailable), errors.Is(err, admin.ErrStarterSeedConflict), errors.Is(err, auth.ErrLastActiveOwner), errors.Is(err, auth.ErrMembershipExists), errors.Is(err, auth.ErrConflictingProjectRole), errors.Is(err, auth.ErrInvitationUnavailable), errors.Is(err, auth.ErrRegistrationUnavailable):
 		return Failure{409, "ABORTED", codes.Aborted, "Resource conflict."}
 	case errors.Is(err, ErrBodySize):
 		return Failure{413, "RESOURCE_EXHAUSTED", codes.ResourceExhausted, "Request body too large."}

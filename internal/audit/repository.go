@@ -231,69 +231,97 @@ func (r *Repository) ListProject(ctx context.Context, scope identity.ProjectScop
 	if !scope.HasPermission("audit.read") {
 		return nil, fmt.Errorf("list project audit events: permission denied")
 	}
-	return r.list(ctx, scope.ProjectID(), false, limit)
+	return r.list(ctx, scope.ProjectID(), limit)
 }
 
 func (r *Repository) ListPlatform(ctx context.Context, scope identity.PlatformScope, limit int) ([]Event, error) {
 	if !scope.HasPermission(identity.PlatformPermissionAuditRead) {
 		return nil, fmt.Errorf("list platform audit events: platform audit permission required")
 	}
-	return r.list(ctx, "", true, limit)
+	return r.list(ctx, "", limit)
 }
 
-func (r *Repository) list(ctx context.Context, projectID string, platform bool, limit int) ([]Event, error) {
+func (r *Repository) list(ctx context.Context, projectID string, limit int) ([]Event, error) {
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("list audit events: database is nil")
 	}
 	if limit < 1 || limit > maxListLimit {
 		return nil, fmt.Errorf("list audit events: limit must be between 1 and %d", maxListLimit)
 	}
-	query := `SELECT id, project_id, actor_type, actor_id, action, target_type, target_id, outcome, request_id, created_at
-		FROM audit_events WHERE project_id IS NULL ORDER BY created_at DESC, id DESC LIMIT ?`
-	args := []any{limit}
-	if !platform {
-		query = `SELECT id, project_id, actor_type, actor_id, action, target_type, target_id, outcome, request_id, created_at
-			FROM audit_events WHERE project_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`
-		args = []any{projectID, limit}
+	events, _, err := r.readPage(ctx, projectID, Position{}, limit)
+	return events, err
+}
+
+type Position struct{ CreatedAtKey, ID string }
+
+func (r *Repository) ListProjectPage(ctx context.Context, scope identity.ProjectScope, after Position, limit int) ([]Event, Position, error) {
+	if !scope.Valid() || !scope.HasPermission("audit.read") {
+		return nil, Position{}, fmt.Errorf("project audit permission required")
 	}
+	return r.readPage(ctx, scope.ProjectID(), after, limit)
+}
+func (r *Repository) ListPlatformPage(ctx context.Context, scope identity.PlatformScope, after Position, limit int) ([]Event, Position, error) {
+	if !scope.HasPermission(identity.PlatformPermissionAuditRead) {
+		return nil, Position{}, fmt.Errorf("platform audit permission required")
+	}
+	return r.readPage(ctx, "", after, limit)
+}
+func (r *Repository) readPage(ctx context.Context, projectID string, after Position, limit int) ([]Event, Position, error) {
+	if limit < 1 || limit > 200 {
+		return nil, Position{}, fmt.Errorf("invalid audit page limit")
+	}
+	query := `SELECT id, project_id, actor_type, actor_id, action, target_type, target_id, outcome, request_id, created_at
+ FROM audit_events WHERE project_id IS NULLIF(?, '')`
+	args := []any{projectID}
+	if after.ID != "" {
+		query += " AND (created_at,id) < (?,?)"
+		args = append(args, after.CreatedAtKey, after.ID)
+	}
+	query += " ORDER BY created_at DESC,id DESC LIMIT ?"
+	args = append(args, limit+1)
+	var last Position
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("list audit events: %w", err)
+		return nil, Position{}, fmt.Errorf("list audit events: %w", err)
 	}
 	defer rows.Close()
 	events := make([]Event, 0)
 	for rows.Next() {
+		if len(events) == limit {
+			return events, last, nil
+		}
 		var event Event
 		var storedProject sql.NullString
 		var actorType, actorID, created string
 		var storedActorType, storedActorID sql.NullString
 		if err := rows.Scan(&event.ID, &storedProject, &storedActorType, &storedActorID, &event.Action, &event.TargetType, &event.TargetID, &event.Outcome, &event.RequestID, &created); err != nil {
-			return nil, fmt.Errorf("scan audit event: %w", err)
+			return nil, Position{}, fmt.Errorf("scan audit event: %w", err)
 		}
 		if storedProject.Valid {
 			event.ProjectID = storedProject.String
 		}
 		if storedActorType.Valid != storedActorID.Valid {
-			return nil, fmt.Errorf("scan audit actor: incomplete actor identity")
+			return nil, Position{}, fmt.Errorf("scan audit actor: incomplete actor identity")
 		}
 		if storedActorType.Valid {
 			actorType, actorID = storedActorType.String, storedActorID.String
 			event.Actor, err = identity.NewPrincipal(actorID, identity.PrincipalType(actorType))
 			if err != nil {
-				return nil, fmt.Errorf("scan audit actor: %w", err)
+				return nil, Position{}, fmt.Errorf("scan audit actor: %w", err)
 			}
 			event.ActorPresent = true
 		}
 		event.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
 		if err != nil {
-			return nil, fmt.Errorf("scan audit timestamp: %w", err)
+			return nil, Position{}, fmt.Errorf("scan audit timestamp: %w", err)
 		}
+		last = Position{created, event.ID}
 		events = append(events, event)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list audit events: %w", err)
+		return nil, Position{}, fmt.Errorf("list audit events: %w", err)
 	}
-	return events, nil
+	return events, Position{}, nil
 }
 
 func validateMetadata(metadata Metadata) error {

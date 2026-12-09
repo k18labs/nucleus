@@ -62,6 +62,10 @@ func (c *Cursors) Encode(q PageQuery, at time.Time, id string, now time.Time) (s
 	if err != nil {
 		return "", err
 	}
+	return c.seal(raw)
+}
+
+func (c *Cursors) seal(raw []byte) (string, error) {
 	enc := base64.RawURLEncoding
 	if enc.EncodedLen(len(raw)+c.aead.Overhead()) > MaxCursorBytes {
 		return "", errors.New("page position exceeds cursor size")
@@ -79,18 +83,11 @@ func (c *Cursors) Encode(q PageQuery, at time.Time, id string, now time.Time) (s
 }
 
 func (c *Cursors) Decode(token string, q PageQuery, now time.Time) (time.Time, string, error) {
+	raw, err := c.open(token)
+	if err != nil {
+		return time.Time{}, "", err
+	}
 	invalid := errors.New("invalid cursor")
-	if len(token) > MaxCursorBytes || strings.ContainsAny(token, "\r\n") {
-		return time.Time{}, "", invalid
-	}
-	sealed, err := base64.RawURLEncoding.Strict().DecodeString(token)
-	if err != nil {
-		return time.Time{}, "", invalid
-	}
-	raw, err := c.aead.Open(nil, nil, sealed, nil)
-	if err != nil {
-		return time.Time{}, "", invalid
-	}
 	var p position
 	if json.Unmarshal(raw, &p) != nil || p.Query != q || !p.Expires.After(now) || p.CreatedAt.IsZero() || p.ID == "" {
 		return time.Time{}, "", invalid
@@ -151,4 +148,18 @@ func Authorization(values []string, scheme string) (string, bool) {
 		return "", false
 	}
 	return token, true
+}
+
+func (c *Cursors) open(token string) ([]byte, error) {
+	if len(token) > MaxCursorBytes || strings.ContainsAny(token, "\r\n") {
+		return nil, errors.New("invalid cursor")
+	}
+	sealed, err := base64.RawURLEncoding.Strict().DecodeString(token)
+	if err != nil {
+		return nil, err
+	}
+	if len(sealed) < c.aead.Overhead() {
+		return nil, errors.New("invalid cursor")
+	}
+	return c.aead.Open(nil, nil, sealed, nil)
 }

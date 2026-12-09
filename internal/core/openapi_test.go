@@ -199,11 +199,15 @@ func TestOpenAPIResponsesMatchServedRoutes(t *testing.T) {
 	call("PATCH", record, `{"data":{}}`, map[string]string{"If-Match": `"1"`}, 200)
 	call("DELETE", record, "", map[string]string{"If-Match": `"2"`}, 204)
 	call("POST", base+"/auth/logout", "", nil, 204)
+	exerciseAdminContracts(t, c, checked)
 	for path, ops := range c.Paths {
 		for method, op := range ops {
-			requiresBearer := !strings.HasPrefix(path, "/health/") && path != base+"/auth/login" && path != base+"/auth/refresh"
-			if requiresBearer && (len(op.Security) != 1 || op.Security[0]["bearerAuth"] == nil || len(op.Security[0]) != 1) {
-				t.Errorf("%s %s must declare bearer authentication", method, path)
+			if method == "parameters" {
+				continue
+			}
+			public := strings.HasPrefix(path, "/health/") || strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/auth/refresh") || path == "/v1/auth/operator/refresh" || strings.HasSuffix(path, "/invitations/complete") || path == "/v1/auth/browser/csrf"
+			if !public && len(op.Security) == 0 {
+				t.Errorf("%s %s lacks an authentication scheme", method, path)
 			}
 			if method != "parameters" && !checked[strings.ToUpper(method)+" "+path] {
 				t.Errorf("undemonstrated operation %s %s", method, path)
