@@ -140,38 +140,41 @@ func countLegacyRules(ctx context.Context, tx *sql.Tx, projectID, action string)
 }
 
 func inheritedPolicies(ctx context.Context, tx *sql.Tx, projectID, collectionID, action string, fields map[string]policy.Kind, editableCount int) ([]InheritedPolicyRule, error) {
-	// The CRUD lookup budget includes every legacy per-record row for the
-	// action, even if the eventual record selector does not match.
-	legacyCount, err := countLegacyRules(ctx, tx, projectID, action)
-	if err != nil {
-		return nil, err
-	}
-	if legacyCount+editableCount > policy.MaxRules {
-		return nil, policy.ErrInvalidRules
-	}
-	// Project and collection predicates restrict which legacy target IDs can
-	// leave this method. Record contents are never selected.
+	// Visibility is a projected flag, not a SQL filter: CRUD decodes every
+	// legacy row for this project/action before deciding which targets match.
+	remaining := policy.MaxRules - editableCount
 	rows, err := tx.QueryContext(ctx, `SELECT
-		CASE WHEN length(CAST(coalesce(p.resource_id,'') AS BLOB))<=?1 THEN coalesce(p.resource_id,'') END,
-		p.effect, CASE WHEN length(CAST(p.expression_json AS BLOB)) BETWEEN 1 AND ?2 THEN p.expression_json END,
-		CASE WHEN typeof(p.version)='integer' AND p.version>0 THEN p.version ELSE 0 END
-		FROM policies p WHERE p.project_id=?3 AND p.resource_type='record' AND p.collection_id IS NULL AND p.action=?4
-		AND (coalesce(p.resource_id,'')='' OR EXISTS (SELECT 1 FROM records r
-			WHERE r.project_id=p.project_id AND r.collection_id=?5 AND r.id=p.resource_id))
-		ORDER BY p.rowid LIMIT ?6`, maxInheritedTargetBytes, policy.MaxPolicyBytes, projectID, action, collectionID, policy.MaxRules+1)
+		CASE WHEN length(CAST(coalesce(p.resource_id,'') AS BLOB))<=? THEN coalesce(p.resource_id,'') END,
+		coalesce(p.resource_id,'')='' OR EXISTS (SELECT 1 FROM records r
+			WHERE r.project_id=p.project_id AND r.collection_id=? AND r.id=p.resource_id),
+		`+policy.StoredRuleColumns+`
+		FROM policies p WHERE p.project_id=? AND p.resource_type='record' AND p.collection_id IS NULL AND p.action=?
+		ORDER BY p.rowid LIMIT ?`, maxInheritedTargetBytes, collectionID, policy.MaxPolicyBytes, projectID, action, remaining+1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	inherited := make([]InheritedPolicyRule, 0)
 	for rows.Next() {
+		if remaining == 0 {
+			return nil, policy.ErrInvalidRules
+		}
+		remaining--
+		var visible bool
 		var target sql.NullString
 		var expression []byte
 		var rule InheritedPolicyRule
-		if err := rows.Scan(&target, &rule.Effect, &expression, &rule.Version); err != nil {
+		if err := rows.Scan(&target, &visible, &rule.Effect, &expression, &rule.Version); err != nil {
 			return nil, err
 		}
-		if !target.Valid || rule.Version == 0 {
+		condition, err := policy.DecodeStoredRule(rule.Effect, expression, rule.Version)
+		if err != nil {
+			return nil, policy.ErrInvalidRules
+		}
+		if !visible {
+			continue
+		}
+		if !target.Valid {
 			return nil, policy.ErrInvalidRules
 		}
 		rule.ResourceID = target.String
@@ -180,7 +183,7 @@ func inheritedPolicies(ctx context.Context, tx *sql.Tx, projectID, collectionID,
 			rule.Scope = "record"
 		}
 		rule.Expression = expression
-		if err := validatePolicyRule(rule.PolicyRule, fields); err != nil {
+		if err := policy.Validate(condition, fields); err != nil {
 			return nil, fmt.Errorf("%w: %v", policy.ErrInvalidRules, err)
 		}
 		inherited = append(inherited, rule)

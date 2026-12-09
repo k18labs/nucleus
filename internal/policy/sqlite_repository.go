@@ -12,6 +12,26 @@ import (
 // ErrInvalidRules means stored rules cannot form a valid authorization decision.
 var ErrInvalidRules = errors.New("invalid stored policy rules")
 
+// StoredRuleColumns projects bounded effect, expression and version values
+// for DecodeStoredRule. Bind MaxPolicyBytes to the expression-size parameter.
+const StoredRuleColumns = `CASE WHEN effect IN ('allow','deny') THEN effect ELSE '' END,
+	CASE WHEN length(CAST(expression_json AS BLOB)) BETWEEN 1 AND ? THEN expression_json END,
+	CASE WHEN typeof(version)='integer' AND version>0 THEN version ELSE 0 END`
+
+// DecodeStoredRule checks a persisted row before any resource selection or
+// schema binding. Callers can report ErrInvalidRules without exposing its
+// underlying diagnostic to a caller who cannot see the offending rule.
+func DecodeStoredRule(effect Effect, expression []byte, version int64) (Expression, error) {
+	if version < 1 || (effect != EffectAllow && effect != EffectDeny) {
+		return Expression{}, fmt.Errorf("%w: invalid metadata", ErrInvalidRules)
+	}
+	condition, err := DecodeUnbound(expression)
+	if err != nil {
+		return Expression{}, fmt.Errorf("%w: %w", ErrInvalidRules, err)
+	}
+	return condition, nil
+}
+
 // Repository loads the current rules once per scoped operation. Invalid rule
 // data returns ErrInvalidRules. Storage failures preserve their cause. An empty
 // collection ID requests the legacy project rules only.
@@ -31,9 +51,7 @@ func (r *sqliteRepository) ListRules(ctx context.Context, scope identity.Project
 	// while bounding the bytes SQLite returns to the application. Two keyed
 	// index seeks cover the legacy NULL scope and the requested collection.
 	rows, err := r.db.QueryContext(ctx, `WITH scopes(id) AS (VALUES(NULL),(?))
-		SELECT coalesce(collection_id,''), coalesce(resource_id,''), effect,
-		CASE WHEN length(CAST(expression_json AS BLOB)) BETWEEN 1 AND ? THEN expression_json END,
-		typeof(version) = 'integer' AND version > 0
+		SELECT coalesce(collection_id,''), coalesce(resource_id,''), `+StoredRuleColumns+`
 		FROM scopes CROSS JOIN policies WHERE collection_id IS scopes.id
 		AND project_id=? AND resource_type=? AND action=? LIMIT ?`,
 		collectionID, MaxPolicyBytes, scope.ProjectID(), resourceType, action, MaxRules+1)
@@ -48,19 +66,13 @@ func (r *sqliteRepository) ListRules(ctx context.Context, scope identity.Project
 		}
 		rule := Rule{ProjectID: scope.ProjectID(), ResourceType: resourceType, Action: action}
 		var expression []byte
-		var validVersion bool
-		if err := rows.Scan(&rule.CollectionID, &rule.ResourceID, &rule.Effect, &expression, &validVersion); err != nil {
+		var version int64
+		if err := rows.Scan(&rule.CollectionID, &rule.ResourceID, &rule.Effect, &expression, &version); err != nil {
 			return nil, fmt.Errorf("read policy rule: %w", err)
 		}
-		if expression == nil {
-			return nil, fmt.Errorf("%w: invalid expression size", ErrInvalidRules)
-		}
-		if !validVersion || (rule.Effect != EffectAllow && rule.Effect != EffectDeny) {
-			return nil, fmt.Errorf("%w: invalid metadata", ErrInvalidRules)
-		}
-		rule.Condition, err = decode(expression, fieldSet{unbound: true})
+		rule.Condition, err = DecodeStoredRule(rule.Effect, expression, version)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrInvalidRules, err)
+			return nil, err
 		}
 		rules = append(rules, rule)
 	}

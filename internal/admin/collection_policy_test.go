@@ -169,6 +169,71 @@ func TestInheritedRecordRulesOnlyDescribeRecordsInTargetCollection(t *testing.T)
 	}
 }
 
+func TestPolicyListValidatesHiddenLegacyRowsBeforeTargetFiltering(t *testing.T) {
+	db, svc, _, owner, _ := prepareProjectIdentity(t)
+	ctx := t.Context()
+	repo, collection := policyCollection(t, db, owner)
+	record, err := repo.CreateRecord(ctx, owner, collection, map[string]json.RawMessage{"owner": json.RawMessage(`"sample"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sibling, err := repo.CreateCollection(ctx, owner, "sibling", database.CollectionSchema{Fields: map[string]database.Field{"sibling_field": {Type: database.FieldTypeString}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := repo.CreateRecord(ctx, owner, sibling.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataSvc := database.NewService(repo, policy.NewSQLiteRepository(db))
+	const insert = `INSERT INTO policies(project_id,id,resource_type,action,resource_id,effect,expression_json,version,created_at)
+		VALUES (?,?,'record','record.read',?,?,?,?,'before')`
+	const always = `{"op":"true"}`
+	execSQL(t, db, insert, owner.ProjectID(), "baseline", "", "allow", always, 1)
+	// Isolate the deliberately corrupt fixtures on a dedicated connection.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "PRAGMA ignore_check_constraints=ON"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(ctx, "PRAGMA ignore_check_constraints=OFF")
+	for name, target := range map[string]string{"sibling": other.ID, "dangling": "hidden-missing-record"} {
+		for _, tc := range []struct {
+			name, expr, effect string
+			version            any
+			corrupt            bool
+		}{
+			{"invalid AST", `{"op":"hidden_bad_op"}`, "deny", 1, true},
+			{"oversized expression", strings.Repeat(" ", policy.MaxPolicyBytes) + always, "deny", 1, true},
+			{"fractional version", always, "deny", 1.5, true},
+			{"invalid effect", always, "hidden_effect", 1, true},
+			{"valid other schema", `{"op":"eq","field":"record.sibling_field","compare_field":"principal.id"}`, "deny", 1, false},
+		} {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				if _, err := conn.ExecContext(ctx, insert, owner.ProjectID(), "hidden", target, tc.effect, tc.expr, tc.version); err != nil {
+					t.Fatal(err)
+				}
+				defer execSQL(t, db, `DELETE FROM policies WHERE project_id=? AND id='hidden'`, owner.ProjectID())
+				_, accessErr := dataSvc.GetRecord(ctx, owner, collection, record.ID)
+				set, listErr := svc.ListPolicies(ctx, owner, collection, "record.read")
+				if tc.corrupt {
+					if !errors.Is(accessErr, database.ErrDenied) || !errors.Is(listErr, policy.ErrInvalidRules) {
+						t.Fatalf("corrupt policy: CRUD=%v, list=%v", accessErr, listErr)
+					}
+					if len(set.Rules)+len(set.InheritedRules) != 0 || strings.Contains(listErr.Error(), target) || strings.Contains(listErr.Error(), "hidden_") {
+						t.Fatalf("corrupt policy exposed hidden details: %+v, %v", set, listErr)
+					}
+				} else if accessErr != nil || listErr != nil || len(set.InheritedRules) != 1 || set.InheritedRules[0].Scope != "project" {
+					t.Fatalf("valid hidden rule: CRUD=%v list=%+v, %v", accessErr, set, listErr)
+				}
+			})
+		}
+	}
+}
+
 func TestInheritedRuleListingRejectsOversizedEffectiveSet(t *testing.T) {
 	db, svc, _, owner, _ := prepareProjectIdentity(t)
 	_, collection := policyCollection(t, db, owner)
