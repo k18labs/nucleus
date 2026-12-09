@@ -69,6 +69,44 @@ func (s *Service) AuthorizeRecordEvent(ctx context.Context, scope identity.Proje
 	return matches, nil
 }
 
+// AuthorizeCollectionResync authorizes a watermark that has no associated
+// event. Row-dependent allows remain eligible because the subsequent snapshot
+// filters rows individually; unconditional collection denial still fails.
+func (s *Service) AuthorizeCollectionResync(ctx context.Context, scope identity.ProjectScope, collectionID string) error {
+	op, _, err := s.recordOperation(ctx, scope, collectionID, "record.read", resourceSelector{list: true})
+	if err != nil {
+		return err
+	}
+	potentialAllow := false
+	for _, rule := range op.rules {
+		if rule.ResourceID != "" {
+			continue
+		}
+		// Evaluate trusted principal fields through the same request binding used
+		// by ordinary record authorization. Only record operands may be missing.
+		matches, evalErr := op.request.EvaluateCondition(rule.Condition)
+		if errors.Is(evalErr, policy.ErrMissingValue) {
+			if rule.Effect == policy.EffectAllow {
+				potentialAllow = true
+			}
+			continue
+		}
+		if evalErr != nil {
+			return ErrDenied
+		}
+		if matches && rule.Effect == policy.EffectDeny {
+			return ErrDenied
+		}
+		if matches && rule.Effect == policy.EffectAllow {
+			potentialAllow = true
+		}
+	}
+	if !potentialAllow {
+		return ErrDenied
+	}
+	return nil
+}
+
 // Collection-level denial revokes the subscription. A record-specific denial
 // only hides that row's event and must not reveal policy changes as activity.
 func (s *Service) classifyRealtimeRecordDenial(ctx context.Context, scope identity.ProjectScope, collectionID string) (bool, error) {

@@ -212,3 +212,36 @@ git diff --check
 ```
 
 The before-write hook is test-only in purpose and is unset in production. A blocked write is isolated to its connection; revocation on the shared hub loop marks state and schedules gate cleanup without waiting for socket I/O.
+
+## Fix round 5 (final)
+
+Review findings addressed:
+
+- Event-bearing overflow watermarks now resolve the outbox event by event ID, verify its sequence and subscription collection, and authorize the actual record/type under current policy. Missing, mismatched, denied, and lookup-error cases fail closed. Eventless watermarks use a collection resync check that binds trusted principal fields and permits row-dependent allow rules while rejecting unconditional denial.
+- The writer acquires its connection write gate before its final generation check and records admission under the state lock. A revoke that wins before admission prevents the callback/write from starting; an already-admitted write can complete while hub/state locks remain free.
+- Added tests for broad allow plus record-specific deny on the actual watermark resource, safe owner-rule collection resync, and revocation before writer admission. Existing admitted-write and slow-connection tests continue to cover the other side of the boundary.
+
+Commands and observed output for fix round 5:
+
+```text
+go test ./internal/realtime -run 'TestOverflowMarkerUsesActualEventPolicyAndOwnerCollectionAccess|TestWriterRevokedBeforeAdmissionNeverStartsSocketWrite|TestWriterAndRevocationHaveSingleLinearizationBoundary' -count=1
+ok   github.com/k18labs/nucleus/internal/realtime 0.158s
+
+go test ./internal/realtime ./internal/gateway/websocket ./internal/core
+ok   github.com/k18labs/nucleus/internal/realtime 1.631s
+ok   github.com/k18labs/nucleus/internal/gateway/websocket (cached)
+ok   github.com/k18labs/nucleus/internal/core 76.457s
+
+go test -race ./internal/realtime ./internal/gateway/websocket ./internal/core
+ok   github.com/k18labs/nucleus/internal/realtime 17.902s
+ok   github.com/k18labs/nucleus/internal/gateway/websocket (cached)
+ok   github.com/k18labs/nucleus/internal/core 91.505s
+
+go vet ./internal/realtime ./internal/gateway/websocket ./internal/core
+(exit 0; no output)
+
+git diff --check
+(exit 0; no whitespace errors; Git printed LF-to-CRLF working-copy warnings for edited files)
+```
+
+The owner-policy test initially exposed that collection resync evaluated policy conditions without trusted principal bindings. `AuthorizeCollectionResync` now evaluates via `policy.Request.EvaluateCondition`, matching normal authorization. No remaining schema or policy limitation was found in the covered cases.

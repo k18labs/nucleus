@@ -563,6 +563,108 @@ func TestWriterAndRevocationHaveSingleLinearizationBoundary(t *testing.T) {
 	c.Close()
 }
 
+func TestWriterRevokedBeforeAdmissionNeverStartsSocketWrite(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	c := h.open(t)
+	h.subscribe(t, c, "pre-admission", "", nil)
+	c.mu.Lock()
+	s := c.subs["pre-admission"]
+	c.mu.Unlock()
+	m := Message{Type: "record.updated", SubscriptionID: s.id, RequestID: s.requestID, Generation: s.generation}
+	// Occupy the per-connection gate so the writer is paused before final state
+	// validation/admission. Revocation must invalidate the generation first.
+	c.writeMu.Lock()
+	started := make(chan struct{})
+	writeStarted := make(chan struct{}, 1)
+	type writeResult struct {
+		written bool
+		err     error
+	}
+	result := make(chan writeResult, 1)
+	go func() {
+		close(started)
+		written, err := c.WriteMessageIfCurrent(m, func() error { writeStarted <- struct{}{}; return nil })
+		result <- writeResult{written: written, err: err}
+	}()
+	<-started
+	h.hub.stopSubscription(c, s, outbox.Event{})
+	c.writeMu.Unlock()
+	select {
+	case res := <-result:
+		if res.err != nil || res.written {
+			t.Fatalf("writer result after pre-admission revoke: %+v", res)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("writer did not leave pre-admission barrier")
+	}
+	select {
+	case <-writeStarted:
+		t.Fatal("socket write callback started after revocation")
+	default:
+	}
+	if terminal := readMessage(t, c); terminal.Type != "error" {
+		t.Fatalf("revocation terminal frame=%+v", terminal)
+	}
+	c.Close()
+}
+
+func TestOverflowMarkerUsesActualEventPolicyAndOwnerCollectionAccess(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	c := h.open(t)
+	h.subscribe(t, c, "record-deny", "", nil)
+	deniedRecord := h.record(t, "owner-protected")
+	deniedEvent := h.append(t, deniedRecord, outbox.EventRecordCreated)
+	c.mu.Lock()
+	deniedSub := c.subs["record-deny"]
+	c.mu.Unlock()
+	h.hub.overflow(c, deniedSub, deniedEvent)
+	if _, err := h.f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,resource_type,action,resource_id,effect,expression_json,version,created_at) VALUES(?,?,'record','record.read',?,'deny','{"op":"true"}',1,?)`, h.scope.ProjectID(), uuid.NewString(), deniedRecord.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	deniedMarker := Message{Type: "resync_required", SubscriptionID: deniedSub.id, RequestID: deniedSub.requestID, Generation: deniedSub.generation, EventID: deniedEvent.EventID, Sequence: deniedEvent.Sequence}
+	wrote := false
+	if written, err := c.WriteMessageIfCurrent(deniedMarker, func() error { wrote = true; return nil }); err != nil || written || wrote {
+		t.Fatalf("actual-record denial allowed overflow marker: written=%v callback=%v err=%v", written, wrote, err)
+	}
+	select {
+	case <-c.Revoked():
+	case <-time.After(time.Second):
+		t.Fatal("record denial did not revoke the overflow connection")
+	}
+	c.Close()
+
+	c2 := h.open(t)
+	ownerCollection, err := h.records.CreateCollection(t.Context(), h.scope, "owner-resync", database.CollectionSchema{Fields: map[string]database.Field{"owner": {Type: database.FieldTypeString, Required: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,collection_id,resource_type,action,effect,expression_json,version,created_at) VALUES(?,?,?,'record','record.read','allow','{"op":"eq","field":"record.owner","compare_field":"principal.id"}',1,?)`, h.scope.ProjectID(), uuid.NewString(), ownerCollection.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c2.SubscribeCursorRequest(t.Context(), "owner-resync", ownerCollection.ID, nil, nil, "owner-request"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c2)
+	currentScope, err := h.hub.currentScope(t.Context(), c2.identitySnapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hub.db.AuthorizeCollectionResync(t.Context(), currentScope, ownerCollection.ID); err != nil {
+		rules, _ := policy.NewSQLiteRepository(h.f.db).ListRules(t.Context(), currentScope, "record", "record.read", ownerCollection.ID)
+		t.Fatalf("owner collection resync authorization: %v; rules=%+v", err, rules)
+	}
+	c2.mu.Lock()
+	ownerSub := c2.subs["owner-resync"]
+	c2.mu.Unlock()
+	h.hub.overflow(c2, ownerSub, outbox.Event{})
+	ownerMarker := Message{Type: "resync_required", SubscriptionID: ownerSub.id, RequestID: ownerSub.requestID, Generation: ownerSub.generation}
+	wroteOwner := false
+	if written, err := c2.WriteMessageIfCurrent(ownerMarker, func() error { wroteOwner = true; return nil }); err != nil || !written || !wroteOwner {
+		t.Fatalf("row-dependent owner rule suppressed collection resync: written=%v callback=%v err=%v", written, wroteOwner, err)
+	}
+	c2.Close()
+}
+
 func TestPausedWriterDoesNotBlockOtherConnectionsOrHubState(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.QueueEvents = 1

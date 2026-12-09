@@ -83,6 +83,7 @@ type Connection struct {
 	terminal       map[Message]struct{}
 	closeReason    connectionCloseReason
 	overflowFrames map[Message]struct{}
+	admittedFrame  *Message
 	revoked        chan struct{}
 	revokedClosed  bool
 	closed         bool
@@ -649,20 +650,59 @@ func (c *Connection) WriteMessageIfCurrentContext(ctx context.Context, m Message
 				delete(c.terminal, m)
 			}
 		}
+		if valid {
+			admitted := m
+			c.admittedFrame = &admitted
+		}
 	}
 	c.mu.Unlock()
 	if !valid {
 		return false, nil
 	}
 	if overflowMarker {
-		// Access can change after overflow queued this marker. Fail closed if
-		// session, membership, or the collection policy no longer permits it.
+		// Access can change after overflow queued this marker. Resolve any
+		// event-bearing watermark and authorize the actual resource before output.
 		scope, err := c.hub.currentScope(ctx, id)
-		allowed := false
-		if err == nil && sub != nil {
-			allowed, err = c.hub.db.AuthorizeRecordEvent(ctx, scope, sub.collection, "overflow-policy-check", "record.deleted", nil)
+		if err == nil && sub == nil {
+			err = database.ErrDenied
 		}
-		if err != nil || sub == nil || !allowed {
+		if err == nil && m.EventID == "" {
+			if m.Sequence != 0 {
+				err = outbox.ErrInvalid
+			} else {
+				err = c.hub.db.AuthorizeCollectionResync(ctx, scope, sub.collection)
+			}
+		} else if err == nil {
+			if m.Sequence <= 0 {
+				err = outbox.ErrInvalid
+			} else {
+				sequence, lookupErr := c.hub.events.FindSequence(ctx, scope, m.EventID)
+				if lookupErr != nil {
+					err = lookupErr
+				} else if sequence != m.Sequence {
+					err = outbox.ErrNotFound
+				} else {
+					events, listErr := c.hub.events.ListAfter(ctx, scope, sequence-1, 1)
+					if listErr != nil {
+						err = listErr
+					} else if len(events) != 1 || events[0].EventID != m.EventID || events[0].Sequence != sequence || events[0].CollectionID != sub.collection {
+						err = outbox.ErrNotFound
+					} else {
+						filter := sub.filter
+						if events[0].Type == outbox.EventRecordDeleted {
+							filter = nil
+						}
+						allowed, authorizeErr := c.hub.db.AuthorizeRecordEvent(ctx, scope, events[0].CollectionID, events[0].ResourceID, string(events[0].Type), filter)
+						if authorizeErr != nil {
+							err = authorizeErr
+						} else if !allowed {
+							err = database.ErrDenied
+						}
+					}
+				}
+			}
+		}
+		if err != nil {
 			c.hub.dropAsync(c)
 			return false, nil
 		}
@@ -671,17 +711,24 @@ func (c *Connection) WriteMessageIfCurrentContext(ctx context.Context, m Message
 		if _, ok := c.overflowFrames[m]; !ok {
 			valid = false
 		}
+		if valid {
+			admitted := m
+			c.admittedFrame = &admitted
+		}
 		c.mu.Unlock()
 		if !valid {
 			return false, nil
 		}
 	}
 	err := write()
-	if err == nil && overflowMarker {
-		c.mu.Lock()
-		delete(c.overflowFrames, m)
-		c.mu.Unlock()
+	c.mu.Lock()
+	if c.admittedFrame != nil && *c.admittedFrame == m {
+		c.admittedFrame = nil
 	}
+	if err == nil && overflowMarker {
+		delete(c.overflowFrames, m)
+	}
+	c.mu.Unlock()
 	return true, err
 }
 func (h *Hub) stopSubscription(c *Connection, s *subscription, ev outbox.Event) {
