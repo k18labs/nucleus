@@ -69,11 +69,114 @@ func TestPolicyReplacementPreservesLegacyRulesAndEmptyVersion(t *testing.T) {
 	if err != nil || set.Version != 2 || len(set.Rules) != 0 {
 		t.Fatalf("empty head: %+v %v", set, err)
 	}
+	inherited := listedInheritance(t, set)
+	if len(inherited) != 1 || inherited[0].Scope != "project" || inherited[0].ResourceID != "" || inherited[0].Effect != policy.EffectAllow || inherited[0].Version != 5 || string(inherited[0].Expression) != `{"op":"true"}` {
+		t.Fatalf("restored legacy wildcard missing from policy list: %+v", inherited)
+	}
 	var events, legacy int
 	err = db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM audit_events WHERE project_id=? AND actor_id=? AND target_id=? AND target_type='collection' AND action='policy.replace' AND outcome='success' AND request_id='00000000-0000-4000-8000-000000000004'),
 		(SELECT count(*) FROM policies WHERE id='legacy' AND collection_id IS NULL AND expression_json='{ "op": "true" }' AND created_at='before' AND version=5)`, owner.ProjectID(), owner.Principal().ID(), collection).Scan(&events, &legacy)
 	if err != nil || events != 2 || legacy != 1 {
 		t.Fatalf("events=%d legacy=%d err=%v", events, legacy, err)
+	}
+}
+
+type inheritedView struct {
+	Scope      string          `json:"scope"`
+	ResourceID string          `json:"resource_id"`
+	Effect     policy.Effect   `json:"effect"`
+	Expression json.RawMessage `json:"expression"`
+	Version    int64           `json:"version"`
+}
+
+// Check the read-only context separately from the JSON sent back by an editor.
+func listedInheritance(t *testing.T, set admin.PolicySet) []inheritedView {
+	t.Helper()
+	raw, err := json.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var view struct {
+		InheritedRules []inheritedView `json:"inherited_rules"`
+	}
+	if err := json.Unmarshal(raw, &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.InheritedRules == nil {
+		t.Fatal("policy list omits inherited_rules")
+	}
+	return view.InheritedRules
+}
+
+func TestInheritedRecordRulesOnlyDescribeRecordsInTargetCollection(t *testing.T) {
+	db, svc, _, owner, _ := prepareProjectIdentity(t)
+	ctx := t.Context()
+	repo, collection := policyCollection(t, db, owner)
+	sibling, err := repo.CreateCollection(ctx, owner, "sibling", database.CollectionSchema{Fields: map[string]database.Field{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	siblingRecord, err := repo.CreateRecord(ctx, owner, sibling.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := repo.CreateRecord(ctx, owner, collection, map[string]json.RawMessage{"owner": json.RawMessage(`"sample"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := newProject(t, db, "other")
+	insert := `INSERT INTO policies(project_id,id,resource_type,action,resource_id,effect,expression_json,version,created_at) VALUES (?,?,'record',?,?,?,'{"op":"true"}',3,'before')`
+	for _, p := range []struct{ project, id, action, target, effect string }{
+		{owner.ProjectID(), "baseline", "record.read", "", "allow"},
+		{owner.ProjectID(), "this-record", "record.read", record.ID, "deny"},
+		{owner.ProjectID(), "sibling-record", "record.read", siblingRecord.ID, "deny"},
+		{owner.ProjectID(), "other-action", "record.delete", record.ID, "allow"},
+		{owner.ProjectID(), "removed-record", "record.read", "gone", "allow"},
+		{other.ID, "other-project", "record.read", record.ID, "deny"},
+	} {
+		execSQL(t, db, insert, p.project, p.id, p.action, p.target, p.effect)
+	}
+	rules := []admin.PolicyRule{{Effect: policy.EffectAllow, Expression: json.RawMessage(`{"op":"true"}`)}}
+	if _, err := svc.ReplacePolicy(ctx, owner, collection, "record.read", 0, rules); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ReplacePolicy(ctx, owner, collection, "record.read", 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	set, err := svc.ListPolicies(ctx, owner, collection, "record.read")
+	if err != nil || set.Version != 2 || len(set.Rules) != 0 {
+		t.Fatalf("cleared rules=%+v, err=%v", set, err)
+	}
+	inherited := listedInheritance(t, set)
+	if len(inherited) != 2 {
+		t.Fatalf("inherited rules: %+v", inherited)
+	}
+	var baseline, concrete bool
+	for _, rule := range inherited {
+		if rule.Scope == "project" && rule.ResourceID == "" && rule.Effect == policy.EffectAllow {
+			baseline = true
+		}
+		if rule.Scope == "record" && rule.ResourceID == record.ID && rule.Effect == policy.EffectDeny && rule.Version == 3 && string(rule.Expression) == `{"op":"true"}` {
+			concrete = true
+		}
+	}
+	if !baseline || !concrete {
+		t.Fatalf("inherited rules: %+v", inherited)
+	}
+	dataSvc := database.NewService(repo, policy.NewSQLiteRepository(db))
+	if _, err := dataSvc.GetRecord(ctx, owner, collection, record.ID); !errors.Is(err, database.ErrDenied) {
+		t.Fatalf("targeted inherited deny must override project allow: %v", err)
+	}
+}
+
+func TestInheritedRuleListingRejectsOversizedEffectiveSet(t *testing.T) {
+	db, svc, _, owner, _ := prepareProjectIdentity(t)
+	_, collection := policyCollection(t, db, owner)
+	execSQL(t, db, `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<257)
+		INSERT INTO policies(project_id,id,resource_type,action,effect,expression_json,version,created_at)
+		SELECT ?,printf('legacy-%d',i),'record','record.read','deny','{"op":"true"}',1,'before' FROM n`, owner.ProjectID())
+	if _, err := svc.ListPolicies(t.Context(), owner, collection, "record.read"); !errors.Is(err, policy.ErrInvalidRules) {
+		t.Fatalf("over-budget listing: %v", err)
 	}
 }
 
