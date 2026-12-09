@@ -2,15 +2,7 @@
 
 ## Supported versions
 
-Security fixes are applied to the current 0.1 release line. Pre-release builds
-and older snapshots may require updating to the latest revision before a fix
-can be applied.
-
-| Version | Supported |
-| --- | --- |
-| 0.1.x | Yes |
-| v0.4 development branch | Pre-release, report issues privately |
-| Earlier versions | No |
+Nucleus is under development and has no supported stable release yet. Security reports are welcome for development snapshots. Include the full commit SHA so maintainers can identify the affected code.
 
 ## Privately report a vulnerability
 
@@ -33,7 +25,7 @@ private advisory. Please allow time for investigation before public disclosure.
 
 ## Current security boundary
 
-The supported v0.1 release exposes loopback health checks. The v0.4 development branch enforces the following standalone boundaries.
+The v0.4 development snapshot enforces the following standalone boundaries.
 
 | Entry point | Required authority |
 | --- | --- |

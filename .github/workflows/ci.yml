@@ -49,10 +49,12 @@ jobs:
           go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
           go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - run: python3 scripts/ci/test_compatibility.py -v
       - name: Check API and migration compatibility
         env:
           BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python3 scripts/ci/compatibility.py "$BASE_COMMIT"
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 scripts/ci/compatibility.py "$BASE_COMMIT" "$DEFAULT_BRANCH"
       - run: bash scripts/ci/generate.sh
       - name: Check tracked generated files and bundled licenses
         run: |
