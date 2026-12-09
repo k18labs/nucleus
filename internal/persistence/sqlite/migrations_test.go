@@ -193,8 +193,8 @@ func TestMigrateAppliesCoreSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("migration count = %d, want 1", count)
+	if count != 2 {
+		t.Fatalf("migration count = %d, want 2", count)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO projects (id, slug, name, status, created_at) VALUES (?, ?, ?, ?, ?)`, "id", "core", "Core", "active", "2026-12-08T00:00:00Z"); err != nil {
 		t.Fatalf("core projects schema unavailable: %v", err)
@@ -233,6 +233,73 @@ func TestMigrateAppliesCoreSchemaAndIsIdempotent(t *testing.T) {
 		if columns[forbidden] {
 			t.Errorf("bootstrap_tokens must not contain %q", forbidden)
 		}
+	}
+}
+
+func TestIdentityMigrationEnforcesTenantRelationsAndAuditAppendOnly(t *testing.T) {
+	db := openDatabase(t)
+	ctx := context.Background()
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	for _, table := range []string{"operators", "users", "identities", "memberships", "roles", "sessions", "session_refresh_tokens", "api_keys", "challenges", "policies", "audit_events"} {
+		var count int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&count); err != nil {
+			t.Fatalf("inspect %s: %v", table, err)
+		}
+		if count != 1 {
+			t.Errorf("table %s exists %d times, want once", table, count)
+		}
+	}
+	for _, project := range []struct{ id, slug string }{{"project-a", "project-a"}, {"project-b", "project-b"}} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO projects(id, slug, name, status, created_at) VALUES (?, ?, ?, 'active', ?)`, project.id, project.slug, project.id, "2026-12-09T00:00:00Z"); err != nil {
+			t.Fatalf("insert %s: %v", project.id, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO users(project_id,id,email_normalized,status,created_at) VALUES('project-a','user-a','user@example.test','active','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatalf("insert project user: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO users(project_id,id,email_normalized,status,created_at) VALUES('project-a','user-duplicate','user@example.test','active','2026-12-09T00:00:00Z')`); err == nil {
+		t.Fatal("duplicate normalized email in one project succeeded")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO users(project_id,id,email_normalized,status,created_at) VALUES('project-b','user-b','user@example.test','active','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatalf("same email in a different project failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO identities(project_id,id,user_id,provider,subject) VALUES('project-b','identity-b','user-a','oidc','subject-a')`); err == nil {
+		t.Fatal("identity accepted a user from another project")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO roles(project_id,id,name,permissions_json,version) VALUES('project-a','role-a','owner','[]',1)`); err != nil {
+		t.Fatalf("insert role: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO memberships(project_id,principal_type,principal_id,role_id,created_at) VALUES('project-a','user','user-a','role-a','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatalf("insert membership: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO memberships(project_id,principal_type,principal_id,role_id,created_at) VALUES('project-b','user','user-a','role-a','2026-12-09T00:00:00Z')`); err == nil {
+		t.Fatal("membership accepted a role from another project")
+	}
+	accessHash := make([]byte, 32)
+	refreshHash := make([]byte, 32)
+	accessHash[0], refreshHash[0] = 1, 2
+	if _, err := db.ExecContext(ctx, `INSERT INTO sessions(id,family_id,principal_type,principal_id,project_id,access_hash,refresh_hash,access_expires_at,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, "session-user-a", "family-a", "user", "user-a", "project-a", accessHash, refreshHash, "2026-12-09T00:15:00Z", "2027-01-08T00:00:00Z", "2026-12-09T00:00:00Z"); err != nil {
+		t.Fatalf("insert project session: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO sessions(id,family_id,principal_type,principal_id,project_id,access_hash,refresh_hash,access_expires_at,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, "session-cross-project", "family-b", "user", "user-a", "project-b", bytes.Repeat([]byte{3}, 32), bytes.Repeat([]byte{4}, 32), "2026-12-09T00:15:00Z", "2027-01-08T00:00:00Z", "2026-12-09T00:00:00Z"); err == nil {
+		t.Fatal("session accepted a user from another project")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO sessions(id,family_id,principal_type,principal_id,project_id,access_hash,refresh_hash,access_expires_at,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, "session-operator-project", "family-c", "operator", "operator-a", "project-a", bytes.Repeat([]byte{5}, 32), bytes.Repeat([]byte{6}, 32), "2026-12-09T00:15:00Z", "2027-01-08T00:00:00Z", "2026-12-09T00:00:00Z"); err == nil {
+		t.Fatal("operator session accepted a project scope")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO audit_events(id,project_id,actor_type,actor_id,action,target_type,target_id,outcome,request_id,created_at) VALUES('event-a','project-a','user','user-a','record.read','record','record-a','success','request-a','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatalf("insert audit event: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE audit_events SET outcome = 'denied' WHERE id = 'event-a'`); err == nil {
+		t.Fatal("audit event update succeeded")
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM audit_events WHERE id = 'event-a'`); err == nil {
+		t.Fatal("audit event deletion succeeded")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO audit_events(id,project_id,actor_type,actor_id,action,target_type,target_id,outcome,request_id,created_at) VALUES('event-a','project-a','user','user-a','record.delete','record','record-a','success','request-b','2026-12-09T00:00:01Z')`); err == nil {
+		t.Fatal("audit event replacement succeeded")
 	}
 }
 

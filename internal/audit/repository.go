@@ -1,0 +1,233 @@
+// Package audit records bounded, structured security events. It deliberately
+// accepts metadata fields instead of request bodies or arbitrary payloads.
+package audit
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"regexp"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/k18labs/nucleus/internal/identity"
+)
+
+const maxListLimit = 100
+
+var (
+	actionPattern     = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
+	targetTypePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+	targetIDPattern   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,36}$`)
+)
+
+// Metadata contains only stable identifiers and labels. It has no field for
+// credentials, request bodies, or secret values.
+type Metadata struct {
+	Action     string
+	TargetType string
+	TargetID   string
+	Outcome    string
+	RequestID  string
+}
+
+// Event is a safe, structured audit row.
+type Event struct {
+	ID           string
+	ProjectID    string
+	Actor        identity.Principal
+	ActorPresent bool
+	Action       string
+	TargetType   string
+	TargetID     string
+	Outcome      string
+	RequestID    string
+	CreatedAt    time.Time
+}
+
+// Repository persists append-only audit events.
+type Repository struct{ db *sql.DB }
+
+func NewRepository(db *sql.DB) *Repository { return &Repository{db: db} }
+
+func (r *Repository) AppendProject(ctx context.Context, scope identity.ProjectScope, metadata Metadata) (Event, error) {
+	if r == nil || r.db == nil {
+		return Event{}, fmt.Errorf("append project audit event: database is nil")
+	}
+	if !scope.Valid() {
+		return Event{}, fmt.Errorf("append project audit event: invalid project scope")
+	}
+	actor := scope.Principal()
+	return r.append(ctx, r.db, scope.ProjectID(), &actor, metadata)
+}
+
+func (r *Repository) AppendPlatform(ctx context.Context, scope identity.PlatformScope, metadata Metadata) (Event, error) {
+	if r == nil || r.db == nil {
+		return Event{}, fmt.Errorf("append platform audit event: database is nil")
+	}
+	if !scope.Valid() {
+		return Event{}, fmt.Errorf("append platform audit event: invalid platform scope")
+	}
+	actor := scope.Principal()
+	return r.append(ctx, r.db, "", &actor, metadata)
+}
+
+// AppendPlatformTx appends an event to the caller's transaction so it commits
+// or rolls back with the platform mutation.
+func (r *Repository) AppendPlatformTx(ctx context.Context, tx *sql.Tx, scope identity.PlatformScope, metadata Metadata) (Event, error) {
+	if r == nil {
+		return Event{}, fmt.Errorf("append platform audit event: repository is nil")
+	}
+	if !scope.Valid() {
+		return Event{}, fmt.Errorf("append platform audit event: invalid platform scope")
+	}
+	if tx == nil {
+		return Event{}, fmt.Errorf("append platform audit event: transaction is nil")
+	}
+	actor := scope.Principal()
+	return r.append(ctx, tx, "", &actor, metadata)
+}
+
+// AppendPlatformAttemptTx records an authentication attempt in a caller-owned
+// transaction. actor may be nil for an unauthenticated attempt.
+func (r *Repository) AppendPlatformAttemptTx(ctx context.Context, tx *sql.Tx, actor *identity.Principal, metadata Metadata) (Event, error) {
+	if r == nil {
+		return Event{}, fmt.Errorf("append platform attempt: repository is nil")
+	}
+	if tx == nil {
+		return Event{}, fmt.Errorf("append platform attempt: transaction is nil")
+	}
+	if actor != nil && !actor.Valid() {
+		return Event{}, fmt.Errorf("append platform attempt: invalid actor")
+	}
+	return r.append(ctx, tx, "", actor, metadata)
+}
+
+type execContext interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func (r *Repository) append(ctx context.Context, executor execContext, projectID string, actor *identity.Principal, metadata Metadata) (Event, error) {
+	if executor == nil {
+		return Event{}, fmt.Errorf("append audit event: database or transaction is nil")
+	}
+	if err := validateMetadata(metadata); err != nil {
+		return Event{}, fmt.Errorf("append audit event: %w", err)
+	}
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return Event{}, fmt.Errorf("generate audit event id: %w", err)
+	}
+	created := time.Now().UTC()
+	var storedProject any
+	if projectID != "" {
+		storedProject = projectID
+	}
+	var actorType, actorID any
+	if actor != nil {
+		actorType, actorID = actor.Type(), actor.ID()
+	}
+	_, err = executor.ExecContext(ctx, `INSERT INTO audit_events(id, project_id, actor_type, actor_id, action, target_type, target_id, outcome, request_id, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id.String(), storedProject, actorType, actorID, metadata.Action, metadata.TargetType, metadata.TargetID, metadata.Outcome, metadata.RequestID, created.Format(time.RFC3339Nano))
+	if err != nil {
+		return Event{}, fmt.Errorf("append audit event: %w", err)
+	}
+	event := Event{ID: id.String(), ProjectID: projectID, Action: metadata.Action, TargetType: metadata.TargetType, TargetID: metadata.TargetID, Outcome: metadata.Outcome, RequestID: metadata.RequestID, CreatedAt: created}
+	if actor != nil {
+		event.Actor = *actor
+		event.ActorPresent = true
+	}
+	return event, nil
+}
+
+func (r *Repository) ListProject(ctx context.Context, scope identity.ProjectScope, limit int) ([]Event, error) {
+	if !scope.Valid() {
+		return nil, fmt.Errorf("list project audit events: invalid project scope")
+	}
+	if !scope.HasPermission("audit.read") {
+		return nil, fmt.Errorf("list project audit events: permission denied")
+	}
+	return r.list(ctx, scope.ProjectID(), false, limit)
+}
+
+func (r *Repository) ListPlatform(ctx context.Context, scope identity.PlatformScope, limit int) ([]Event, error) {
+	if !scope.Valid() {
+		return nil, fmt.Errorf("list platform audit events: invalid platform scope")
+	}
+	return r.list(ctx, "", true, limit)
+}
+
+func (r *Repository) list(ctx context.Context, projectID string, platform bool, limit int) ([]Event, error) {
+	if r == nil || r.db == nil {
+		return nil, fmt.Errorf("list audit events: database is nil")
+	}
+	if limit < 1 || limit > maxListLimit {
+		return nil, fmt.Errorf("list audit events: limit must be between 1 and %d", maxListLimit)
+	}
+	query := `SELECT id, project_id, actor_type, actor_id, action, target_type, target_id, outcome, request_id, created_at
+		FROM audit_events WHERE project_id IS NULL ORDER BY created_at DESC, id DESC LIMIT ?`
+	args := []any{limit}
+	if !platform {
+		query = `SELECT id, project_id, actor_type, actor_id, action, target_type, target_id, outcome, request_id, created_at
+			FROM audit_events WHERE project_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`
+		args = []any{projectID, limit}
+	}
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list audit events: %w", err)
+	}
+	defer rows.Close()
+	events := make([]Event, 0)
+	for rows.Next() {
+		var event Event
+		var storedProject sql.NullString
+		var actorType, actorID, created string
+		var storedActorType, storedActorID sql.NullString
+		if err := rows.Scan(&event.ID, &storedProject, &storedActorType, &storedActorID, &event.Action, &event.TargetType, &event.TargetID, &event.Outcome, &event.RequestID, &created); err != nil {
+			return nil, fmt.Errorf("scan audit event: %w", err)
+		}
+		if storedProject.Valid {
+			event.ProjectID = storedProject.String
+		}
+		if storedActorType.Valid != storedActorID.Valid {
+			return nil, fmt.Errorf("scan audit actor: incomplete actor identity")
+		}
+		if storedActorType.Valid {
+			actorType, actorID = storedActorType.String, storedActorID.String
+			event.Actor, err = identity.NewPrincipal(actorID, identity.PrincipalType(actorType))
+			if err != nil {
+				return nil, fmt.Errorf("scan audit actor: %w", err)
+			}
+			event.ActorPresent = true
+		}
+		event.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
+		if err != nil {
+			return nil, fmt.Errorf("scan audit timestamp: %w", err)
+		}
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list audit events: %w", err)
+	}
+	return events, nil
+}
+
+func validateMetadata(metadata Metadata) error {
+	if !actionPattern.MatchString(metadata.Action) {
+		return fmt.Errorf("action must be a bounded lowercase identifier")
+	}
+	if !targetTypePattern.MatchString(metadata.TargetType) {
+		return fmt.Errorf("target type must be a bounded lowercase identifier")
+	}
+	if !targetIDPattern.MatchString(metadata.TargetID) {
+		return fmt.Errorf("target id must be a bounded opaque identifier")
+	}
+	if metadata.Outcome != "success" && metadata.Outcome != "denied" && metadata.Outcome != "failure" {
+		return fmt.Errorf("outcome must be success, denied, or failure")
+	}
+	requestID, err := uuid.Parse(metadata.RequestID)
+	if err != nil || requestID.String() != metadata.RequestID {
+		return fmt.Errorf("request id must be a canonical UUID")
+	}
+	return nil
+}
