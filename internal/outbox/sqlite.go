@@ -43,31 +43,40 @@ func (r *sqliteRepository) ListAfter(ctx context.Context, scope identity.Project
 }
 
 func (r *sqliteRepository) FindSequence(ctx context.Context, scope identity.ProjectScope, eventID string) (int64, error) {
-	if err := checkRead(scope); err != nil {
+	cursor, err := r.ResolveCursor(ctx, scope, eventID)
+	if err != nil {
 		return 0, err
 	}
+	return cursor.Sequence, nil
+}
+
+func (r *sqliteRepository) ResolveCursor(ctx context.Context, scope identity.ProjectScope, eventID string) (CursorResolution, error) {
+	if err := checkRead(scope); err != nil {
+		return CursorResolution{}, err
+	}
 	if !canonicalUUID(eventID) {
-		return 0, ErrNotFound
+		return CursorResolution{Kind: CursorExpiredOrUnknown}, ErrNotFound
 	}
 	var sequence int64
 	err := r.db.QueryRowContext(ctx, `SELECT sequence FROM outbox WHERE project_id=? AND event_id=?`, scope.ProjectID(), eventID).Scan(&sequence)
+	if err == nil {
+		return CursorResolution{Kind: CursorRetainedEvent, Sequence: sequence}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return CursorResolution{}, fmt.Errorf("find project outbox cursor: %w", err)
+	}
+	var collectionID, resourceID, eventType string
+	err = r.db.QueryRowContext(ctx, `SELECT sequence,collection_id,resource_id,event_type FROM outbox_cursor_alias WHERE project_id=? AND event_id=?`, scope.ProjectID(), eventID).Scan(&sequence, &collectionID, &resourceID, &eventType)
 	if errors.Is(err, sql.ErrNoRows) {
-		err = r.db.QueryRowContext(ctx, `SELECT sequence FROM outbox_cursor_alias WHERE project_id=? AND event_id=?`, scope.ProjectID(), eventID).Scan(&sequence)
-		if errors.Is(err, sql.ErrNoRows) {
-			err = r.db.QueryRowContext(ctx, `SELECT last_sequence FROM outbox_sequence WHERE project_id=? AND last_event_id=?`, scope.ProjectID(), eventID).Scan(&sequence)
-		}
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, ErrNotFound
-		}
-		if err != nil {
-			return 0, fmt.Errorf("find durable project outbox cursor: %w", err)
-		}
-		return sequence, nil
+		err = r.db.QueryRowContext(ctx, `SELECT last_sequence FROM outbox_sequence WHERE project_id=? AND last_event_id=?`, scope.ProjectID(), eventID).Scan(&sequence)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return CursorResolution{Kind: CursorExpiredOrUnknown}, ErrNotFound
 	}
 	if err != nil {
-		return 0, fmt.Errorf("find project outbox cursor: %w", err)
+		return CursorResolution{}, fmt.Errorf("find durable project outbox cursor: %w", err)
 	}
-	return sequence, nil
+	return CursorResolution{Kind: CursorWatermarkAlias, Sequence: sequence, CollectionID: collectionID, ResourceID: resourceID, EventType: EventType(eventType)}, nil
 }
 
 func (r *sqliteRepository) Watermark(ctx context.Context, scope identity.ProjectScope) (string, int64, bool, error) {
@@ -96,10 +105,15 @@ func (r *sqliteRepository) Watermark(ctx context.Context, scope identity.Project
 			return "", 0, false, fmt.Errorf("begin project retention cursor transaction: %w", err)
 		}
 		defer tx.Rollback()
+		var collectionID, resourceID, eventType string
+		metaErr := tx.QueryRowContext(ctx, `SELECT collection_id,resource_id,event_type FROM outbox WHERE project_id=? AND sequence=?`, scope.ProjectID(), sequence).Scan(&collectionID, &resourceID, &eventType)
+		if metaErr != nil && !errors.Is(metaErr, sql.ErrNoRows) {
+			return "", 0, false, fmt.Errorf("read retention cursor resource: %w", metaErr)
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE outbox_sequence SET last_event_id=? WHERE project_id=? AND last_event_id='' AND last_sequence=?`, generated.String(), scope.ProjectID(), sequence); err != nil {
 			return "", 0, false, fmt.Errorf("store project retention cursor: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO outbox_cursor_alias(project_id,event_id,sequence) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM outbox_sequence WHERE project_id=? AND last_event_id=?)`, scope.ProjectID(), generated.String(), sequence, scope.ProjectID(), generated.String()); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO outbox_cursor_alias(project_id,event_id,sequence,collection_id,resource_id,event_type) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM outbox_sequence WHERE project_id=? AND last_event_id=?)`, scope.ProjectID(), generated.String(), sequence, collectionID, resourceID, eventType, scope.ProjectID(), generated.String()); err != nil {
 			return "", 0, false, fmt.Errorf("index project retention cursor: %w", err)
 		}
 		if err := tx.Commit(); err != nil {
@@ -163,6 +177,15 @@ func (r *sqliteRepository) Prune(ctx context.Context, scope identity.ProjectScop
 	}
 	defer tx.Rollback()
 	cutoff := before.UTC().Format(timestampLayout)
+	var lastSequence int64
+	if err := tx.QueryRowContext(ctx, `SELECT last_sequence FROM outbox_sequence WHERE project_id=?`, scope.ProjectID()).Scan(&lastSequence); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("read project outbox sequence for retention watermark: %w", err)
+	}
+	var collectionID, resourceID, eventType string
+	metaErr := tx.QueryRowContext(ctx, `SELECT collection_id,resource_id,event_type FROM outbox WHERE project_id=? AND sequence=?`, scope.ProjectID(), lastSequence).Scan(&collectionID, &resourceID, &eventType)
+	if metaErr != nil && !errors.Is(metaErr, sql.ErrNoRows) {
+		return 0, fmt.Errorf("read retention cursor resource: %w", metaErr)
+	}
 	var through int64
 	if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM (
 		SELECT sequence FROM outbox WHERE project_id=? AND created_at < ? ORDER BY created_at, sequence LIMIT ?
@@ -180,12 +203,8 @@ func (r *sqliteRepository) Prune(ctx context.Context, scope identity.ProjectScop
 		return 0, fmt.Errorf("count pruned outbox events: %w", err)
 	}
 	if removed > 0 {
-		var lastSequence int64
-		if err := tx.QueryRowContext(ctx, `SELECT last_sequence FROM outbox_sequence WHERE project_id=?`, scope.ProjectID()).Scan(&lastSequence); err != nil {
-			return 0, fmt.Errorf("read project outbox sequence for retention watermark: %w", err)
-		}
 		var watermarkID string
-		aliasErr := tx.QueryRowContext(ctx, `SELECT event_id FROM outbox_cursor_alias WHERE project_id=? AND sequence=? ORDER BY rowid DESC LIMIT 1`, scope.ProjectID(), lastSequence).Scan(&watermarkID)
+		aliasErr := tx.QueryRowContext(ctx, `SELECT event_id,collection_id,resource_id,event_type FROM outbox_cursor_alias WHERE project_id=? AND sequence=? ORDER BY rowid DESC LIMIT 1`, scope.ProjectID(), lastSequence).Scan(&watermarkID, &collectionID, &resourceID, &eventType)
 		if errors.Is(aliasErr, sql.ErrNoRows) {
 			generated, err := uuid.NewRandom()
 			if err != nil {
@@ -195,18 +214,19 @@ func (r *sqliteRepository) Prune(ctx context.Context, scope identity.ProjectScop
 		} else if aliasErr != nil {
 			return 0, fmt.Errorf("read existing retention watermark: %w", aliasErr)
 		}
-		var retainedBeforeThrough bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM outbox WHERE project_id=? AND sequence<=?)`, scope.ProjectID(), through).Scan(&retainedBeforeThrough); err != nil {
+		var coverageThrough int64
+		if err := tx.QueryRowContext(ctx, `SELECT max(
+			coalesce((SELECT max(event.sequence-1) FROM outbox AS event
+				WHERE event.project_id=? AND event.sequence>1
+				  AND NOT EXISTS(SELECT 1 FROM outbox AS previous WHERE previous.project_id=event.project_id AND previous.sequence=event.sequence-1)), 0),
+			CASE WHEN EXISTS(SELECT 1 FROM outbox WHERE project_id=? AND sequence=?) THEN 0 ELSE ? END
+		)`, scope.ProjectID(), scope.ProjectID(), lastSequence, lastSequence).Scan(&coverageThrough); err != nil {
 			return 0, fmt.Errorf("check retained sequence gaps: %w", err)
-		}
-		coverageThrough := through
-		if retainedBeforeThrough {
-			coverageThrough = lastSequence
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE outbox_sequence SET pruned_through=max(pruned_through, ?), last_event_id=? WHERE project_id=?`, coverageThrough, watermarkID, scope.ProjectID()); err != nil {
 			return 0, fmt.Errorf("advance project retention watermark: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO outbox_cursor_alias(project_id,event_id,sequence) VALUES(?,?,?)`, scope.ProjectID(), watermarkID, lastSequence); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO outbox_cursor_alias(project_id,event_id,sequence,collection_id,resource_id,event_type) VALUES(?,?,?,?,?,?)`, scope.ProjectID(), watermarkID, lastSequence, collectionID, resourceID, eventType); err != nil {
 			return 0, fmt.Errorf("store retention watermark cursor: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM outbox_cursor_alias WHERE project_id=? AND rowid NOT IN (SELECT rowid FROM outbox_cursor_alias WHERE project_id=? ORDER BY sequence DESC,rowid DESC LIMIT 256)`, scope.ProjectID(), scope.ProjectID()); err != nil {

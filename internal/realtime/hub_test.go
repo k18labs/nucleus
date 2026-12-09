@@ -340,8 +340,8 @@ type failingCursorOutbox struct {
 	err error
 }
 
-func (r failingCursorOutbox) FindSequence(context.Context, identity.ProjectScope, string) (int64, error) {
-	return 0, r.err
+func (r failingCursorOutbox) ResolveCursor(context.Context, identity.ProjectScope, string) (outbox.CursorResolution, error) {
+	return outbox.CursorResolution{}, r.err
 }
 
 func TestSubscribeCursorStorageErrorFailsWithoutCreatingSubscription(t *testing.T) {
@@ -1142,19 +1142,24 @@ func TestRetentionBoundaryCursorResumesAfterAppendOnNewConnection(t *testing.T) 
 	if n, err := h.events.Prune(t.Context(), serviceScope, time.Now().Add(time.Hour), outbox.MaxPruneBatch); err != nil || n != 1 {
 		t.Fatalf("prune = %d %v", n, err)
 	}
-	watermark, seq, ok, err := h.events.Watermark(t.Context(), serviceScope)
-	if err != nil || !ok || seq != old.Sequence {
-		t.Fatalf("watermark %q %d %v %v", watermark, seq, ok, err)
+	firstClient := h.open(t)
+	if err := firstClient.SubscribeCursorRequest(t.Context(), "get-boundary", h.collection.ID, nil, nil, "boundary-request"); err != nil {
+		t.Fatal(err)
 	}
+	issued := readMessage(t, firstClient)
+	if issued.Type != "subscribed" || issued.EventID == "" || issued.Sequence != old.Sequence {
+		t.Fatalf("server did not issue the safe retention cursor: %+v", issued)
+	}
+	firstClient.Close()
 	newRecord := h.record(t, "new")
 	newEvent := h.append(t, newRecord, outbox.EventRecordCreated)
 	c := h.open(t)
-	if err := c.SubscribeCursorRequest(t.Context(), "resume-after-restart", h.collection.ID, &watermark, nil, "resume-request"); err != nil {
+	if err := c.SubscribeCursorRequest(t.Context(), "resume-after-restart", h.collection.ID, &issued.EventID, nil, "resume-request"); err != nil {
 		t.Fatalf("subscribe at durable boundary: %v", err)
 	}
 	initial := readMessage(t, c)
-	if initial.Type != "subscribed" || initial.Sequence != 0 || initial.EventID != "" {
-		t.Fatalf("boundary cursor response exposed unrelated watermark: %+v", initial)
+	if initial.Type != "subscribed" || initial.Sequence != issued.Sequence || initial.EventID != issued.EventID {
+		t.Fatalf("boundary cursor response did not preserve accepted alias: %+v", initial)
 	}
 	if err := h.hub.poll(t.Context()); err != nil {
 		t.Fatal(err)
@@ -1162,6 +1167,64 @@ func TestRetentionBoundaryCursorResumesAfterAppendOnNewConnection(t *testing.T) 
 	got := readMessage(t, c)
 	if got.EventID != newEvent.EventID || got.Sequence != newEvent.Sequence {
 		t.Fatalf("resumed event=%+v, want %+v", got, newEvent)
+	}
+	c.Close()
+}
+
+func TestQueuedEventBearingWatermarkRechecksCurrentPolicyBeforeWrite(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	record := h.record(t, "policy-revoked-before-write")
+	event := h.append(t, record, outbox.EventRecordCreated)
+	c := h.open(t)
+	if err := c.SubscribeCursorRequest(t.Context(), "queued-policy-marker", h.collection.ID, &event.EventID, nil, "queued-policy-request"); err != nil {
+		t.Fatal(err)
+	}
+	queued := readMessage(t, c)
+	if queued.EventID != event.EventID {
+		t.Fatalf("initial cursor marker=%+v", queued)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,resource_type,action,resource_id,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),'record','record.read',?,'deny','{"op":"true"}',1,?)`, h.scope.ProjectID(), record.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	wrote := false
+	valid, err := c.WriteMessageIfCurrentContext(t.Context(), queued, func() error { wrote = true; return nil })
+	if err != nil || valid || wrote {
+		t.Fatalf("queued marker survived policy revocation: valid=%v wrote=%v err=%v", valid, wrote, err)
+	}
+	c.Close()
+}
+
+func TestEventlessSubscribeDoesNotAdvanceConnectionOrderingFence(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	other, err := h.records.CreateCollection(t.Context(), h.scope, "fence-other", database.CollectionSchema{Fields: map[string]database.Field{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,collection_id,resource_type,action,effect,expression_json,version,created_at) VALUES(?,?,?,'record','record.read','allow','{"op":"true"}',1,?)`, h.scope.ProjectID(), uuid.NewString(), other.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	record := h.record(t, "fence-visible")
+	event := h.append(t, record, outbox.EventRecordCreated)
+	c := h.open(t)
+	if err := c.SubscribeCursorRequest(t.Context(), "foreign-eventless", other.ID, nil, nil, "foreign-eventless-request"); err != nil {
+		t.Fatal(err)
+	}
+	foreign := readMessage(t, c)
+	if foreign.EventID != "" || foreign.Sequence != 0 {
+		t.Fatalf("foreign watermark disclosed sequence: %+v", foreign)
+	}
+	c.mu.Lock()
+	fence := c.lastSequenceQueued
+	c.mu.Unlock()
+	if fence != 0 {
+		t.Fatalf("eventless subscribed frame advanced fence to %d", fence)
+	}
+	if err := c.SubscribeCursorRequest(t.Context(), "visible-event", h.collection.ID, &event.EventID, nil, "visible-event-request"); err != nil {
+		t.Fatal(err)
+	}
+	visible := readMessage(t, c)
+	if visible.EventID != event.EventID || visible.Sequence != event.Sequence || visible.Type != "subscribed" {
+		t.Fatalf("older authorized cursor was spuriously resynced: %+v", visible)
 	}
 	c.Close()
 }
@@ -1359,11 +1422,58 @@ func TestFilteredDeleteNeverExposesDeniedResourceCursor(t *testing.T) {
 	if err := h.hub.poll(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	marker := readMessage(t, c)
-	if marker.Type != "resync_required" || marker.EventID != "" || marker.Sequence != 0 {
-		t.Fatalf("filtered delete exposed denied row cursor: %+v", marker)
+	select {
+	case marker := <-c.messages:
+		t.Fatalf("denied filtered delete caused notification: %+v", marker)
+	case <-time.After(20 * time.Millisecond):
 	}
 	c.Close()
+}
+
+type pageBarrierOutbox struct {
+	*countingOutbox
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (r *pageBarrierOutbox) ListAfter(ctx context.Context, scope identity.ProjectScope, after int64, limit int) ([]outbox.Event, error) {
+	r.once.Do(func() { close(r.started); <-r.release })
+	return r.countingOutbox.ListAfter(ctx, scope, after, limit)
+}
+
+func TestRetentionBetweenCoverageAndReplayPageCannotSkipGap(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	c := h.open(t)
+	h.subscribe(t, c, "prune-page-race", "", nil)
+	r1 := h.record(t, "during-page-race")
+	first := h.append(t, r1, outbox.EventRecordCreated)
+	if _, err := h.f.db.ExecContext(t.Context(), `UPDATE outbox SET created_at=? WHERE event_id=?`, time.Now().Add(-48*time.Hour).UTC().Format(time.RFC3339Nano), first.EventID); err != nil {
+		t.Fatal(err)
+	}
+	barrier := &pageBarrierOutbox{countingOutbox: h.events, started: make(chan struct{}), release: make(chan struct{})}
+	h.hub.events = barrier
+	done := make(chan error, 1)
+	go func() { done <- h.hub.poll(t.Context()) }()
+	select {
+	case <-barrier.started:
+	case <-time.After(time.Second):
+		t.Fatal("poll did not reach replay page")
+	}
+	pruned := make(chan error, 1)
+	go func() { pruned <- h.hub.prune(t.Context()) }()
+	time.Sleep(30 * time.Millisecond)
+	close(barrier.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-pruned; err != nil {
+		t.Fatal(err)
+	}
+	msg := readMessage(t, c)
+	if msg.EventID != first.EventID || msg.Sequence != first.Sequence {
+		t.Fatalf("concurrent prune removed an event before replay delivered it: %+v, want %s/%d", msg, first.EventID, first.Sequence)
+	}
 }
 
 func TestHubRetriesTransientRecordAuthorizationFailureWithoutAdvancing(t *testing.T) {

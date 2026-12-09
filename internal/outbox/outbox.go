@@ -41,11 +41,28 @@ type Event struct {
 	CreatedAt    time.Time
 }
 
+type CursorKind uint8
+
+const (
+	CursorRetainedEvent CursorKind = iota + 1
+	CursorWatermarkAlias
+	CursorExpiredOrUnknown
+)
+
+type CursorResolution struct {
+	Kind         CursorKind
+	Sequence     int64
+	CollectionID string
+	ResourceID   string
+	EventType    EventType
+}
+
 // Repository exposes only project-scoped reads. Prune is maintenance-only
 // and bounded so retention cleanup cannot hold a long write transaction.
 type Repository interface {
 	ListAfter(ctx context.Context, scope identity.ProjectScope, afterSequence int64, limit int) ([]Event, error)
 	FindSequence(ctx context.Context, scope identity.ProjectScope, eventID string) (int64, error)
+	ResolveCursor(ctx context.Context, scope identity.ProjectScope, eventID string) (CursorResolution, error)
 	Latest(ctx context.Context, scope identity.ProjectScope) (Event, bool, error)
 	Watermark(ctx context.Context, scope identity.ProjectScope) (eventID string, sequence int64, ok bool, err error)
 	EarliestSequence(ctx context.Context, scope identity.ProjectScope) (int64, error)

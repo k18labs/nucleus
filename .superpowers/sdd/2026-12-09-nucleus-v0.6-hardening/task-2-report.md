@@ -195,3 +195,85 @@ git diff --check
 - Linux execution was not available in this Windows worktree.
 - Older synthetic watermark aliases fall out of the retained 256-entry window and then require resync. Current and recent watermarks survive append/prune/restart.
 - Retention continuation uses a 100 ms yield and a four-project step. An exceptionally large backlog takes multiple steps, while normal polling continues concurrently.
+
+## Independent re-review fix round 2
+
+### Findings and changes
+
+- Serialized hub replay polls against the retention worker with a read/write guard. A prune cannot commit between the poll's coverage read and replay-page materialization/advance. The page-barrier regression first failed by delivering sequence 3 after sequence 2 was removed; it passes with the guard.
+- Filtered deletes now inspect the actual resource authorization result. A denied row advances silently and emits no event ID or eventless notification. Its regression first failed because the old code emitted `resync_required` for the denied delete.
+- Added typed cursor resolution for retained event IDs, synthetic boundary aliases, and expired/unknown IDs (with storage failures returned separately). Synthetic aliases carry the head event's collection/resource/type when that information exists. A matching alias is authorized against that event; an alias without resource metadata requires collection resync authorization and is never echoed. Public subscribe now returns a usable authorized alias and the regression reconnects using the token received on the wire after append.
+- Migration 0015 preserves legacy schema-14 cursor IDs as aliases, includes available head resource metadata, and sets the retention floor to the highest missing sequence. Prune uses the same highest-gap calculation. Thus a retained contiguous suffix remains replayable while any higher missing sequence requires resync. Migration 0014 remains byte-identical to the baseline.
+- Queued ordinary `subscribed` and `resync_required` frames recheck current identity and event or collection authorization immediately before admission. Connection ordering fences advance only when an authorized sequence is queued. Replay ordering compares and enqueues under one connection lock; eventless subscribe frames do not advance the fence.
+
+### Test-first red evidence
+
+Before the relevant fixes, the deterministic prune/page and denied-delete tests failed:
+
+```text
+go test ./internal/realtime -run 'TestRetentionBetweenCoverageAndReplayPageCannotSkipGap|TestFilteredDeleteNeverExposesDeniedResourceCursor' -count=1
+--- FAIL: TestFilteredDeleteNeverExposesDeniedResourceCursor
+    hub_test.go:1364: denied filtered delete caused notification: {Type:resync_required ... EventID: Sequence:0 ...}
+--- FAIL: TestRetentionBetweenCoverageAndReplayPageCannotSkipGap
+    hub_test.go:1413: post-prune replay did not issue safe resync: {Type:record.created ... Sequence:3 ...}
+FAIL
+```
+
+### Verification
+
+```text
+go test ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database -count=1
+ok   github.com/k18labs/nucleus/internal/realtime 2.274s
+ok   github.com/k18labs/nucleus/internal/outbox 0.690s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 0.565s
+ok   github.com/k18labs/nucleus/internal/database 0.706s
+
+go test ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+ok   github.com/k18labs/nucleus/internal/realtime 2.387s
+ok   github.com/k18labs/nucleus/internal/outbox (cached)
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 0.617s
+ok   github.com/k18labs/nucleus/internal/database (cached)
+ok   github.com/k18labs/nucleus/internal/core (cached)
+
+go vet ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+(exit 0; no output)
+
+git diff --check
+(exit 0; only LF-to-CRLF working-copy notices)
+```
+
+The final race run uses `-count=1`:
+
+```text
+go test -race -count=1 ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+ok   github.com/k18labs/nucleus/internal/realtime 24.917s
+ok   github.com/k18labs/nucleus/internal/outbox 10.119s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 8.851s
+ok   github.com/k18labs/nucleus/internal/database 10.828s
+ok   github.com/k18labs/nucleus/internal/core 93.701s
+```
+
+After adding the explicit expired/unknown cursor status, the affected packages were rerun uncached:
+
+```text
+go test -race -count=1 ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database
+ok   github.com/k18labs/nucleus/internal/realtime 22.883s
+ok   github.com/k18labs/nucleus/internal/outbox 8.938s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 7.998s
+ok   github.com/k18labs/nucleus/internal/database 9.770s
+
+go test -race -count=1 ./internal/core
+ok   github.com/k18labs/nucleus/internal/core 89.698s
+
+go test -race ./internal/realtime -run 'TestRetentionBetweenCoverageAndReplayPageCannotSkipGap|TestFilteredDeleteNeverExposesDeniedResourceCursor|TestQueuedEventBearingWatermarkRechecksCurrentPolicyBeforeWrite|TestEventlessSubscribeDoesNotAdvanceConnectionOrderingFence|TestRetentionBoundaryCursorResumesAfterAppendOnNewConnection' -count=5
+ok   github.com/k18labs/nucleus/internal/realtime 7.565s
+
+Migration 0014 baseline hash comparison:
+git rev-parse 1db099b:internal/persistence/sqlite/migrations/0014_realtime_retention_watermark.sql
+80f5e4e44b471a88d097d786416bda4964b94012
+git rev-parse HEAD:internal/persistence/sqlite/migrations/0014_realtime_retention_watermark.sql
+80f5e4e44b471a88d097d786416bda4964b94012
+
+git diff --check
+(exit 0; only LF-to-CRLF working-copy notices)
+```

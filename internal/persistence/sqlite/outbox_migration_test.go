@@ -126,6 +126,20 @@ func TestRealtimeRetentionMigrationRecoversPartiallyPrunedSchema13(t *testing.T)
 	if _, err := db.Exec(`INSERT INTO projects(id,slug,name,status,created_at) VALUES('missing-head','missing-head','Missing Head','active','2026-12-09T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`INSERT INTO projects(id,slug,name,status,created_at) VALUES('suffix','suffix','Suffix','active','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO collections(project_id,id,name,schema_json,schema_version,created_at) VALUES('suffix','items','items','{"fields":{}}',1,'2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO outbox_sequence(project_id,last_sequence) VALUES('suffix',5)`); err != nil {
+		t.Fatal(err)
+	}
+	for sequence, eventID := range map[int]string{3: "a2c3cfd9-8abd-4c60-b3ed-d5dcb8c41f3e", 4: "b2c3cfd9-8abd-4c60-b3ed-d5dcb8c41f3e", 5: "c2c3cfd9-8abd-4c60-b3ed-d5dcb8c41f3e"} {
+		if _, err := db.Exec(`INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES('suffix',?,?,'record.created','items','r',1,'2026-12-09T00:00:00Z')`, sequence, eventID); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := db.Exec(`INSERT INTO collections(project_id,id,name,schema_json,schema_version,created_at) VALUES('missing-head','items','items','{"fields":{}}',1,'2026-12-09T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
@@ -153,8 +167,14 @@ func TestRealtimeRetentionMigrationRecoversPartiallyPrunedSchema13(t *testing.T)
 	if err := db.QueryRow(`SELECT pruned_through FROM outbox_sequence WHERE project_id='partial'`).Scan(&pruned); err != nil {
 		t.Fatal(err)
 	}
-	if pruned != 5 {
-		t.Fatalf("partially pruned history watermark = %d, want 5", pruned)
+	if pruned != 4 {
+		t.Fatalf("partially pruned history watermark = %d, want 4 (highest gap)", pruned)
+	}
+	if err := db.QueryRow(`SELECT pruned_through FROM outbox_sequence WHERE project_id='suffix'`).Scan(&pruned); err != nil {
+		t.Fatal(err)
+	}
+	if pruned != 2 {
+		t.Fatalf("contiguous suffix floor=%d, want highest missing sequence 2", pruned)
 	}
 	scope, err := identity.NewServiceScope("migration-test", "legacy")
 	if err != nil {
@@ -237,10 +257,37 @@ func TestRealtimeRetentionCorrectionUpgradesAppliedSchema14(t *testing.T) {
 	if err := migrate(context.Background(), db, oldFS); err != nil {
 		t.Fatalf("create schema-14 baseline: %v", err)
 	}
+	if _, err := db.Exec(`INSERT INTO projects(id,slug,name,status,created_at) VALUES('schema14','schema14','Schema 14','active','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO collections(project_id,id,name,schema_json,schema_version,created_at) VALUES('schema14','items','items','{"fields":{}}',1,'2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	legacyCursor := "7a3bb17b-9261-4fef-bf5f-8f2e86191dc0"
+	if _, err := db.Exec(`INSERT INTO outbox_sequence(project_id,last_sequence,last_event_id) VALUES('schema14',5,?)`, legacyCursor); err != nil {
+		t.Fatal(err)
+	}
+	for sequence, eventID := range map[int]string{3: "a1c3cfd9-8abd-4c60-b3ed-d5dcb8c41f3e", 4: "b1c3cfd9-8abd-4c60-b3ed-d5dcb8c41f3e", 5: "c1c3cfd9-8abd-4c60-b3ed-d5dcb8c41f3e"} {
+		if _, err := db.Exec(`INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES('schema14',?,?,'record.created','items','r',1,'2026-12-09T00:00:00Z')`, sequence, eventID); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := Migrate(context.Background(), db); err != nil {
 		t.Fatalf("upgrade already-applied schema 14: %v", err)
 	}
 	if err := CheckMigrations(context.Background(), db); err != nil {
 		t.Fatalf("check upgraded catalog: %v", err)
+	}
+	var floor int64
+	if err := db.QueryRow(`SELECT pruned_through FROM outbox_sequence WHERE project_id='schema14'`).Scan(&floor); err != nil || floor != 2 {
+		t.Fatalf("schema-14 contiguous suffix floor=%d err=%v, want 2", floor, err)
+	}
+	scope, err := identity.NewServiceScope("schema14-test", "schema14")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := outbox.NewSQLiteRepository(db)
+	if sequence, err := repo.FindSequence(context.Background(), scope, legacyCursor); err != nil || sequence != 5 {
+		t.Fatalf("preserved schema-14 synthetic cursor=%d err=%v", sequence, err)
 	}
 }
