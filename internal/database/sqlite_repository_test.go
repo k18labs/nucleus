@@ -1,0 +1,288 @@
+package database
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/sqlite"
+)
+
+func setupRepository(t *testing.T) (*sql.DB, Repository, identity.ProjectScope, identity.ProjectScope) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "nucleus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := sqlite.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	principal, err := identity.NewPrincipal("principal", identity.PrincipalOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopes := make([]identity.ProjectScope, 0, 2)
+	for _, projectID := range []string{"project-a", "project-b"} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO projects(id, slug, name, status, created_at) VALUES (?, ?, ?, 'active', '2026-12-09T00:00:00Z')`,
+			projectID, projectID, projectID); err != nil {
+			t.Fatal(err)
+		}
+		scope, err := identity.NewProjectScope(principal, projectID, "role", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scopes = append(scopes, scope)
+	}
+	return db, NewSQLiteRepository(db), scopes[0], scopes[1]
+}
+
+func createTestCollection(t *testing.T, repo Repository, scope identity.ProjectScope, name string, fields map[string]Field) Collection {
+	t.Helper()
+	if fields == nil {
+		fields = map[string]Field{}
+	}
+	result, err := repo.CreateCollection(context.Background(), scope, name, CollectionSchema{Fields: fields})
+	if err != nil {
+		t.Fatalf("CreateCollection(%q): %v", name, err)
+	}
+	id, err := uuid.Parse(result.ID)
+	if err != nil || id.String() != result.ID || id.Version() != 4 || result.SchemaVersion != 1 || result.ProjectID != scope.ProjectID() || result.CreatedAt.Location() != time.UTC {
+		t.Fatalf("unexpected collection metadata %+v", result)
+	}
+	return result
+}
+
+func TestCollectionsAreUniqueWithinProject(t *testing.T) {
+	_, repo, a, b := setupRepository(t)
+	ctx := context.Background()
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := repo.CreateCollection(ctx, a, "tasks", CollectionSchema{Fields: map[string]Field{}})
+			errs <- err
+		}()
+	}
+	var successes, conflicts int
+	for range 2 {
+		switch err := <-errs; {
+		case err == nil:
+			successes++
+		case errors.Is(err, ErrConflict):
+			conflicts++
+		default:
+			t.Fatalf("CreateCollection: %v", err)
+		}
+	}
+	if successes != 1 || conflicts != 1 {
+		t.Fatalf("got %d successful creates and %d conflicts, want one each", successes, conflicts)
+	}
+	foreign := createTestCollection(t, repo, b, "tasks", nil)
+	if _, err := repo.GetCollection(ctx, a, foreign.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetCollection of another project: %v", err)
+	}
+	collections, err := repo.ListCollections(ctx, a, 200)
+	if err != nil || len(collections) != 1 || collections[0].ProjectID != a.ProjectID() {
+		t.Fatalf("ListCollections = %+v, %v", collections, err)
+	}
+	if _, err := repo.ListCollections(ctx, a, 201); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("ListCollections with excessive limit: %v", err)
+	}
+	if _, err := repo.GetCollection(ctx, identity.ProjectScope{}, foreign.ID); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("GetCollection with empty scope: %v", err)
+	}
+}
+
+func TestRecordsAreScopedAndUpdatedAtExpectedVersion(t *testing.T) {
+	_, repo, a, b := setupRepository(t)
+	ctx := context.Background()
+	fields := map[string]Field{"title": {Type: FieldType("string"), Required: true}}
+	collection := createTestCollection(t, repo, a, "tasks", fields)
+	other := createTestCollection(t, repo, a, "other", fields)
+	initial := map[string]json.RawMessage{"title": json.RawMessage(`"first"`)}
+	if _, err := repo.CreateRecord(ctx, b, collection.ID, initial); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign CreateRecord: %v", err)
+	}
+	if _, err := repo.CreateRecord(ctx, a, collection.ID, map[string]json.RawMessage{"title": json.RawMessage(`true`)}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("wrong-type CreateRecord: %v", err)
+	}
+	record, err := repo.CreateRecord(ctx, a, collection.ID, initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := uuid.Parse(record.ID)
+	if err != nil || id.String() != record.ID || id.Version() != 4 || record.Version != 1 || record.ProjectID != a.ProjectID() || record.CollectionID != collection.ID ||
+		record.CreatedAt.Location() != time.UTC || !record.CreatedAt.Equal(record.UpdatedAt) {
+		t.Fatalf("unexpected record metadata %+v", record)
+	}
+	if _, err := repo.GetRecord(ctx, b, collection.ID, record.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign GetRecord: %v", err)
+	}
+	if _, err := repo.GetRecord(ctx, a, other.ID, record.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetRecord in wrong collection: %v", err)
+	}
+	if _, err := repo.UpdateRecord(ctx, b, collection.ID, record.ID, 1, initial); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign UpdateRecord: %v", err)
+	}
+	if err := repo.DeleteRecord(ctx, b, collection.ID, record.ID, 1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign DeleteRecord: %v", err)
+	}
+
+	errs := make(chan error, 2)
+	for _, title := range []string{`"second"`, `"third"`} {
+		go func() {
+			_, err := repo.UpdateRecord(ctx, a, collection.ID, record.ID, 1, map[string]json.RawMessage{"title": json.RawMessage(title)})
+			errs <- err
+		}()
+	}
+	var successes, conflicts int
+	for range 2 {
+		switch err := <-errs; {
+		case err == nil:
+			successes++
+		case errors.Is(err, ErrConflict):
+			conflicts++
+		default:
+			t.Fatalf("UpdateRecord: %v", err)
+		}
+	}
+	if successes != 1 || conflicts != 1 {
+		t.Fatalf("got %d successful updates and %d conflicts, want one each", successes, conflicts)
+	}
+	if err := repo.DeleteRecord(ctx, a, collection.ID, record.ID, 1); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale DeleteRecord: %v", err)
+	}
+	if err := repo.DeleteRecord(ctx, a, collection.ID, record.ID, 0); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("zero-version DeleteRecord: %v", err)
+	}
+	got, err := repo.GetRecord(ctx, a, collection.ID, record.ID)
+	title := string(got.Data["title"])
+	if err != nil || got.Version != 2 || (title != `"second"` && title != `"third"`) || !got.CreatedAt.Equal(record.CreatedAt) || got.UpdatedAt.Before(record.UpdatedAt) {
+		t.Fatalf("GetRecord = %+v, %v", got, err)
+	}
+	if err := repo.DeleteRecord(ctx, a, collection.ID, record.ID, 2); err != nil {
+		t.Fatalf("DeleteRecord: %v", err)
+	}
+	if _, err := repo.GetRecord(ctx, a, collection.ID, record.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted GetRecord: %v", err)
+	}
+}
+
+func TestRecordCandidatesUseTimestampAndIDKeyset(t *testing.T) {
+	db, repo, a, b := setupRepository(t)
+	ctx := context.Background()
+	collection := createTestCollection(t, repo, a, "tasks", nil)
+	foreign := createTestCollection(t, repo, b, "tasks", nil)
+	wrongCollection := createTestCollection(t, repo, a, "other", nil)
+	for _, row := range []struct{ project, collection, id, time string }{
+		{a.ProjectID(), collection.ID, "b", "2026-12-09T00:00:00.000000000Z"},
+		{a.ProjectID(), collection.ID, "a", "2026-12-09T00:00:00.000000000Z"},
+		{a.ProjectID(), collection.ID, "c", "2026-12-09T00:00:00.000000001Z"},
+		{a.ProjectID(), wrongCollection.ID, "wrong-collection", "2026-12-09T00:00:00.000000001Z"},
+		{b.ProjectID(), foreign.ID, "other-project", "2026-12-09T00:00:00.000000001Z"},
+	} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO records(project_id, collection_id, id, data_json, version, created_at, updated_at) VALUES (?, ?, ?, '{}', 1, ?, ?)`,
+			row.project, row.collection, row.id, row.time, row.time); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, more, err := repo.ListRecordCandidates(ctx, a, collection.ID, time.Time{}, "", 1)
+	if err != nil || !more || len(items) != 1 || items[0].ID != "a" {
+		t.Fatalf("first candidate page = %+v, %v, %v", items, more, err)
+	}
+	items, more, err = repo.ListRecordCandidates(ctx, a, collection.ID, items[0].CreatedAt, items[0].ID, 2)
+	if err != nil || more || len(items) != 2 || items[0].ID != "b" || items[1].ID != "c" {
+		t.Fatalf("last candidate page = %+v, %v, %v", items, more, err)
+	}
+	items, more, err = repo.ListRecordCandidates(ctx, a, collection.ID, items[1].CreatedAt, items[1].ID, 1)
+	if err != nil || more || len(items) != 0 {
+		t.Fatalf("empty candidate page = %+v, %v, %v", items, more, err)
+	}
+	if _, _, err := repo.ListRecordCandidates(ctx, b, collection.ID, time.Time{}, "", 1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign ListRecordCandidates: %v", err)
+	}
+	if _, _, err := repo.ListRecordCandidates(ctx, a, collection.ID, time.Time{}, "", 201); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unbounded ListRecordCandidates: %v", err)
+	}
+}
+
+func TestRecordReferencesAreScopedAndUpdatedAtomically(t *testing.T) {
+	db, repo, a, b := setupRepository(t)
+	ctx := context.Background()
+	targetCollection := createTestCollection(t, repo, a, "targets", nil)
+	wrongCollection := createTestCollection(t, repo, a, "other", nil)
+	foreignCollection := createTestCollection(t, repo, b, "targets", nil)
+	sourceSchema := CollectionSchema{Fields: map[string]Field{"target": {Type: FieldType("reference"), ReferenceCollection: targetCollection.ID}}}
+	source, err := repo.CreateCollection(ctx, a, "sources", sourceSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CreateCollection(ctx, b, "sources", sourceSchema); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("collection with foreign reference schema: %v", err)
+	}
+
+	target, err := repo.CreateRecord(ctx, a, targetCollection.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong, err := repo.CreateRecord(ctx, a, wrongCollection.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := repo.CreateRecord(ctx, b, foreignCollection.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reference := func(id string) map[string]json.RawMessage {
+		return map[string]json.RawMessage{"target": json.RawMessage(`"` + id + `"`)}
+	}
+	for _, id := range []string{wrong.ID, foreign.ID, "4487b5cb-4141-4ce2-8026-02f44db42575"} {
+		if _, err := repo.CreateRecord(ctx, a, source.ID, reference(id)); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("creation with invalid reference: %v", err)
+		}
+	}
+	record, err := repo.CreateRecord(ctx, a, source.ID, reference(target.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.UpdateRecord(ctx, a, source.ID, record.ID, 1, reference(foreign.ID)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("update with foreign reference: %v", err)
+	}
+	got, err := repo.GetRecord(ctx, a, source.ID, record.ID)
+	if err != nil || got.Version != 1 || string(got.Data["target"]) != `"`+target.ID+`"` {
+		t.Fatalf("failed update changed record = %+v, %v", got, err)
+	}
+	items, _, err := repo.ListRecordCandidates(ctx, a, source.ID, time.Time{}, "", 200)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("failed inserts left records = %+v, %v", items, err)
+	}
+	if err := repo.DeleteRecord(ctx, a, targetCollection.ID, target.ID, 1); !errors.Is(err, ErrConflict) {
+		t.Fatalf("delete with incoming references: %v", err)
+	}
+	if _, err := repo.UpdateRecord(ctx, a, source.ID, record.ID, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.DeleteRecord(ctx, a, targetCollection.ID, target.ID, 1); err != nil {
+		t.Fatalf("delete target after reference removal: %v", err)
+	}
+	remainingTarget, err := repo.CreateRecord(ctx, a, targetCollection.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.UpdateRecord(ctx, a, source.ID, record.ID, 2, reference(remainingTarget.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, a.ProjectID()); err != nil {
+		t.Fatalf("project cascade with same-project references: %v", err)
+	}
+	if _, err := repo.GetRecord(ctx, b, foreignCollection.ID, foreign.ID); err != nil {
+		t.Fatalf("project cascade touched different project: %v", err)
+	}
+}

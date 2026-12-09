@@ -1,0 +1,431 @@
+package database
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/k18labs/nucleus/internal/identity"
+	sqlitedriver "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
+)
+
+const (
+	// Fixed width keeps timestamps ordered correctly at second boundaries.
+	sqliteTimestampLayout = "2006-01-02T15:04:05.000000000Z"
+	collectionColumns     = "id, project_id, name, schema_json, schema_version, created_at"
+	recordColumns         = "id, project_id, collection_id, data_json, version, created_at, updated_at"
+)
+
+type sqliteRepository struct {
+	db *sql.DB
+}
+
+func NewSQLiteRepository(db *sql.DB) Repository {
+	return &sqliteRepository{db: db}
+}
+
+func (r *sqliteRepository) CreateCollection(ctx context.Context, scope identity.ProjectScope, name string, schema CollectionSchema) (Collection, error) {
+	if err := r.checkScope(scope); err != nil {
+		return Collection{}, err
+	}
+	if name == "" || name != strings.TrimSpace(name) || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 100 || strings.IndexByte(name, 0) >= 0 {
+		return Collection{}, fmt.Errorf("%w: collection name must contain 1–100 trimmed Unicode characters", ErrInvalid)
+	}
+	encoded, err := encodeCollectionSchema(schema)
+	if err != nil {
+		return Collection{}, err
+	}
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return Collection{}, fmt.Errorf("generate collection ID: %w", err)
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Collection{}, fmt.Errorf("begin collection creation: %w", err)
+	}
+	defer tx.Rollback()
+
+	row := tx.QueryRowContext(ctx, `INSERT INTO collections (id, project_id, name, schema_json, schema_version, created_at)
+		VALUES (?, ?, ?, ?, 1, ?)
+		ON CONFLICT(project_id, name) DO NOTHING
+		RETURNING `+collectionColumns, id.String(), scope.ProjectID(), name, string(encoded), sqliteTimestamp(time.Now()))
+	collection, err := scanCollection(row)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return Collection{}, fmt.Errorf("%w: collection name already exists", ErrConflict)
+	case isForeignKeyViolation(err):
+		return Collection{}, ErrNotFound
+	case err != nil:
+		return Collection{}, err
+	}
+
+	checked := make(map[string]bool)
+	for _, field := range collection.Schema.Fields {
+		if field.Type != FieldTypeReference || checked[field.ReferenceCollection] {
+			continue
+		}
+		var present int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM collections WHERE project_id = ? AND id = ?`,
+			scope.ProjectID(), field.ReferenceCollection).Scan(&present)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Collection{}, fmt.Errorf("%w: reference collection does not exist in the project", ErrInvalid)
+		}
+		if err != nil {
+			return Collection{}, fmt.Errorf("read reference collection: %w", err)
+		}
+		checked[field.ReferenceCollection] = true
+	}
+	if err := tx.Commit(); err != nil {
+		return Collection{}, fmt.Errorf("commit collection creation: %w", err)
+	}
+	return collection, nil
+}
+
+func (r *sqliteRepository) ListCollections(ctx context.Context, scope identity.ProjectScope, limit int) ([]Collection, error) {
+	if err := r.checkScope(scope); err != nil {
+		return nil, err
+	}
+	if err := checkListLimit(limit); err != nil {
+		return nil, err
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT `+collectionColumns+` FROM collections
+		WHERE project_id = ? ORDER BY created_at, id LIMIT ?`, scope.ProjectID(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list collections: %w", err)
+	}
+	defer rows.Close()
+	collections := make([]Collection, 0)
+	for rows.Next() {
+		collection, err := scanCollection(rows)
+		if err != nil {
+			return nil, err
+		}
+		collections = append(collections, collection)
+	}
+	return collections, rows.Err()
+}
+
+func (r *sqliteRepository) GetCollection(ctx context.Context, scope identity.ProjectScope, collectionID string) (Collection, error) {
+	if err := r.checkScope(scope); err != nil {
+		return Collection{}, err
+	}
+	collection, err := scanCollection(r.db.QueryRowContext(ctx, `SELECT `+collectionColumns+`
+		FROM collections WHERE project_id = ? AND id = ?`, scope.ProjectID(), collectionID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Collection{}, ErrNotFound
+	}
+	return collection, err
+}
+
+func (r *sqliteRepository) CreateRecord(ctx context.Context, scope identity.ProjectScope, collectionID string, data map[string]json.RawMessage) (Record, error) {
+	collection, err := r.GetCollection(ctx, scope, collectionID)
+	if err != nil {
+		return Record{}, err
+	}
+	normalized, encoded, err := prepareRecordData(collection.Schema, data)
+	if err != nil {
+		return Record{}, err
+	}
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return Record{}, fmt.Errorf("generate record ID: %w", err)
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Record{}, fmt.Errorf("begin record creation: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := sqliteTimestamp(time.Now())
+	// The transaction begins with a write to avoid upgrading a read snapshot
+	// under contention. Recheck the schema version read before the write.
+	row := tx.QueryRowContext(ctx, `INSERT INTO records (id, project_id, collection_id, data_json, version, created_at, updated_at)
+		SELECT ?, project_id, id, ?, 1, ?, ? FROM collections
+		WHERE project_id = ? AND id = ? AND schema_version = ?
+		RETURNING `+recordColumns, id.String(), string(encoded), now, now, scope.ProjectID(), collectionID, collection.SchemaVersion)
+	record, err := scanRecord(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Record{}, mutationMiss(tx.QueryRowContext(ctx, `SELECT 1 FROM collections WHERE project_id = ? AND id = ?`,
+			scope.ProjectID(), collectionID))
+	}
+	if err != nil {
+		return Record{}, err
+	}
+	if err := insertRecordReferences(ctx, tx, record, collection.Schema, normalized); err != nil {
+		return Record{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Record{}, fmt.Errorf("commit record creation: %w", err)
+	}
+	return record, nil
+}
+
+func (r *sqliteRepository) GetRecord(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string) (Record, error) {
+	if err := r.checkScope(scope); err != nil {
+		return Record{}, err
+	}
+	record, err := scanRecord(r.db.QueryRowContext(ctx, `SELECT `+recordColumns+`
+		FROM records WHERE project_id = ? AND collection_id = ? AND id = ?`, scope.ProjectID(), collectionID, recordID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Record{}, ErrNotFound
+	}
+	return record, err
+}
+
+func (r *sqliteRepository) ListRecordCandidates(ctx context.Context, scope identity.ProjectScope, collectionID string, afterCreatedAt time.Time, afterID string, limit int) ([]Record, bool, error) {
+	if err := r.checkScope(scope); err != nil {
+		return nil, false, err
+	}
+	if err := checkListLimit(limit); err != nil {
+		return nil, false, err
+	}
+	if afterCreatedAt.IsZero() != (afterID == "") {
+		return nil, false, fmt.Errorf("%w: incomplete record cursor", ErrInvalid)
+	}
+
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, false, fmt.Errorf("begin record listing: %w", err)
+	}
+	defer tx.Rollback()
+
+	var present int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM collections WHERE project_id = ? AND id = ?`,
+		scope.ProjectID(), collectionID).Scan(&present)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, ErrNotFound
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read collection for record listing: %w", err)
+	}
+
+	afterTime := ""
+	if !afterCreatedAt.IsZero() {
+		afterTime = sqliteTimestamp(afterCreatedAt)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+recordColumns+` FROM records
+		WHERE project_id = ? AND collection_id = ? AND (created_at, id) > (?, ?)
+		ORDER BY created_at, id LIMIT ?`, scope.ProjectID(), collectionID, afterTime, afterID, limit+1)
+	if err != nil {
+		return nil, false, fmt.Errorf("list record candidates: %w", err)
+	}
+	defer rows.Close()
+
+	records := make([]Record, 0, limit)
+	for rows.Next() {
+		if len(records) == limit {
+			return records, true, nil
+		}
+		record, err := scanRecord(rows)
+		if err != nil {
+			return nil, false, err
+		}
+		records = append(records, record)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("read record candidates: %w", err)
+	}
+	return records, false, nil
+}
+
+func (r *sqliteRepository) UpdateRecord(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string, expectedVersion int64, data map[string]json.RawMessage) (Record, error) {
+	if expectedVersion < 1 {
+		return Record{}, fmt.Errorf("%w: expected record version must be positive", ErrInvalid)
+	}
+	collection, err := r.GetCollection(ctx, scope, collectionID)
+	if err != nil {
+		return Record{}, err
+	}
+	normalized, encoded, err := prepareRecordData(collection.Schema, data)
+	if err != nil {
+		return Record{}, err
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Record{}, fmt.Errorf("begin record update: %w", err)
+	}
+	defer tx.Rollback()
+
+	row := tx.QueryRowContext(ctx, `UPDATE records
+		SET data_json = ?, updated_at = max(updated_at, ?), version = version + 1
+		WHERE project_id = ? AND collection_id = ? AND id = ? AND version = ?
+			AND version < 9223372036854775807 AND EXISTS (
+				SELECT 1 FROM collections AS c
+				WHERE c.project_id = records.project_id AND c.id = records.collection_id AND c.schema_version = ?
+			)
+		RETURNING `+recordColumns, string(encoded), sqliteTimestamp(time.Now()), scope.ProjectID(), collectionID, recordID, expectedVersion, collection.SchemaVersion)
+	record, err := scanRecord(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Record{}, missingRecordMutation(ctx, tx, scope, collectionID, recordID)
+	}
+	if err != nil {
+		return Record{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM record_references WHERE project_id = ? AND source_id = ?`, scope.ProjectID(), recordID); err != nil {
+		return Record{}, fmt.Errorf("replace record references: %w", err)
+	}
+	if err := insertRecordReferences(ctx, tx, record, collection.Schema, normalized); err != nil {
+		return Record{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Record{}, fmt.Errorf("commit record update: %w", err)
+	}
+	return record, nil
+}
+
+func (r *sqliteRepository) DeleteRecord(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string, expectedVersion int64) error {
+	if err := r.checkScope(scope); err != nil {
+		return err
+	}
+	if expectedVersion < 1 {
+		return fmt.Errorf("%w: expected record version must be positive", ErrInvalid)
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin record deletion: %w", err)
+	}
+	defer tx.Rollback()
+
+	result, err := tx.ExecContext(ctx, `DELETE FROM records
+		WHERE project_id = ? AND collection_id = ? AND id = ? AND version = ?`, scope.ProjectID(), collectionID, recordID, expectedVersion)
+	if isForeignKeyViolation(err) {
+		return fmt.Errorf("%w: record is still referenced", ErrConflict)
+	}
+	if err != nil {
+		return fmt.Errorf("delete record: %w", err)
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("read record deletion result: %w", err)
+	}
+	if deleted == 0 {
+		return missingRecordMutation(ctx, tx, scope, collectionID, recordID)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit record deletion: %w", err)
+	}
+	return nil
+}
+
+func insertRecordReferences(ctx context.Context, tx *sql.Tx, record Record, schema CollectionSchema, normalized map[string]json.RawMessage) error {
+	for name, raw := range normalized {
+		field := schema.Fields[name]
+		if field.Type != FieldTypeReference || bytes.Equal(raw, []byte("null")) {
+			continue
+		}
+		var targetID string
+		if err := json.Unmarshal(raw, &targetID); err != nil {
+			return fmt.Errorf("decode normalized reference: %w", err)
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO record_references (project_id, source_id, field_name, target_collection_id, target_id)
+			VALUES (?, ?, ?, ?, ?)`, record.ProjectID, record.ID, name, field.ReferenceCollection, targetID)
+		if isForeignKeyViolation(err) {
+			return fmt.Errorf("%w: field %q does not reference a record in the target collection", ErrInvalid, name)
+		}
+		if err != nil {
+			return fmt.Errorf("insert record reference: %w", err)
+		}
+	}
+	return nil
+}
+
+func missingRecordMutation(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope, collectionID, recordID string) error {
+	return mutationMiss(tx.QueryRowContext(ctx, `SELECT 1 FROM records
+		WHERE project_id = ? AND collection_id = ? AND id = ?`, scope.ProjectID(), collectionID, recordID))
+}
+
+func mutationMiss(row *sql.Row) error {
+	var present int
+	err := row.Scan(&present)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrNotFound
+	case err != nil:
+		return fmt.Errorf("read mutation target: %w", err)
+	default:
+		return ErrConflict
+	}
+}
+
+type rowScanner interface {
+	Scan(...any) error
+}
+
+func scanCollection(row rowScanner) (Collection, error) {
+	var collection Collection
+	var raw []byte
+	var created string
+	if err := row.Scan(&collection.ID, &collection.ProjectID, &collection.Name, &raw, &collection.SchemaVersion, &created); err != nil {
+		return Collection{}, fmt.Errorf("read collection: %w", err)
+	}
+	schema, err := decodeCollectionSchema(raw)
+	if err != nil {
+		return Collection{}, fmt.Errorf("read stored collection schema: %w", err)
+	}
+	collection.Schema = schema
+	collection.CreatedAt, err = time.Parse(sqliteTimestampLayout, created)
+	if err != nil {
+		return Collection{}, fmt.Errorf("read collection creation time: %w", err)
+	}
+	return collection, nil
+}
+
+func scanRecord(row rowScanner) (Record, error) {
+	var record Record
+	var raw []byte
+	var created, updated string
+	if err := row.Scan(&record.ID, &record.ProjectID, &record.CollectionID, &raw, &record.Version, &created, &updated); err != nil {
+		return Record{}, fmt.Errorf("read record: %w", err)
+	}
+	var err error
+	record.Data, err = decodeObject(raw, maxSchemaFields)
+	if err != nil {
+		return Record{}, fmt.Errorf("read stored record data: %w", err)
+	}
+	record.CreatedAt, err = time.Parse(sqliteTimestampLayout, created)
+	if err != nil {
+		return Record{}, fmt.Errorf("read record creation time: %w", err)
+	}
+	record.UpdatedAt, err = time.Parse(sqliteTimestampLayout, updated)
+	if err != nil {
+		return Record{}, fmt.Errorf("read record update time: %w", err)
+	}
+	return record, nil
+}
+
+func (r *sqliteRepository) checkScope(scope identity.ProjectScope) error {
+	if !scope.Valid() {
+		return fmt.Errorf("%w: a valid project scope is required", ErrInvalid)
+	}
+	if r == nil || r.db == nil {
+		return errors.New("database repository is not initialized")
+	}
+	return nil
+}
+
+func checkListLimit(limit int) error {
+	if limit < 1 || limit > MaxListLimit {
+		return fmt.Errorf("%w: list limit must be between 1 and %d", ErrInvalid, MaxListLimit)
+	}
+	return nil
+}
+
+func sqliteTimestamp(value time.Time) string {
+	return value.UTC().Format(sqliteTimestampLayout)
+}
+
+func isForeignKeyViolation(err error) bool {
+	var sqliteError *sqlitedriver.Error
+	return errors.As(err, &sqliteError) && sqliteError.Code() == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY
+}

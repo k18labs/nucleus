@@ -193,8 +193,8 @@ func TestMigrateAppliesCoreSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 2 {
-		t.Fatalf("migration count = %d, want 2", count)
+	if count != 3 {
+		t.Fatalf("migration count = %d, want 3", count)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO projects (id, slug, name, status, created_at) VALUES (?, ?, ?, ?, ?)`, "id", "core", "Core", "active", "2026-12-08T00:00:00Z"); err != nil {
 		t.Fatalf("core projects schema unavailable: %v", err)
@@ -234,6 +234,49 @@ func TestMigrateAppliesCoreSchemaAndIsIdempotent(t *testing.T) {
 			t.Errorf("bootstrap_tokens must not contain %q", forbidden)
 		}
 	}
+}
+
+func TestDatabaseMigrationEnforcesProjectCompositeKeys(t *testing.T) {
+	ctx := context.Background()
+	db := openDatabase(t)
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reject := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err == nil {
+			t.Fatalf("unexpected success for %q with %v", query, args)
+		}
+	}
+	const insertProject = `INSERT INTO projects (id, slug, name, status, created_at) VALUES (?, ?, 'Project', 'active', '2026-12-09T00:00:00Z')`
+	const insertCollection = `INSERT INTO collections (project_id, id, name, schema_json, schema_version, created_at) VALUES (?, ?, ?, '{"fields":{}}', 1, '2026-12-09T00:00:00.000000000Z')`
+	const insertRecord = `INSERT INTO records (project_id, collection_id, id, data_json, version, created_at, updated_at) VALUES (?, ?, ?, '{}', 1, '2026-12-09T00:00:00.000000000Z', '2026-12-09T00:00:00.000000000Z')`
+	const insertReference = `INSERT INTO record_references (project_id, source_id, field_name, target_collection_id, target_id) VALUES (?, ?, ?, ?, ?)`
+	exec(insertProject, "a", "a")
+	exec(insertProject, "b", "b")
+	exec(insertCollection, "a", "shared", "items")
+	exec(insertCollection, "b", "shared", "items")
+	exec(insertCollection, "a", "only-a", "other")
+	exec(insertCollection, "b", "only-b", "other")
+	reject(insertCollection, "a", "shared", "different")
+	reject(insertCollection, "a", "new", "items")
+	reject(insertCollection, "missing", "new", "new")
+	exec(insertRecord, "a", "shared", "shared")
+	exec(insertRecord, "b", "shared", "shared")
+	exec(insertRecord, "a", "only-a", "target-a")
+	exec(insertRecord, "b", "only-b", "target-b")
+	reject(insertRecord, "a", "only-a", "shared")
+	reject(insertRecord, "b", "only-a", "cross-project")
+	reject(insertReference, "b", "shared", "target", "only-a", "target-a")
+	reject(insertReference, "b", "shared", "target", "shared", "target-b")
+	reject(insertReference, "b", "target-a", "target", "only-b", "target-b")
+	exec(insertReference, "b", "shared", "target", "only-b", "target-b")
 }
 
 func TestIdentityMigrationEnforcesTenantRelationsAndAuditAppendOnly(t *testing.T) {
