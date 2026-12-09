@@ -75,3 +75,47 @@ ok  	github.com/k18labs/nucleus/internal/projects	0.210s
 ```
 
 `go vet ./...`, `gofmt -l internal/gateway internal/core internal/auth internal/database internal/config internal/policy`, and `git diff --cached --check` each exited 0 with empty output. The staged diff and route-to-service wiring were reviewed before committing. No push or publication was performed.
+
+## Independent review fix round 1
+
+Implementation commit `2fd2c34764de589078ad4d511396f60de8dec9d3` resolves both Important findings.
+
+### Policy store outages
+
+SQLite marks invalid stored rules with `policy.ErrInvalidRules`. The database service continues to deny operations when the rule set is malformed, exceeds policy bounds, or contains no matching allow. A failed policy query now returns `database.ErrUnavailable` with its underlying cause. REST's existing dependency mapping returns a generic 503/UNAVAILABLE and the service stops before reading or mutating the requested collection.
+
+The HTTP regression authenticates and reads collections successfully, makes only the policy table unavailable in a temporary database, and confirms that identity resolution still succeeds. Creating a collection returns 503 with safe error fields. Restoring the table and listing collections confirms the write never happened. The service regression checks that a canceled policy query returns zero items and preserves both its cause and the typed dependency error.
+
+### Health probe methods
+
+Both health endpoints accept GET. Other methods receive HTTP 405 and `Allow: GET` before the handler evaluates probe status. Tests check HEAD, POST, DELETE, and OPTIONS on both endpoints as well as the existing successful GET contract.
+
+### Verification
+
+The initial focused run reproduced the 403 on an authenticated write during the policy outage and 200 for all eight unsupported method/endpoint pairs. The final commands and output follow.
+
+```text
+go test ./internal/database ./internal/core ./internal/policy -run '^(TestServicePreservesPolicyReadFailure|TestOversizedStoredRuleDisablesEntireAction|TestRESTPolicyStoreOutageAfterAuthentication|TestHealthProbesRejectUndocumentedMethods|TestOpenAPIResponsesMatchServedRoutes|TestSQLiteRulesScopedBoundedAndValidated)$' -count=1
+ok  	github.com/k18labs/nucleus/internal/database	0.415s
+ok  	github.com/k18labs/nucleus/internal/core	1.313s
+ok  	github.com/k18labs/nucleus/internal/policy	0.681s
+```
+
+```text
+go test ./... -count=1
+ok  	github.com/k18labs/nucleus/cmd/nucleus	0.655s
+ok  	github.com/k18labs/nucleus/internal/audit	0.675s
+ok  	github.com/k18labs/nucleus/internal/auth	1.495s
+ok  	github.com/k18labs/nucleus/internal/bootstrap	0.762s
+ok  	github.com/k18labs/nucleus/internal/config	0.105s
+ok  	github.com/k18labs/nucleus/internal/core	1.729s
+ok  	github.com/k18labs/nucleus/internal/database	0.955s
+ok  	github.com/k18labs/nucleus/internal/gateway	0.058s
+ok  	github.com/k18labs/nucleus/internal/gateway/rest	0.131s
+ok  	github.com/k18labs/nucleus/internal/identity	0.090s
+ok  	github.com/k18labs/nucleus/internal/persistence/sqlite	0.243s
+ok  	github.com/k18labs/nucleus/internal/policy	0.293s
+ok  	github.com/k18labs/nucleus/internal/projects	0.150s
+```
+
+`go vet ./...` and the whitespace check exited 0 with empty output. Self-review covered policy validation and availability classifications, error redaction, fail-closed write behavior, and method dispatch on both probes. The Minor OpenAPI filter-schema finding remains scheduled for Task 5 conformance.
