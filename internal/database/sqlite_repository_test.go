@@ -308,10 +308,13 @@ func TestRecordReferencesAreScopedAndUpdatedAtomically(t *testing.T) {
 	if _, err := repo.UpdateRecord(ctx, a, source.ID, record.ID, 2, reference(remainingTarget.ID)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, a.ProjectID()); err != nil {
-		t.Fatalf("project cascade with same-project references: %v", err)
+	if _, err := db.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, a.ProjectID()); err == nil {
+		t.Fatal("project deletion discarded collection audit history")
+	}
+	if _, err := repo.GetRecord(ctx, a, source.ID, record.ID); err != nil {
+		t.Fatalf("failed deletion changed project records: %v", err)
 	}
 	if _, err := repo.GetRecord(ctx, b, foreignCollection.ID, foreign.ID); err != nil {
-		t.Fatalf("project cascade touched different project: %v", err)
+		t.Fatalf("deletion attempt touched different project: %v", err)
 	}
 }

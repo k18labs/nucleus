@@ -167,6 +167,46 @@ func migrate(ctx context.Context, db *sql.DB, migrationFS fs.FS) error {
 	if err != nil {
 		return err
 	}
+	if err := validateApplied(migrations, applied); err != nil {
+		return err
+	}
+	for _, m := range migrations {
+		if _, exists := applied[m.version]; exists {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, string(m.contents)); err != nil {
+			return fmt.Errorf("apply migration %s: %w", m.name, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, checksum, applied_at) VALUES (?, ?, ?)`, m.version, m.checksum[:], time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return fmt.Errorf("record migration %s: %w", m.name, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit sqlite migrations: %w", err)
+	}
+	return nil
+}
+
+// CheckMigrations verifies the complete embedded catalog using read-only queries.
+func CheckMigrations(ctx context.Context, db *sql.DB) error {
+	migrations, err := loadMigrations(migrationFiles)
+	if err != nil {
+		return err
+	}
+	applied, err := readApplied(ctx, db)
+	if err != nil {
+		return err
+	}
+	if err := validateApplied(migrations, applied); err != nil {
+		return err
+	}
+	if len(applied) != len(migrations) {
+		return fmt.Errorf("database has pending migrations")
+	}
+	return nil
+}
+
+func validateApplied(migrations []migration, applied map[int][]byte) error {
 	known := make(map[int]migration, len(migrations))
 	for _, m := range migrations {
 		known[m.version] = m
@@ -190,20 +230,6 @@ func migrate(ctx context.Context, db *sql.DB, migrationFS fs.FS) error {
 		if missingSeen {
 			return fmt.Errorf("applied migration %d follows a missing earlier migration", m.version)
 		}
-	}
-	for _, m := range migrations {
-		if _, exists := applied[m.version]; exists {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx, string(m.contents)); err != nil {
-			return fmt.Errorf("apply migration %s: %w", m.name, err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, checksum, applied_at) VALUES (?, ?, ?)`, m.version, m.checksum[:], time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-			return fmt.Errorf("record migration %s: %w", m.name, err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit sqlite migrations: %w", err)
 	}
 	return nil
 }
@@ -249,8 +275,10 @@ func loadMigrations(migrationFS fs.FS) ([]migration, error) {
 	return migrations, nil
 }
 
-func readApplied(ctx context.Context, tx *sql.Tx) (map[int][]byte, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT version, checksum FROM schema_migrations ORDER BY version`)
+func readApplied(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) (map[int][]byte, error) {
+	rows, err := q.QueryContext(ctx, `SELECT version, checksum FROM schema_migrations ORDER BY version`)
 	if err != nil {
 		return nil, fmt.Errorf("read applied migrations: %w", err)
 	}

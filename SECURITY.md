@@ -53,15 +53,18 @@ use a request ID and bounded public messages. Dispatched gRPC calls log the
 operation, outcome and duration. Login and Refresh log a project ID only on
 successful credential issuance.
 
-Login attempts share a fixed-window budget of five per TCP peer IP per minute
-across both transports, tracking up to 4,096 peers. Forwarded-IP headers do not
-identify clients. Deploying a proxy can put multiple clients in a single budget.
+Login and refresh each admit five attempts per TCP peer IP per fixed minute,
+with up to 4,096 tracked peers per operation. REST and gRPC share each budget.
+Both guards run before credential processing or audit writes. After the limit,
+clients can retry in the next window. Admitted refreshes rotate credentials and
+replay revokes the session family. Only the actual peer address sets the budget. Deploying a proxy can put multiple clients in a single budget.
 Cleartext requires loopback. Both external listeners require a valid certificate
 and key and an HTTPS public URL. The default request limit is 1 MiB and dispatched
 handlers have a 30-second deadline.
 
 The host operator, host OS and local filesystem are trusted. Standalone SQLite
-permits one active server per database. Audit rows have append-only application
+permits one active server per database. Collection creation commits its scoped
+audit event with the schema or rolls both back. Audit rows have append-only application
 and SQL controls, subject to host administrator access. Registration stays
 disabled until a verification delivery adapter exists. Operator MFA, production
 backup/restore, audit retention, per-project quotas and independent production

@@ -12,6 +12,7 @@ import (
 
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/policy"
+	"github.com/k18labs/nucleus/internal/scalar"
 )
 
 var (
@@ -80,7 +81,7 @@ func (op operation) allowed(id string, data map[string]json.RawMessage) (bool, e
 				continue
 			}
 			if err := collectValues(rule.Condition, req.AllowedFields, data, req.Values); err != nil {
-				return false, ErrDenied
+				return false, fmt.Errorf("%w: invalid record operand: %v", ErrUnavailable, err)
 			}
 		}
 	}
@@ -96,7 +97,10 @@ func (op operation) allowed(id string, data map[string]json.RawMessage) (bool, e
 
 func (op operation) require(id string, data map[string]json.RawMessage) error {
 	allowed, err := op.allowed(id, data)
-	if err != nil || !allowed {
+	if err != nil {
+		return err
+	}
+	if !allowed {
 		return ErrDenied
 	}
 	return nil
@@ -198,6 +202,9 @@ func (s *Service) existingRecord(ctx context.Context, scope identity.ProjectScop
 	if err != nil {
 		return Record{}, operation{}, CollectionSchema{}, err
 	}
+	if err := validateStoredRecord(schema, r.Data); err != nil {
+		return Record{}, operation{}, CollectionSchema{}, err
+	}
 	if err := op.require(r.ID, r.Data); err != nil {
 		return Record{}, operation{}, CollectionSchema{}, err
 	}
@@ -267,7 +274,7 @@ func pageLimit(limit int) (int, error) {
 }
 
 func (s *Service) ListRecords(ctx context.Context, scope identity.ProjectScope, collectionID string, filter *policy.Expression, afterCreatedAt time.Time, afterID string, limit int) ([]Record, time.Time, string, bool, error) {
-	op, _, err := s.recordOperation(ctx, scope, collectionID, "record.read", resourceSelector{list: true})
+	op, schema, err := s.recordOperation(ctx, scope, collectionID, "record.read", resourceSelector{list: true})
 	if err != nil {
 		return nil, time.Time{}, "", false, err
 	}
@@ -294,6 +301,9 @@ func (s *Service) ListRecords(ctx context.Context, scope identity.ProjectScope, 
 		for i, r := range batch {
 			scanned++
 			afterCreatedAt, afterID = r.CreatedAt, r.ID
+			if err := validateStoredRecord(schema, r.Data); err != nil {
+				return nil, time.Time{}, "", false, err
+			}
 			allowed, err := op.allowed(r.ID, r.Data)
 			if err != nil {
 				return nil, time.Time{}, "", false, err
@@ -308,6 +318,9 @@ func (s *Service) ListRecords(ctx context.Context, scope identity.ProjectScope, 
 				}
 				matches, err := policy.Evaluate(*filter, fields, values)
 				// A missing or null optional field cannot satisfy a typed comparison.
+				if err != nil && !errors.Is(err, policy.ErrMissingValue) {
+					return nil, time.Time{}, "", false, fmt.Errorf("%w: evaluate filter: %v", ErrUnavailable, err)
+				}
 				if err != nil || !matches {
 					continue
 				}
@@ -324,12 +337,26 @@ func (s *Service) ListRecords(ctx context.Context, scope identity.ProjectScope, 
 	return result, afterCreatedAt, afterID, true, nil
 }
 
+// Validate persisted values before any policy decision or serialization.
+func validateStoredRecord(schema CollectionSchema, data map[string]json.RawMessage) error {
+	normalized, err := NormalizeRecordData(schema, data)
+	if err != nil {
+		return fmt.Errorf("%w: invalid stored record: %v", ErrUnavailable, err)
+	}
+	if len(normalized) != len(data) {
+		return fmt.Errorf("%w: missing stored default", ErrUnavailable)
+	}
+	return nil
+}
+
 func recordFields(schema CollectionSchema) map[string]policy.Kind {
 	fields := make(map[string]policy.Kind, len(schema.Fields))
 	for name, field := range schema.Fields {
 		var kind policy.Kind
 		switch field.Type {
-		case FieldTypeString, FieldTypeTimestamp, FieldTypeUUID, FieldTypeReference:
+		case FieldTypeTimestamp:
+			kind = policy.KindTimestamp
+		case FieldTypeString, FieldTypeUUID, FieldTypeReference:
 			kind = policy.KindString
 		case FieldTypeInteger:
 			kind = policy.KindInteger
@@ -359,12 +386,20 @@ func collectValues(expr policy.Expression, fields map[string]policy.Kind, data m
 			continue
 		}
 		switch kind {
-		case policy.KindString:
+		case policy.KindString, policy.KindTimestamp:
 			var v string
 			if err := json.Unmarshal(raw, &v); err != nil {
 				return err
 			}
-			values[field] = policy.String(v)
+			if kind == policy.KindTimestamp {
+				instant, err := scalar.ParseTimestamp(v)
+				if err != nil {
+					return err
+				}
+				values[field] = policy.Timestamp(instant)
+			} else {
+				values[field] = policy.String(v)
+			}
 		case policy.KindInteger:
 			var v int64
 			if err := json.Unmarshal(raw, &v); err != nil {

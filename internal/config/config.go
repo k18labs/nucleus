@@ -100,6 +100,10 @@ type LimitsConfig struct {
 // Load decodes one strict TOML document and validates the supported
 // standalone configuration.
 func Load(r io.Reader) (Config, error) {
+	return load(r, "")
+}
+
+func load(r io.Reader, base string) (Config, error) {
 	if r == nil {
 		return Config{}, fmt.Errorf("decode config: reader is nil")
 	}
@@ -111,6 +115,9 @@ func Load(r io.Reader) (Config, error) {
 	}
 	if unknown := metadata.Undecoded(); len(unknown) != 0 {
 		return Config{}, fmt.Errorf("decode config: unknown key %q", unknown[0].String())
+	}
+	if base != "" {
+		cfg = cfg.ResolvePaths(base)
 	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
@@ -126,11 +133,25 @@ func LoadFile(path string) (Config, error) {
 	}
 	defer f.Close()
 
-	cfg, err := Load(f)
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg, err := load(f, filepath.Dir(abs))
 	if err != nil {
 		return Config{}, fmt.Errorf("load config %q: %w", path, err)
 	}
 	return cfg, nil
+}
+
+// ResolvePaths anchors nonempty relative paths to the configuration directory.
+func (cfg Config) ResolvePaths(base string) Config {
+	for _, path := range []*string{&cfg.Server.TLSCertFile, &cfg.Server.TLSKeyFile, &cfg.Database.Path, &cfg.Storage.Path, &cfg.Security.KeyFile} {
+		if strings.TrimSpace(*path) != "" && !filepath.IsAbs(*path) {
+			*path = filepath.Join(base, *path)
+		}
+	}
+	return cfg
 }
 
 func defaultConfig() Config {

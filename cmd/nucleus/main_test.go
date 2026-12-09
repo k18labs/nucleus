@@ -3,7 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -31,7 +36,7 @@ func TestRunHelpVersionAndUnknownCommand(t *testing.T) {
 	if code := Run(context.Background(), []string{"version"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
 		t.Fatalf("version code = %d, stderr=%q", code, stderr.String())
 	}
-	if strings.TrimSpace(stdout.String()) != "nucleus 0.1.0" || stderr.Len() != 0 {
+	if strings.TrimSpace(stdout.String()) != "nucleus 0.3.0-dev" || stderr.Len() != 0 {
 		t.Fatalf("version stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 
@@ -241,4 +246,99 @@ func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.b.String()
+}
+
+func TestDoctorRejectsCatalogAndReferenceDamage(t *testing.T) {
+	for _, tc := range []struct{ name, damage, check string }{
+		{"checksum", "UPDATE schema_migrations SET checksum=x'00' WHERE version=1", "SELECT count(*) FROM schema_migrations WHERE version=1 AND checksum=x'00'"},
+		{"unknown", "UPDATE schema_migrations SET version=100 WHERE version=3", "SELECT count(*) FROM schema_migrations WHERE version=100"},
+		{"pending", "DELETE FROM schema_migrations WHERE version=3", "SELECT count(*) FROM schema_migrations WHERE version=2 AND NOT EXISTS(SELECT 1 FROM schema_migrations WHERE version=3)"},
+		{"reference", `INSERT INTO roles(project_id,id,name,permissions_json,version) VALUES('absent','r','r','[]',1)`, "SELECT count(*) FROM pragma_foreign_key_check"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "nucleus.toml")
+			if err := config.WriteDefaultFile(path); err != nil {
+				t.Fatal(err)
+			}
+			db, err := nucleussqlite.Open(t.Context(), filepath.Join(root, "data", "nucleus.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if err := nucleussqlite.Migrate(t.Context(), db); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := db.Conn(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.ExecContext(t.Context(), "PRAGMA foreign_keys=OFF"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.ExecContext(t.Context(), tc.damage); err != nil {
+				t.Fatal(err)
+			}
+			conn.Close()
+			var stdout, stderr bytes.Buffer
+			if code := Run(t.Context(), []string{"doctor", "--config", path}, nil, &stdout, &stderr); code != 1 || stderr.Len() == 0 {
+				t.Errorf("doctor returned %d %q %q", code, stdout.String(), stderr.String())
+			}
+			var count int
+			if err := db.QueryRow(tc.check).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("fixture damage after doctor: count %d, err %v", count, err)
+			}
+		})
+	}
+}
+
+func TestConfigSelectsItsOwnTLSFiles(t *testing.T) {
+	cwd, root := t.TempDir(), t.TempDir()
+	t.Chdir(cwd)
+	writePair := func(dir string, n int64) []byte {
+		t.Helper()
+		pub, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert := &x509.Certificate{SerialNumber: big.NewInt(n), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		priv, err := x509.MarshalPKCS8PrivateKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []struct {
+			name, kind string
+			data       []byte
+		}{{"cert.pem", "CERTIFICATE", der}, {"key.pem", "PRIVATE KEY", priv}} {
+			if err := os.WriteFile(filepath.Join(dir, f.name), pem.EncodeToMemory(&pem.Block{Type: f.kind, Bytes: f.data}), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return der
+	}
+	want := writePair(root, 1)
+	path := filepath.Join(root, "server.toml")
+	if err := os.WriteFile(path, []byte("[server]\ntls_cert_file='cert.pem'\ntls_key_file='key.pem'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	if code := Run(t.Context(), []string{"migrate", "--config", path}, nil, nil, &stderr); code != 0 {
+		t.Errorf("migrate: %s", stderr.String())
+	}
+	writePair(cwd, 2)
+	cfg, err := config.LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsCfg, err := cfg.Server.ListenerTLS(cfg.Server.Listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(want, tlsCfg.Certificates[0].Certificate[0]) {
+		t.Error("listener selected the cwd certificate")
+	}
 }

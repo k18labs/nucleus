@@ -94,6 +94,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '413':
           $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/Limited'
         '503':
           $ref: '#/components/responses/Unavailable'
   /v1/projects/{project_id}/auth/logout:
@@ -489,7 +491,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     Limited:
-      description: RESOURCE_EXHAUSTED. Login attempt or tracked source limit reached.
+      description: RESOURCE_EXHAUSTED. Login or refresh attempt limit, or tracked source limit reached.
       content:
         application/json:
           schema:
@@ -652,6 +654,7 @@ components:
             type: string
             minLength: 1
         unique:
+          description: SQLite stores this declaration as metadata and does not enforce uniqueness for record values.
           type: boolean
     CollectionSchema:
       type: object
@@ -804,6 +807,10 @@ components:
           const: string
         string:
           type: string
+          maxLength: 1024
+          format: nucleus-filter-string
+          x-maxUtf8Bytes: 1024
+          description: At most 1024 UTF-8 bytes after JSON decoding. Multibyte characters count toward the byte limit.
     FilterInteger:
       type: object
       additionalProperties: false
@@ -815,6 +822,9 @@ components:
           const: integer
         integer:
           type: integer
+          format: int64
+          minimum: -9223372036854775808
+          maximum: 9223372036854775807
     FilterBoolean:
       type: object
       additionalProperties: false
@@ -833,7 +843,8 @@ components:
       description: >
         At most 64 nodes, depth 8 and 16384 UTF-8 bytes. Fields must be declared
         and filterable in this collection. Comparison and membership operands must
-        match the field's scalar type. Ordered comparisons accept strings or integers.
+        match the field's scalar type. Timestamp fields accept RFC3339 string literals
+        and compare instants. Other ordered comparisons accept strings or integers.
       oneOf:
       - type: object
         additionalProperties: false

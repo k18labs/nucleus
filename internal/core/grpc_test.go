@@ -157,7 +157,8 @@ func TestGRPCPaginationAndExactJSON(t *testing.T) {
 	collection := f.call("POST", projectPath+"/collections", `{"name":"notes","schema":{"fields":{"n":{"type":"integer"}}}}`, nil, 201, "")["id"].(string)
 	path := projectPath + "/collections/" + collection + "/records"
 	for i := 0; i < 3; i++ {
-		f.call("POST", path, fmt.Sprintf(`{"data":{"n":%d}}`, i), nil, 201, "")
+		row := f.call("POST", path, fmt.Sprintf(`{"data":{"n":%d}}`, i), nil, 201, "")
+		f.setRecordPosition(collection, row["id"].(string), i)
 	}
 	raw := []byte(`{"op":"gt","field":"record.n","value":{"kind":"integer","integer":0}}`)
 	page := f.call("GET", path+"?limit=1&filter="+base64.RawURLEncoding.EncodeToString(raw), "", nil, 200, "")
@@ -243,4 +244,85 @@ func TestCredentialRPCTelemetryUsesVerifiedProject(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatalf("missing events %v", want)
 	}
+}
+
+func TestSharedRefreshBudgetBoundsAuditWrites(t *testing.T) {
+	var seconds atomic.Int64
+	f := newRESTFixtureWith(t, discardLogger(), func() time.Time { return time.Unix(seconds.Load(), 0) })
+	conn := grpcClient(t, f)
+	client := v1.NewAuthServiceClient(conn)
+	project := &v1.ProjectRequest{ProjectId: "alpha"}
+	refresh := func(token string) (*v1.Credentials, error) {
+		return client.Refresh(metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer "+token, "x-forwarded-for", "203.0.113.1"), project)
+	}
+	httpClient := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 3 * time.Second}
+	post := func(token string, want int) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), "POST", "http://"+f.app.Addr().String()+projectPath+"/auth/refresh", strings.NewReader(fmt.Sprintf(`{"refresh_token":%q}`, token)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Forwarded-For", "203.0.113.2")
+		res, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Errorf("REST refresh status %d, want %d", res.StatusCode, want)
+		}
+	}
+	old := f.login()["refresh_token"].(string)
+	for i := 0; i < 3; i++ {
+		post("invalid", 401)
+	}
+	for i := 0; i < 2; i++ {
+		_, err := refresh(strings.Repeat("A", 43))
+		requireCode(t, err, codes.Unauthenticated)
+	}
+	post("invalid", 429)
+	_, err := refresh("invalid")
+	requireCode(t, err, codes.ResourceExhausted)
+	var n int
+	if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events WHERE action='auth.refresh'").Scan(&n); err != nil || n != 5 {
+		t.Fatalf("refresh audit count %d: %v", n, err)
+	}
+	seconds.Store(60)
+	creds, err := refresh(old)
+	requireCode(t, err, codes.OK)
+	post(old, 401)
+	_, err = client.GetMe(metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer "+creds.AccessToken), project)
+	requireCode(t, err, codes.Unauthenticated)
+}
+
+func TestCollectionAuditUsesTransportRequestID(t *testing.T) {
+	f := newRESTFixture(t)
+	conn := grpcClient(t, f)
+	f.login()
+	f.grant()
+	resp := f.request("POST", projectPath+"/collections", `{"name":"rest","schema":{"fields":{}}}`, nil)
+	if resp.Code != 201 {
+		t.Fatal(resp.Code)
+	}
+	var collection struct{ ID string }
+	if err := json.Unmarshal(resp.Body.Bytes(), &collection); err != nil {
+		t.Fatal(err)
+	}
+	check := func(id, requestID string) {
+		t.Helper()
+		var stored string
+		err := f.app.db.QueryRow(`SELECT request_id FROM audit_events WHERE project_id='alpha' AND target_id=? AND action='collection.create'`, id).Scan(&stored)
+		if err != nil || requestID == "" || stored != requestID {
+			t.Errorf("stored request id %q, transport %q: %v", stored, requestID, err)
+		}
+	}
+	check(collection.ID, resp.Header().Get("X-Request-ID"))
+	var header metadata.MD
+	c, err := v1.NewDatabaseServiceClient(conn).CreateCollection(metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer "+f.token), &v1.CreateCollectionRequest{ProjectId: "alpha", Name: "grpc", SchemaJson: []byte(`{"fields":{}}`)}, grpc.Header(&header))
+	requireCode(t, err, codes.OK)
+	ids := header.Get("x-request-id")
+	if len(ids) != 1 {
+		t.Fatal("expected one gRPC request ID")
+	}
+	check(c.Id, ids[0])
 }

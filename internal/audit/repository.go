@@ -21,6 +21,25 @@ var (
 	targetIDPattern   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,36}$`)
 )
 
+type requestIDKey struct{}
+
+// WithRequestID propagates the server-generated transport identifier to audit writers.
+func WithRequestID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, requestIDKey{}, id)
+}
+
+// RequestID returns the transport identifier or generates one for a local operation.
+func RequestID(ctx context.Context) (string, error) {
+	if id, ok := ctx.Value(requestIDKey{}).(string); ok {
+		return id, nil
+	}
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return "", fmt.Errorf("generate audit request ID: %w", err)
+	}
+	return id.String(), nil
+}
+
 // Metadata contains only stable identifiers and labels. It has no field for
 // credentials, request bodies, or secret values.
 type Metadata struct {

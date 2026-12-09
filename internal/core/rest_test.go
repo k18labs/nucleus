@@ -33,7 +33,7 @@ func newRESTFixtureWith(t *testing.T, logger *slog.Logger, now func() time.Time)
 	t.Helper()
 	cfg := testConfig(t)
 	cfg.Limits.RequestBytes = 1024
-	app, err := start(context.Background(), cfg, logger, gateway.NewLoginLimiter(now))
+	app, err := start(context.Background(), cfg, logger, gateway.NewCredentialLimiter(now))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +97,11 @@ func (f *restFixture) call(method, path, body string, headers map[string]string,
 	return out
 }
 
+func (f *restFixture) setRecordPosition(collection, id string, second int) {
+	f.t.Helper()
+	f.exec(`UPDATE records SET created_at=? WHERE project_id='alpha' AND collection_id=? AND id=?`, fmt.Sprintf("2026-01-01T00:00:%02d.000000000Z", second), collection, id)
+}
+
 func (f *restFixture) login() map[string]any {
 	f.t.Helper()
 	creds := f.call("POST", projectPath+"/auth/login", loginBody, nil, 200, "")
@@ -156,6 +161,8 @@ func TestRESTRecordContractAndPaging(t *testing.T) {
 	first := collection("first")
 	hidden := collection("hidden")
 	last := collection("last")
+	// Pin the order because multiple writes can share a clock tick.
+	f.exec(`UPDATE collections SET created_at=CASE id WHEN ? THEN '2026-01-01T00:00:00.000000000Z' WHEN ? THEN '2026-01-01T00:00:01.000000000Z' ELSE '2026-01-01T00:00:02.000000000Z' END WHERE project_id='alpha'`, first, hidden)
 	f.exec(`INSERT INTO policies(project_id,id,resource_type,action,resource_id,effect,expression_json,version,created_at) VALUES('alpha','hide','collection','collection.read',?,'deny','{"op":"true"}',1,'now')`, hidden)
 	page := f.call("GET", collections+"?limit=1", "", nil, 200, "")
 	cursor := page["next_cursor"].(string)
@@ -170,6 +177,7 @@ func TestRESTRecordContractAndPaging(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		row := f.call("POST", records, `{"data":{"n":`+strconv.Itoa(i)+`}}`, nil, 201, "")
 		id = row["id"].(string)
+		f.setRecordPosition(first, id, i)
 	}
 	filter := base64.RawURLEncoding.EncodeToString([]byte(`{"op":"gt","field":"record.n","value":{"kind":"integer","integer":0}}`))
 	page = f.call("GET", records+"?filter="+filter+"&limit=1", "", nil, 200, "")

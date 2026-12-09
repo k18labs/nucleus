@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	version           = "0.1.0"
+	version           = "0.3.0-dev"
 	defaultConfigFile = "nucleus.toml"
 	bootstrapLifetime = 15 * time.Minute
 	operationTimeout  = 30 * time.Second
@@ -122,12 +122,11 @@ func runInit(parent context.Context, args []string, stdout, stderr io.Writer) (e
 			return err
 		}
 	} else if errors.Is(statErr, os.ErrNotExist) {
-		cfg = config.Default()
+		cfg = config.Default().ResolvePaths(filepath.Dir(configPath))
 		createConfig = true
 	} else {
 		return fmt.Errorf("inspect config %q: %w", configPath, statErr)
 	}
-	cfg = resolveLocalPaths(cfg, filepath.Dir(configPath))
 	lock, err := core.AcquireDatabaseLock(cfg.Database.Path)
 	if err != nil {
 		return err
@@ -173,7 +172,7 @@ func runMigrate(parent context.Context, args []string, stdout, stderr io.Writer)
 	}
 	ctx, cancel := context.WithTimeout(parent, operationTimeout)
 	defer cancel()
-	cfg, err := loadResolvedConfig(configPath)
+	cfg, err := config.LoadFile(configPath)
 	if err != nil {
 		return err
 	}
@@ -201,7 +200,7 @@ func runDoctor(parent context.Context, args []string, stdout, stderr io.Writer) 
 	}
 	ctx, cancel := context.WithTimeout(parent, operationTimeout)
 	defer cancel()
-	cfg, err := loadResolvedConfig(configPath)
+	cfg, err := config.LoadFile(configPath)
 	if err != nil {
 		return err
 	}
@@ -227,7 +226,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if err != nil {
 		return err
 	}
-	cfg, err := loadResolvedConfig(configPath)
+	cfg, err := config.LoadFile(configPath)
 	if err != nil {
 		return err
 	}
@@ -240,34 +239,9 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	return app.Serve(ctx)
 }
 
-func loadResolvedConfig(path string) (config.Config, error) {
-	cfg, err := config.LoadFile(path)
-	if err != nil {
-		return config.Config{}, err
-	}
-	return resolveLocalPaths(cfg, filepath.Dir(path)), nil
-}
-
-func resolveLocalPaths(cfg config.Config, base string) config.Config {
-	if !filepath.IsAbs(cfg.Database.Path) {
-		cfg.Database.Path = filepath.Clean(filepath.Join(base, cfg.Database.Path))
-	}
-	if !filepath.IsAbs(cfg.Storage.Path) {
-		cfg.Storage.Path = filepath.Clean(filepath.Join(base, cfg.Storage.Path))
-	}
-	if !filepath.IsAbs(cfg.Security.KeyFile) {
-		cfg.Security.KeyFile = filepath.Clean(filepath.Join(base, cfg.Security.KeyFile))
-	}
-	return cfg
-}
-
 func checkDatabase(ctx context.Context, db *sql.DB) error {
-	var migrationCount int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&migrationCount); err != nil {
+	if err := nucleussqlite.CheckMigrations(ctx, db); err != nil {
 		return fmt.Errorf("check migration catalog: %w", err)
-	}
-	if migrationCount == 0 {
-		return fmt.Errorf("check migration catalog: no applied migrations")
 	}
 	var foreignKeys int
 	if err := db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&foreignKeys); err != nil {
@@ -275,6 +249,13 @@ func checkDatabase(ctx context.Context, db *sql.DB) error {
 	}
 	if foreignKeys != 1 {
 		return fmt.Errorf("check foreign keys: disabled")
+	}
+	var violations bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)`).Scan(&violations); err != nil {
+		return fmt.Errorf("check database references: %w", err)
+	}
+	if violations {
+		return fmt.Errorf("check database references: foreign key violation")
 	}
 	var integrity string
 	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&integrity); err != nil {

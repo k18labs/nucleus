@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/scalar"
 )
 
 const (
@@ -35,15 +37,20 @@ const (
 	KindString  Kind = "string"
 	KindInteger Kind = "integer"
 	KindBoolean Kind = "boolean"
+	// KindTimestamp is schema-bound. Its wire literals use KindString.
+	KindTimestamp Kind = "timestamp"
 )
 
 // Value is a tagged scalar. Exactly the field named by Kind must be present.
 type Value struct {
+	instant *time.Time
 	Kind    Kind    `json:"kind"`
 	String  *string `json:"string,omitempty"`
 	Integer *int64  `json:"integer,omitempty"`
 	Boolean *bool   `json:"boolean,omitempty"`
 }
+
+func Timestamp(value time.Time) Value { return Value{Kind: KindTimestamp, instant: &value} }
 
 func String(value string) Value { return Value{Kind: KindString, String: &value} }
 func Integer(value int64) Value { return Value{Kind: KindInteger, Integer: &value} }
@@ -281,10 +288,11 @@ func (fields fieldSet) validateNode(expression Expression, depth int, nodes *int
 		}
 		rightKind := fieldKind
 		if expression.Value != nil {
-			if err := validateValue(*expression.Value); err != nil {
+			bound, err := bindLiteral(*expression.Value, fieldKind)
+			if err != nil {
 				return err
 			}
-			rightKind = expression.Value.Kind
+			rightKind = bound.Kind
 		} else {
 			rightKind, err = fields.kind(expression.CompareField)
 			if err != nil {
@@ -310,10 +318,11 @@ func (fields fieldSet) validateNode(expression Expression, depth int, nodes *int
 			kind = expression.Values[0].Kind
 		}
 		for _, value := range expression.Values {
-			if err := validateValue(value); err != nil {
+			bound, err := bindLiteral(value, kind)
+			if err != nil {
 				return err
 			}
-			if value.Kind != kind {
+			if bound.Kind != kind {
 				return fmt.Errorf("policy membership value type %q does not match field type %q", value.Kind, kind)
 			}
 		}
@@ -353,11 +362,31 @@ func (fields fieldSet) kind(name string) (Kind, error) {
 	return kind, nil
 }
 
-func validateValue(value Value) error {
+// bindLiteral enforces the wire budget and resolves the collection field's scalar type.
+func bindLiteral(value Value, kind Kind) (Value, error) {
+	if err := validateScalar(value); err != nil {
+		return Value{}, err
+	}
+	if value.Kind == KindTimestamp || value.String != nil && len(*value.String) > maxTextBytes {
+		return Value{}, fmt.Errorf("invalid policy literal for type %q", value.Kind)
+	}
+	if kind == KindTimestamp && value.Kind == KindString {
+		instant, err := scalar.ParseTimestamp(*value.String)
+		if err != nil {
+			return Value{}, err
+		}
+		return Timestamp(instant), nil
+	}
+	return value, nil
+}
+
+func validateScalar(value Value) error {
 	valid := false
 	switch value.Kind {
 	case KindString:
-		valid = value.String != nil && value.Integer == nil && value.Boolean == nil && len(*value.String) <= maxTextBytes
+		valid = value.String != nil && value.Integer == nil && value.Boolean == nil && utf8.ValidString(*value.String)
+	case KindTimestamp:
+		valid = value.instant != nil && value.String == nil && value.Integer == nil && value.Boolean == nil
 	case KindInteger:
 		valid = value.String == nil && value.Integer != nil && value.Boolean == nil
 	case KindBoolean:
@@ -370,7 +399,7 @@ func validateValue(value Value) error {
 }
 
 func validKind(kind Kind) bool {
-	return kind == KindString || kind == KindInteger || kind == KindBoolean
+	return kind == KindTimestamp || kind == KindString || kind == KindInteger || kind == KindBoolean
 }
 
 func isOrdered(op Op) bool {
@@ -391,7 +420,7 @@ func Evaluate(expression Expression, allowedFields map[string]Kind, values map[s
 		if !ok {
 			return false, fmt.Errorf("policy value field %q is not allowed", field)
 		}
-		if err := validateValue(value); err != nil || value.Kind != kind {
+		if err := validateScalar(value); err != nil || value.Kind != kind {
 			return false, fmt.Errorf("policy value for field %q does not match its validated type", field)
 		}
 	}
@@ -432,7 +461,11 @@ func evaluateNode(expression Expression, values map[string]Value) (bool, error) 
 			return false, err
 		}
 		for _, candidate := range expression.Values {
-			if equal(actual, candidate) {
+			bound, err := bindLiteral(candidate, actual.Kind)
+			if err != nil {
+				return false, err
+			}
+			if equal(actual, bound) {
 				return true, nil
 			}
 		}
@@ -444,7 +477,10 @@ func evaluateNode(expression Expression, values map[string]Value) (bool, error) 
 		}
 		var right Value
 		if expression.Value != nil {
-			right = *expression.Value
+			right, err = bindLiteral(*expression.Value, left.Kind)
+			if err != nil {
+				return false, err
+			}
 		} else {
 			right, err = valueAt(expression.CompareField, values)
 			if err != nil {
@@ -460,9 +496,6 @@ func valueAt(name string, values map[string]Value) (Value, error) {
 	if !ok {
 		return Value{}, fmt.Errorf("%w: %s", ErrMissingValue, name)
 	}
-	if err := validateValue(value); err != nil {
-		return Value{}, err
-	}
 	return value, nil
 }
 
@@ -471,6 +504,8 @@ func equal(left, right Value) bool {
 		return false
 	}
 	switch left.Kind {
+	case KindTimestamp:
+		return left.instant.Equal(*right.instant)
 	case KindString:
 		return *left.String == *right.String
 	case KindInteger:
@@ -494,6 +529,8 @@ func compare(op Op, left, right Value) (bool, error) {
 	}
 	var order int
 	switch left.Kind {
+	case KindTimestamp:
+		order = left.instant.Compare(*right.instant)
 	case KindInteger:
 		switch {
 		case *left.Integer < *right.Integer:
@@ -573,7 +610,7 @@ func Authorize(request Request, rules []Rule) (bool, error) {
 		if !validAttributeName(name) || len(field) > maxFieldBytes {
 			return false, fmt.Errorf("caller supplied an invalid principal attribute name")
 		}
-		if err := validateValue(value); err != nil {
+		if _, err := bindLiteral(value, value.Kind); err != nil {
 			return false, fmt.Errorf("caller supplied an invalid principal attribute value")
 		}
 		allowedFields[field] = value.Kind

@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"strconv"
@@ -63,6 +64,12 @@ func loadContract(t *testing.T) *contract {
 	}
 	c.compiler = jsonschema.NewCompiler()
 	c.compiler.AssertFormat()
+	c.compiler.RegisterFormat(&jsonschema.Format{Name: "nucleus-filter-string", Validate: func(v any) error {
+		if s, ok := v.(string); ok && len(s) > 1024 {
+			return errors.New("filter string exceeds 1024 UTF-8 bytes")
+		}
+		return nil
+	}})
 	if err := c.compiler.AddResource("urn:nucleus:openapi", document); err != nil {
 		t.Fatal(err)
 	}
@@ -218,6 +225,13 @@ func TestOpenAPIFilterOperandsMatchHandler(t *testing.T) {
 		valid     bool
 	}{
 		{"constant", `{"op":"false"}`, true},
+		{"signed minimum", `{"op":"eq","field":"record.n","value":{"kind":"integer","integer":-9223372036854775808}}`, true},
+		{"signed maximum", `{"op":"eq","field":"record.n","value":{"kind":"integer","integer":9223372036854775807}}`, true},
+		{"below signed minimum", `{"op":"eq","field":"record.n","value":{"kind":"integer","integer":-9223372036854775809}}`, false},
+		{"above signed maximum", `{"op":"eq","field":"record.n","value":{"kind":"integer","integer":9223372036854775808}}`, false},
+		{"multibyte boundary", `{"op":"eq","field":"record.text","value":{"kind":"string","string":"` + strings.Repeat("é", 512) + `"}}`, true},
+		{"over multibyte boundary", `{"op":"eq","field":"record.text","value":{"kind":"string","string":"` + strings.Repeat("é", 512) + `a"}}`, false},
+		{"long string", `{"op":"eq","field":"record.text","value":{"kind":"string","string":"` + strings.Repeat("a", 1025) + `"}}`, false},
 		{"logical", `{"op":"and","children":[{"op":"not","children":[{"op":"false"}]},{"op":"or","children":[{"op":"true"}]}]}`, true},
 		{"literal", `{"op":"gt","field":"record.n","value":{"kind":"integer","integer":0}}`, true},
 		{"field comparison", `{"op":"neq","field":"record.n","compare_field":"record.n"}`, true},
@@ -241,7 +255,9 @@ func TestOpenAPIFilterOperandsMatchHandler(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var value any
-			if err := json.Unmarshal([]byte(tc.raw), &value); err != nil {
+			decoder := json.NewDecoder(strings.NewReader(tc.raw))
+			decoder.UseNumber()
+			if err := decoder.Decode(&value); err != nil {
 				t.Fatal(err)
 			}
 			if err := schema.Validate(value); (err == nil) != tc.valid {

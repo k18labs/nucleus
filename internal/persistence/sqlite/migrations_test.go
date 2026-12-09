@@ -277,6 +277,16 @@ func TestDatabaseMigrationEnforcesProjectCompositeKeys(t *testing.T) {
 	reject(insertReference, "b", "shared", "target", "shared", "target-b")
 	reject(insertReference, "b", "target-a", "target", "only-b", "target-b")
 	exec(insertReference, "b", "shared", "target", "only-b", "target-b")
+	// Older collections can predate schema-change auditing. Project deletion
+	// still cascades through their same-project references.
+	exec("DELETE FROM projects WHERE id = ?", "b")
+	var remaining, foreign int
+	if err := db.QueryRow("SELECT count(*) FROM records WHERE project_id='b'").Scan(&remaining); err != nil || remaining != 0 {
+		t.Errorf("deleted project records %d: %v", remaining, err)
+	}
+	if err := db.QueryRow("SELECT count(*) FROM records WHERE project_id='a'").Scan(&foreign); err != nil || foreign != 2 {
+		t.Errorf("other project records %d: %v", foreign, err)
+	}
 }
 
 func TestIdentityMigrationEnforcesTenantRelationsAndAuditAppendOnly(t *testing.T) {

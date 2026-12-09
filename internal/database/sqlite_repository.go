@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/policy"
 	sqlitedriver "modernc.org/sqlite"
@@ -84,6 +85,14 @@ func (r *sqliteRepository) CreateCollection(ctx context.Context, scope identity.
 			return Collection{}, fmt.Errorf("read reference collection: %w", err)
 		}
 		checked[field.ReferenceCollection] = true
+	}
+	requestID, err := audit.RequestID(ctx)
+	if err != nil {
+		return Collection{}, err
+	}
+	_, err = audit.NewRepository(r.db).AppendProjectTx(ctx, tx, scope, audit.Metadata{Action: "collection.create", TargetType: "collection", TargetID: collection.ID, Outcome: "success", RequestID: requestID})
+	if err != nil {
+		return Collection{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return Collection{}, fmt.Errorf("commit collection creation: %w", err)

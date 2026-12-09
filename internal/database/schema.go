@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/k18labs/nucleus/internal/scalar"
 )
 
 const (
@@ -73,7 +74,6 @@ type CollectionSchema struct {
 var (
 	identifierPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 	decimalPattern    = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?$`)
-	timestampPattern  = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 )
 
 // DecodeCollectionSchema parses a bounded JSON object with exact property
@@ -497,13 +497,9 @@ func parseFieldValue(field Field, raw json.RawMessage) (fieldValue, error) {
 			// decoded values so equivalent escapes match.
 			value.text = text
 		case FieldTypeTimestamp:
-			instant, err := time.Parse(time.RFC3339Nano, text)
-			if err != nil || !timestampPattern.MatchString(text) {
-				return fieldValue{}, errors.New("expected an RFC3339 timestamp")
-			}
-			instant = instant.UTC()
-			if instant.Year() < 0 || instant.Year() > 9999 {
-				return fieldValue{}, errors.New("timestamp is outside the supported UTC range")
+			instant, err := scalar.ParseTimestamp(text)
+			if err != nil {
+				return fieldValue{}, err
 			}
 			value.raw = json.RawMessage(strconv.Quote(instant.Format(time.RFC3339Nano)))
 		case FieldTypeUUID, FieldTypeReference:

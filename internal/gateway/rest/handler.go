@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
+	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/gateway"
@@ -19,7 +20,7 @@ type Handler struct {
 	auth     *auth.Service
 	data     *database.Service
 	cursors  *gateway.Cursors
-	limiter  *gateway.LoginLimiter
+	limiter  *gateway.CredentialLimiter
 	maxBytes int64
 	mux      *http.ServeMux
 }
@@ -35,11 +36,12 @@ type endpoint func(http.ResponseWriter, request) error
 
 const base = "/v1/projects/{project_id}"
 const loginPath = base + "/auth/login"
+const refreshPath = base + "/auth/refresh"
 
-func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.LoginLimiter, maxBytes int64) *Handler {
+func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64) *Handler {
 	h := &Handler{auth: a, data: d, cursors: c, limiter: l, maxBytes: maxBytes, mux: http.NewServeMux()}
 	h.route("POST", loginPath, false, h.login)
-	h.route("POST", base+"/auth/refresh", false, h.refresh)
+	h.route("POST", refreshPath, false, h.refresh)
 	h.route("POST", base+"/auth/logout", true, h.logout)
 	h.route("GET", base+"/auth/me", true, h.me)
 	collections := base + "/collections"
@@ -62,8 +64,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), gateway.HandlerTimeout)
 	defer cancel()
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Request-ID", uuid.NewString())
-	h.mux.ServeHTTP(w, r.WithContext(ctx))
+	id := uuid.NewString()
+	w.Header().Set("X-Request-ID", id)
+	h.mux.ServeHTTP(w, r.WithContext(audit.WithRequestID(ctx, id)))
 }
 
 func (h *Handler) route(method, path string, protected bool, call endpoint) {
@@ -72,8 +75,8 @@ func (h *Handler) route(method, path string, protected bool, call endpoint) {
 			writeError(w, database.ErrNotFound)
 			return
 		}
-		if path == loginPath && !h.limiter.Allow(r.RemoteAddr) {
-			writeError(w, gateway.ErrLoginLimit)
+		if path == loginPath && !h.limiter.Login.Allow(r.RemoteAddr) || path == refreshPath && !h.limiter.Refresh.Allow(r.RemoteAddr) {
+			writeError(w, gateway.ErrCredentialLimit)
 			return
 		}
 		if r.ContentLength > h.maxBytes {

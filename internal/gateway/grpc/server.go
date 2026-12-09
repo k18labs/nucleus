@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	v1 "github.com/k18labs/nucleus/api/proto/nucleus/v1"
+	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/gateway"
@@ -29,12 +30,12 @@ type service struct {
 	auth     *auth.Service
 	data     *database.Service
 	cursors  *gateway.Cursors
-	limiter  *gateway.LoginLimiter
+	limiter  *gateway.CredentialLimiter
 	maxBytes int64
 	logger   *slog.Logger
 }
 
-func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.LoginLimiter, maxBytes int64, tlsConfig *tls.Config, logger *slog.Logger) *grpc.Server {
+func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, tlsConfig *tls.Config, logger *slog.Logger) *grpc.Server {
 	s := &service{auth: a, data: d, cursors: c, limiter: l, maxBytes: maxBytes, logger: logger}
 	opts := []grpc.ServerOption{
 		grpc.MaxRecvMsgSize(int(min(maxBytes, int64(math.MaxInt)))),
@@ -66,6 +67,7 @@ func (s *service) observe(ctx context.Context, req any, info *grpc.UnaryServerIn
 	if err := grpc.SetHeader(ctx, metadata.Pairs("x-request-id", id)); err != nil {
 		return nil, safeError(err)
 	}
+	ctx = audit.WithRequestID(ctx, id)
 	call := new(callState)
 	res, err := next(context.WithValue(ctx, callKey{}, call), req)
 	err = safeError(err)
@@ -95,10 +97,14 @@ func safeError(err error) error {
 func (s *service) guard(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
 	ctx, cancel := context.WithTimeout(ctx, gateway.HandlerTimeout)
 	defer cancel()
-	if info.FullMethod == v1.AuthService_Login_FullMethodName {
+	if info.FullMethod == v1.AuthService_Login_FullMethodName || info.FullMethod == v1.AuthService_Refresh_FullMethodName {
+		budget := &s.limiter.Login
+		if info.FullMethod == v1.AuthService_Refresh_FullMethodName {
+			budget = &s.limiter.Refresh
+		}
 		p, ok := peer.FromContext(ctx)
-		if !ok || p.Addr == nil || !s.limiter.Allow(p.Addr.String()) {
-			return nil, gateway.ErrLoginLimit
+		if !ok || p.Addr == nil || !budget.Allow(p.Addr.String()) {
+			return nil, gateway.ErrCredentialLimit
 		}
 	}
 	if int64(proto.Size(req.(proto.Message))) > s.maxBytes {

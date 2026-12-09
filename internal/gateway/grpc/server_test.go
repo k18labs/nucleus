@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -16,6 +17,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
 
@@ -74,9 +76,10 @@ func TestOnlyEnabledServicesRegistered(t *testing.T) {
 func TestGuardRejectsSuccessAfterServerDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var log bytes.Buffer
-		s := service{maxBytes: 64, logger: slog.New(slog.NewJSONHandler(&log, nil))}
+		s := service{maxBytes: 64, logger: slog.New(slog.NewJSONHandler(&log, nil)), limiter: gateway.NewCredentialLimiter(time.Now)}
 		info := &grpc.UnaryServerInfo{FullMethod: v1.AuthService_Refresh_FullMethodName}
 		parent := grpc.NewContextWithServerTransportStream(t.Context(), new(captureStream))
+		parent = peer.NewContext(parent, &peer.Peer{Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8081}})
 		result, err := s.observe(parent, &v1.ProjectRequest{ProjectId: "alpha"}, info, func(ctx context.Context, req any) (any, error) {
 			return s.guard(ctx, req, info, func(ctx context.Context, _ any) (any, error) {
 				state(ctx).credentialProject = "alpha"

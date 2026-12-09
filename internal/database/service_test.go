@@ -474,3 +474,113 @@ func TestMalformedPolicyVersionDeniesEntireAction(t *testing.T) {
 		}
 	}
 }
+
+func TestTypedRecordPredicates(t *testing.T) {
+	for _, mode := range []string{"policy", "filter"} {
+		for _, tc := range []struct {
+			name              string
+			typ               FieldType
+			actual, predicate string
+			want              bool
+		}{
+			{"whole before fraction", FieldTypeTimestamp, "2026-01-01T00:00:00Z", `{"op":"gt","field":"record.v","value":{"kind":"string","string":"2026-01-01T00:00:00.1Z"}}`, false},
+			{"fraction after whole", FieldTypeTimestamp, "2026-01-01T00:00:00.1Z", `{"op":"gt","field":"record.v","value":{"kind":"string","string":"2026-01-01T00:00:00Z"}}`, true},
+			{"fraction prefixes", FieldTypeTimestamp, "2026-01-01T00:00:00.12Z", `{"op":"lt","field":"record.v","value":{"kind":"string","string":"2026-01-01T00:00:00.123Z"}}`, true},
+			{"same instant membership", FieldTypeTimestamp, "2026-01-01T00:00:00Z", `{"op":"in","field":"record.v","values":[{"kind":"string","string":"2025-12-31T19:00:00-05:00"}]}`, true},
+			{"two timestamp fields", FieldTypeTimestamp, "2026-01-01T00:00:00Z", `{"op":"gte","field":"record.v","compare_field":"record.other"}`, false},
+			{"long stored string", FieldTypeString, strings.Repeat("z", 2048), `{"op":"gt","field":"record.v","value":{"kind":"string","string":"a"}}`, true},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				db, repo, a, _ := setupRepository(t)
+				a = grantScope(t, a, "record.read")
+				c := createTestCollection(t, repo, a, "events", map[string]Field{"v": {Type: tc.typ}, "other": {Type: FieldTypeTimestamp}})
+				raw, _ := json.Marshal(tc.actual)
+				r, err := repo.CreateRecord(t.Context(), a, c.ID, map[string]json.RawMessage{"v": raw, "other": json.RawMessage(`"2026-01-01T00:00:00.1Z"`)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rule := tc.predicate
+				var filter *policy.Expression
+				if mode == "filter" {
+					rule = always
+					e, err := policy.DecodeUnbound([]byte(tc.predicate))
+					if err != nil {
+						t.Fatal(err)
+					}
+					filter = &e
+				}
+				addRule(t, db, a, "record", "record.read", "", "allow", rule)
+				svc := NewService(repo, policy.NewSQLiteRepository(db))
+				rows, _, _, _, err := svc.ListRecords(t.Context(), a, c.ID, filter, time.Time{}, "", 10)
+				if err != nil || (len(rows) == 1) != tc.want {
+					t.Errorf("listed %d rows, want match %v: %v", len(rows), tc.want, err)
+				}
+				if mode == "policy" {
+					_, err = svc.GetRecord(t.Context(), a, c.ID, r.ID)
+					if tc.want && err != nil || !tc.want && !errors.Is(err, ErrDenied) {
+						t.Errorf("point read: %v, want allow %v", err, tc.want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestInvalidStoredRecordFailsClosed(t *testing.T) {
+	db, repo, a, _ := setupRepository(t)
+	a = grantScope(t, a, "record.read")
+	c := createTestCollection(t, repo, a, "docs", map[string]Field{"v": {Type: FieldTypeString, Required: true}})
+	r, err := repo.CreateRecord(t.Context(), a, c.ID, map[string]json.RawMessage{"v": json.RawMessage(`"ok"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	pred := `{"op":"neq","field":"record.v","value":{"kind":"string","string":"other"}}`
+	filter, err := policy.DecodeUnbound([]byte(pred))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{always, pred} {
+		if _, err := db.Exec("DELETE FROM policies"); err != nil {
+			t.Fatal(err)
+		}
+		addRule(t, db, a, "record", "record.read", "", "allow", rule)
+		for _, bad := range []string{`{"v":123}`, `{"v":null}`, `{}`} {
+			if _, err := db.Exec("UPDATE records SET data_json=? WHERE project_id=? AND id=?", bad, a.ProjectID(), r.ID); err != nil {
+				t.Fatal(err)
+			}
+			rows, _, _, _, err := svc.ListRecords(t.Context(), a, c.ID, &filter, time.Time{}, "", 10)
+			if !errors.Is(err, ErrUnavailable) || len(rows) != 0 {
+				t.Errorf("stored %s returned %d rows, error %v", bad, len(rows), err)
+			}
+			if _, err := svc.GetRecord(t.Context(), a, c.ID, r.ID); !errors.Is(err, ErrUnavailable) {
+				t.Errorf("stored %s point read: %v", bad, err)
+			}
+		}
+	}
+}
+
+func TestCreateCollectionAuditTransaction(t *testing.T) {
+	db, repo, a, _ := setupRepository(t)
+	a = grantScope(t, a, "collection.create")
+	addRule(t, db, a, "collection", "collection.create", "", "allow", always)
+	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	schema := CollectionSchema{Fields: map[string]Field{}}
+	c, err := svc.CreateCollection(t.Context(), a, "private-name", schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM audit_events WHERE project_id=? AND actor_id=? AND actor_type=? AND action='collection.create' AND target_type='collection' AND target_id=? AND outcome='success'`, a.ProjectID(), a.Principal().ID(), a.Principal().Type(), c.ID).Scan(&count); err != nil || count != 1 {
+		t.Errorf("audit rows=%d: %v", count, err)
+	}
+	if _, err := db.Exec(`CREATE TRIGGER reject_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT,'test audit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateCollection(t.Context(), a, "must-rollback", schema); err == nil {
+		t.Error("expected audit failure")
+	}
+	if err := db.QueryRow("SELECT count(*) FROM collections WHERE project_id=? AND name='must-rollback'", a.ProjectID()).Scan(&count); err != nil || count != 0 {
+		t.Errorf("rolled-back collections=%d: %v", count, err)
+	}
+}

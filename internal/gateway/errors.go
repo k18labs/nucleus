@@ -9,7 +9,7 @@ import (
 )
 
 var ErrBodySize = errors.New("request too large")
-var ErrLoginLimit = errors.New("too many login attempts")
+var ErrCredentialLimit = errors.New("too many credential attempts")
 
 type Failure struct {
 	HTTPStatus int
@@ -35,8 +35,8 @@ func ClassifyError(err error) Failure {
 		return Failure{409, "ABORTED", codes.Aborted, "Resource conflict."}
 	case errors.Is(err, ErrBodySize):
 		return Failure{413, "RESOURCE_EXHAUSTED", codes.ResourceExhausted, "Request body too large."}
-	case errors.Is(err, ErrLoginLimit):
-		return Failure{429, "RESOURCE_EXHAUSTED", codes.ResourceExhausted, "Too many login attempts."}
+	case errors.Is(err, ErrCredentialLimit):
+		return Failure{429, "RESOURCE_EXHAUSTED", codes.ResourceExhausted, "Too many credential attempts."}
 	}
 
 	return Failure{503, "UNAVAILABLE", codes.Unavailable, "Service unavailable."}

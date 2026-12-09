@@ -98,20 +98,25 @@ func (c *Cursors) Decode(token string, q PageQuery, now time.Time) (time.Time, s
 	return p.CreatedAt, p.ID, nil
 }
 
-// LoginLimiter uses a shared fixed minute window. At capacity it rejects
-// unknown sources until the next window, preserving existing attempt counts.
-type LoginLimiter struct {
+// CredentialLimiter maintains independent login and refresh budgets shared
+// across transports. Each window bounds both attempts per peer and tracked peers.
+type CredentialLimiter struct {
+	Login   attemptBudget
+	Refresh attemptBudget
+}
+
+type attemptBudget struct {
 	now    func() time.Time
 	mu     sync.Mutex
 	window int64
 	counts map[netip.Addr]uint8
 }
 
-func NewLoginLimiter(now func() time.Time) *LoginLimiter {
-	return &LoginLimiter{now: now}
+func NewCredentialLimiter(now func() time.Time) *CredentialLimiter {
+	return &CredentialLimiter{Login: attemptBudget{now: now}, Refresh: attemptBudget{now: now}}
 }
 
-func (l *LoginLimiter) Allow(peer string) bool {
+func (l *attemptBudget) Allow(peer string) bool {
 	address, err := netip.ParseAddrPort(peer)
 	if err != nil {
 		return false
