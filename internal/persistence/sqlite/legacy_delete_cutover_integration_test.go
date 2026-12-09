@@ -301,8 +301,8 @@ func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(
 	}
 }
 
-func TestStagedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t *testing.T) {
-	buildTrace := func(t *testing.T, privateEvent outbox.EventType) []map[string]any {
+func TestPopulatedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t *testing.T) {
+	buildTrace := func(t *testing.T, privateEvent outbox.EventType, staged bool) []map[string]any {
 		t.Helper()
 		ctx := context.Background()
 		path := filepath.Join(t.TempDir(), "paired-history.db")
@@ -439,15 +439,17 @@ func TestStagedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t *te
 		if _, err := db.ExecContext(ctx, `UPDATE outbox SET created_at='2000-01-01T00:00:00.000000000Z' WHERE project_id=?`, project.ID); err != nil {
 			t.Fatal(err)
 		}
-		if err := migrate(ctx, db, migrationFSThrough(t, 16)); err != nil {
-			t.Fatalf("stage populated schema-15 database at schema 16: %v", err)
-		}
-		if err := db.Close(); err != nil {
-			t.Fatal(err)
-		}
-		db, err = Open(ctx, path)
-		if err != nil {
-			t.Fatal(err)
+		if staged {
+			if err := migrate(ctx, db, migrationFSThrough(t, 16)); err != nil {
+				t.Fatalf("stage populated schema-15 database at schema 16: %v", err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			db, err = Open(ctx, path)
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
 		defer db.Close()
 		if err := Migrate(ctx, db); err != nil {
@@ -539,10 +541,17 @@ func TestStagedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t *te
 		return []map[string]any{ack, cue, postFrame}
 	}
 
-	updateTrace := buildTrace(t, outbox.EventRecordUpdated)
-	deleteTrace := buildTrace(t, outbox.EventRecordDeleted)
-	if !reflect.DeepEqual(updateTrace, deleteTrace) {
-		t.Fatalf("decoded peer frames differ between private update and delete histories:\nupdate: %v\ndelete: %v", updateTrace, deleteTrace)
+	for _, upgrade := range []struct {
+		name   string
+		staged bool
+	}{{name: "direct-15-to-current"}, {name: "staged-15-through-16" , staged: true}} {
+		t.Run(upgrade.name, func(t *testing.T) {
+			updateTrace := buildTrace(t, outbox.EventRecordUpdated, upgrade.staged)
+			deleteTrace := buildTrace(t, outbox.EventRecordDeleted, upgrade.staged)
+			if !reflect.DeepEqual(updateTrace, deleteTrace) {
+				t.Fatalf("decoded peer frames differ between private update and delete histories:\nupdate: %v\ndelete: %v", updateTrace, deleteTrace)
+			}
+		})
 	}
 }
 

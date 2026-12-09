@@ -233,6 +233,13 @@ func rebuildReplayCheckpointsFromSchemaEpoch(ctx context.Context, tx *sql.Tx) er
 	if err := tx.QueryRowContext(ctx, `SELECT source_schema_version FROM outbox_replay_checkpoint_context WHERE singleton=1`).Scan(&sourceVersion); err != nil {
 		return fmt.Errorf("read persisted source schema version: %w", err)
 	}
+	// Migration 0018 already records the correct full-history boundary for
+	// sources <=15 and 17. Preserve it when 0019 is applied later so post-0018
+	// events and projects remain replayable. Only source 16 lacks an 0018
+	// checkpoint and needs reconstruction from the 0016 epoch.
+	if sourceVersion != 16 {
+		return nil
+	}
 	var epochText string
 	if err := tx.QueryRowContext(ctx, `SELECT applied_at FROM schema_migrations WHERE version=16`).Scan(&epochText); err != nil {
 		return fmt.Errorf("read schema-16 migration epoch: %w", err)

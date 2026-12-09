@@ -12,6 +12,9 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/outbox"
 )
 
 func TestOpenConfiguresFileBackedSQLite(t *testing.T) {
@@ -407,6 +410,83 @@ func TestSchema17MigrationBackfillsEveryProjectHead(t *testing.T) {
 			t.Fatalf("schema-17 checkpoint %s=%d err=%v, want epoch sequence %d", project, got, err, want)
 		}
 	}
+}
+
+func TestSchema19PreservesInitializedSchema18CheckpointsAndNewProjects(t *testing.T) {
+	ctx := context.Background()
+	db := openDatabase(t)
+	if err := migrate(ctx, db, migrationFSThrough(t, 15)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES('old','old','Old','active','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO collections(id,project_id,name,schema_json,schema_version,created_at) VALUES('old-items','old','items','{"fields":{}}',1,'2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	insertEvents := func(project, collection string, start, end int) {
+		t.Helper()
+		for seq := start; seq <= end; seq++ {
+			eventID := fmt.Sprintf("00000000-0000-4000-8000-%012d", seq)
+			if _, err := db.ExecContext(ctx, `INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES(?,?,?,'record.updated',?,'row',1,'2026-12-09T00:00:00.000000000Z')`, project, seq, eventID, collection); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lastID := fmt.Sprintf("00000000-0000-4000-8000-%012d", end)
+		if _, err := db.ExecContext(ctx, `INSERT INTO outbox_sequence(project_id,last_sequence,last_event_id) VALUES(?,?,?) ON CONFLICT(project_id) DO UPDATE SET last_sequence=excluded.last_sequence,last_event_id=excluded.last_event_id`, project, end, lastID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insertEvents("old", "old-items", 1, 5)
+	if err := migrate(ctx, db, migrationFSThrough(t, 18)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES('new','new','New','active','2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO collections(id,project_id,name,schema_json,schema_version,created_at) VALUES('new-items','new','items','{"fields":{}}',1,'2026-12-09T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	insertEvents("old", "old-items", 6, 20)
+	insertEvents("new", "new-items", 1, 2)
+	if err := migrate(ctx, db, migrationFSThrough(t, 19)); err != nil {
+		t.Fatal(err)
+	}
+	var checkpoint int64
+	if err := db.QueryRowContext(ctx, `SELECT sequence FROM outbox_replay_checkpoints WHERE project_id='old'`).Scan(&checkpoint); err != nil || checkpoint != 5 {
+		t.Fatalf("existing schema-18 checkpoint=%d err=%v, want preserved migration boundary 5", checkpoint, err)
+	}
+	var newCheckpointCount int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM outbox_replay_checkpoints WHERE project_id='new'`).Scan(&newCheckpointCount); err != nil || newCheckpointCount != 0 {
+		t.Fatalf("new project's legacy checkpoint rows=%d err=%v, want none", newCheckpointCount, err)
+	}
+	newScope, err := identity.NewServiceScope("migration-test", "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newFloor, newEvents, err := outbox.NewSQLiteRepository(db).ReadReplayPage(ctx, newScope, 0, 32)
+	if err != nil || newFloor != 0 || len(newEvents) != 2 || newEvents[0].Sequence != 1 || newEvents[1].Sequence != 2 {
+		t.Fatalf("new project's ordinary replay floor=%d events=%v err=%v, want sequences 1,2 without checkpoint", newFloor, sequences(newEvents), err)
+	}
+	scope, err := identity.NewServiceScope("migration-test", "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageFloor, events, err := outbox.NewSQLiteRepository(db).ReadReplayPage(ctx, scope, 12, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pageFloor != 0 || len(events) != 8 || events[0].Sequence != 13 || events[len(events)-1].Sequence != 20 {
+		t.Fatalf("post-checkpoint replay floor=%d events=%d first/last=%v, want sequences 13..20", pageFloor, len(events), sequences(events))
+	}
+}
+
+func sequences(events []outbox.Event) []int64 {
+	result := make([]int64, len(events))
+	for i, event := range events {
+		result[i] = event.Sequence
+	}
+	return result
 }
 
 func TestSchema16TombstoneUpgradeCheckpointsOnlyPreEpochHistory(t *testing.T) {

@@ -14,6 +14,9 @@
 - Create a populated schema-16 history with a post-0016 delete and intact tombstone, upgrade to the latest schema, and verify the valid cursor replays normally without a checkpoint cue or skipped sequence.
 - Create a staged schema-15 → schema-16 history with a retained pre-0016 delete lacking a tombstone, then upgrade to 0018. Verify a previously authorized owner gets the generic refresh cue and that a matched update-only history gets the same exact peer-visible frames.
 - Verify migration checkpoint rows cover every project at its migration-time head, including update-only and empty projects as appropriate, and remain stable after reopen and append.
+- Upgrade a populated source-15 database through schema 18, append events and create a project, then apply schema 19. Preserve the original source-15 checkpoint, leave the newer project's history without a legacy checkpoint, and prove cursor-12 replay still returns events 13–20.
+- Compare the populated paired decoded WebSocket trace for both direct schema-15 → current and staged schema-15 → schema-16 → current upgrades.
+- Document that schema-16 timestamp reconstruction assumes outbox creation timestamps are correctly ordered against the migration catalog clock; retain exact-boundary and one-nanosecond-after tests.
 - Retain current identity, collection snapshot, transient-error and event/resource authorization checks.
 
 **Implementation scope:** SQLite migration runner and migration 0018, outbox repository interface/implementation, realtime hub checkpoint handling, migration/outbox/realtime integration tests. Keep migration 0017 byte-identical. Do not edit unrelated plan/ledger artifacts. No nested agents and no push.

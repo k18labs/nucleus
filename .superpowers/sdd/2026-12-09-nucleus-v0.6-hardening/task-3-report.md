@@ -119,3 +119,46 @@ git diff --check
 git diff d698e84 --quiet -- internal/persistence/sqlite/migrations/0014_realtime_outbox.sql internal/persistence/sqlite/migrations/0017_realtime_legacy_delete_cutover.sql
 (exit 0; migrations 0014 and 0017 are unchanged)
 ```
+
+## Follow-up: preserve schema-18 checkpoints
+
+The independent review found migration 0019 incorrectly recomputed a source-15 project's checkpoint from its latest head when the database had already run schema 18 and accepted new writes. A regression was added first and failed as expected:
+
+```text
+go test ./internal/persistence/sqlite -run '^TestSchema19PreservesInitializedSchema18CheckpointsAndNewProjects$' -count=1 -timeout=60s
+--- FAIL: TestSchema19PreservesInitializedSchema18CheckpointsAndNewProjects
+    migrations_test.go:457: existing schema-18 checkpoint=20 err=<nil>, want preserved migration boundary 5
+FAIL
+```
+
+Migration 0019 now preserves the rows initialized by migration 0018 for source versions other than 16. Source 16 is the one staged path where migration 0018 left no checkpoint; it still rebuilds at the schema-16 epoch. The regression upgrades source 15 to schema 18 at head 5, appends events 6–20, adds a second project with events 1–2, then applies 19. It verifies checkpoint 5 remains, cursor-12 replay yields events 13–20, and the new project has no checkpoint and replays events 1–2 normally.
+
+The populated paired WebSocket comparison is parameterized for both direct schema 15 → current and staged schema 15 → 16 → current upgrades. Both compare full decoded traces from update-only and private-delete histories. Existing schema-16 tests include an event timestamp exactly equal to the epoch (included in the checkpoint) and one nanosecond later (left for replay). Epoch reconstruction relies on outbox timestamps and the schema migration catalog using correctly ordered clocks; if the host clock moves backward, a pre-epoch event may have a later creation timestamp and fall outside the inferred prefix. This is an operational limitation of reconstructing the historical boundary from timestamps; this fix documents it rather than changing the already-deployed schema-16 representation.
+
+Final follow-up verification:
+
+```text
+go test ./internal/persistence/sqlite -run '^Test(Schema19PreservesInitializedSchema18CheckpointsAndNewProjects|PopulatedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete|Schema16TombstoneUpgradeCheckpointsOnlyPreEpochHistory|StagedSchema15To16CheckpointIgnoresPrivateEventType|ReplayCheckpointMigrationRollbackRetriesWithOriginalSourceVersion|PopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket)$' -count=1 -timeout=120s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 1.067s
+
+go test ./internal/realtime -run '^Test(MigrationCheckpointHidesPrivateUpdateVersusDeleteWireTrace|LegacyReplayCheckpointRefreshesOwnerSnapshotsWithoutRowActivity|Schema16TombstonedDeleteReplaysWithoutMigrationCue)$' -count=1 -timeout=60s
+ok   github.com/k18labs/nucleus/internal/realtime 0.419s
+
+go test ./internal/persistence/sqlite ./internal/realtime ./internal/database ./internal/gateway/websocket -count=1
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 2.615s
+ok   github.com/k18labs/nucleus/internal/realtime 5.880s
+ok   github.com/k18labs/nucleus/internal/database 2.200s
+ok   github.com/k18labs/nucleus/internal/gateway/websocket 0.788s
+
+go test -race -count=1 ./internal/persistence/sqlite ./internal/realtime ./internal/database ./internal/gateway/websocket
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 15.698s
+ok   github.com/k18labs/nucleus/internal/realtime 37.527s
+ok   github.com/k18labs/nucleus/internal/database 12.938s
+ok   github.com/k18labs/nucleus/internal/gateway/websocket 2.578s
+
+go vet ./internal/persistence/sqlite ./internal/realtime ./internal/database ./internal/gateway/websocket
+(exit 0; no output)
+
+git diff --check
+(exit 0; only LF-to-CRLF working-copy notices)
+```
