@@ -139,7 +139,7 @@ func TestStarterProjectMigrationAdoptsCompatibleLegacySeed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			project, err := admin.NewService(db).AdoptStarter(ctx, scope, "legacy-starter")
+			project, err := admin.NewService(db, nil).AdoptStarter(ctx, scope, "legacy-starter")
 			if tc.conflict {
 				if !errors.Is(err, admin.ErrStarterSeedConflict) {
 					t.Fatalf("AdoptStarter(incompatible seed) error = %v", err)

@@ -24,10 +24,11 @@ type Service struct {
 	db       *sql.DB
 	projects projects.Repository
 	audit    *audit.Repository
+	auth     *auth.Service
 }
 
-func NewService(db *sql.DB) *Service {
-	return &Service{db: db, projects: projects.NewSQLiteRepository(db), audit: audit.NewRepository(db)}
+func NewService(db *sql.DB, login *auth.Service) *Service {
+	return &Service{db: db, projects: projects.NewSQLiteRepository(db), audit: audit.NewRepository(db), auth: login}
 }
 
 // CreateProject gives only the authenticated creator an owner membership.

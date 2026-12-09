@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/policy"
 )
 
@@ -23,7 +24,7 @@ type builtInRole struct {
 
 // Permission JSON is sorted so equivalent legacy permission sets can be compared.
 var builtInRoles = [...]builtInRole{
-	{ownerRoleID, "owner", `["audit.read","collection.create","collection.read","membership.manage","policy.manage","record.delete","record.read","record.write","user.manage"]`},
+	{ownerRoleID, auth.ProjectOwnerRoleName, `["audit.read","collection.create","collection.read","membership.manage","policy.manage","record.delete","record.read","record.write","user.manage"]`},
 	{"administrator", "administrator", `["audit.read","collection.read","membership.manage","policy.manage","user.manage"]`},
 	{"developer", "developer", `["collection.read"]`},
 	{"auditor", "auditor", `["audit.read"]`},

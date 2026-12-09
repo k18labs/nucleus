@@ -482,7 +482,7 @@ func setupAdmin(t *testing.T) (*sql.DB, *admin.Service) {
 	if err := sqlite.Migrate(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
-	return db, admin.NewService(db)
+	return db, admin.NewService(db, nil)
 }
 
 func operatorScope(t *testing.T, db *sql.DB, id string, role identity.PlatformRole) identity.PlatformScope {

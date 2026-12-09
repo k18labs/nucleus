@@ -13,6 +13,56 @@ import (
 	"github.com/k18labs/nucleus/internal/identity"
 )
 
+func TestProjectUserPasswordProofUsesTimeOfVerification(t *testing.T) {
+	ctx := t.Context()
+	db := openAuthDB(t)
+	initial := newTestService(t, db)
+	const projectID, email, password = "project-a", "reader@example.test", "a long passphrase for tests"
+	createTestProject(t, db, projectID)
+	challenge, err := initial.RegisterUser(ctx, projectID, email, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := initial.VerifyEmail(ctx, projectID, challenge.Token); err != nil {
+		t.Fatal(err)
+	}
+	passwords, err := NewPasswordManager(PasswordParams{MemoryKiB: 8192, Iterations: 2, Threads: 1}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewService(db, passwords)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifiedAt := time.Now().UTC()
+	createdAt := verifiedAt.Add(6 * time.Minute)
+	var clockReads int
+	service.now = func() time.Time {
+		clockReads++
+		if clockReads == 1 {
+			return verifiedAt
+		}
+		return createdAt
+	}
+	credentials, err := service.AuthenticateUser(ctx, projectID, email, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var proof sql.NullString
+	var creation, passwordHash string
+	if err := db.QueryRowContext(ctx, `SELECT s.password_verified_at,s.created_at,u.password_hash
+		FROM sessions s JOIN users u ON u.project_id = s.project_id AND u.id = s.principal_id
+		WHERE s.project_id = ? AND s.id = ?`, projectID, credentials.SessionID).Scan(&proof, &creation, &passwordHash); err != nil {
+		t.Fatal(err)
+	}
+	if proof.String != formatAuthTime(verifiedAt) || creation != formatAuthTime(createdAt) {
+		t.Fatalf("stored proof %v and creation %q do not match verification and session creation times", proof, creation)
+	}
+	if needsRehash, err := passwords.NeedsRehash(passwordHash); err != nil || needsRehash {
+		t.Fatalf("password hash was not upgraded: needsRehash=%t, err=%v", needsRehash, err)
+	}
+}
+
 func TestProjectUserRegistrationVerificationAndProjectBoundSession(t *testing.T) {
 	ctx := context.Background()
 	db := openAuthDB(t)

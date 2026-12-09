@@ -307,9 +307,20 @@ func (s *Service) ResolveProjectScope(ctx context.Context, authenticated Authent
 	if !active {
 		return identity.ProjectScope{}, ErrInvalidCredentials
 	}
+	scope, err := readProjectRoles(ctx, tx, resolvedPrincipal, projectID)
+	if err != nil {
+		return identity.ProjectScope{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return identity.ProjectScope{}, fmt.Errorf("commit project scope resolution: %w", err)
+	}
+	return scope, nil
+}
+
+func readProjectRoles(ctx context.Context, tx *sql.Tx, principal identity.Principal, projectID string) (identity.ProjectScope, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT r.id, r.permissions_json FROM memberships m
 		JOIN roles r ON r.project_id = m.project_id AND r.id = m.role_id
-		WHERE m.project_id = ? AND m.principal_type = ? AND m.principal_id = ? ORDER BY r.id`, projectID, resolvedPrincipal.Type(), resolvedPrincipal.ID())
+		WHERE m.project_id = ? AND m.principal_type = ? AND m.principal_id = ? ORDER BY r.id`, projectID, principal.Type(), principal.ID())
 	if err != nil {
 		return identity.ProjectScope{}, fmt.Errorf("read project memberships: %w", err)
 	}
@@ -359,12 +370,9 @@ func (s *Service) ResolveProjectScope(ctx context.Context, authenticated Authent
 		permissions = append(permissions, permission)
 	}
 	sort.Strings(permissions)
-	scope, err := identity.NewProjectScopeWithRoles(resolvedPrincipal, projectID, roleIDs, permissions)
+	scope, err := identity.NewProjectScopeWithRoles(principal, projectID, roleIDs, permissions)
 	if err != nil {
 		return identity.ProjectScope{}, fmt.Errorf("construct project scope: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return identity.ProjectScope{}, fmt.Errorf("commit project scope resolution: %w", err)
 	}
 	return scope, nil
 }
@@ -601,6 +609,9 @@ func (s *Service) DisableOperator(ctx context.Context, authenticated Authenticat
 		if !replacement {
 			return ErrLastActiveOperator
 		}
+	}
+	if err := ensureOperatorProjectsRetainOwners(ctx, tx, operatorID); err != nil {
+		return err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE operators SET status = 'disabled' WHERE id = ? AND status = 'active'`, operatorID)
 	if err != nil {
