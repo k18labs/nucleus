@@ -2,7 +2,10 @@
 // by internal service and repository boundaries.
 package identity
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 type PrincipalType string
 
@@ -47,7 +50,22 @@ type ProjectScope struct {
 // NewStorageRecoveryScope creates a trusted internal principal with no user
 // permissions. Credential parsing through NewPrincipal cannot create it.
 func NewStorageRecoveryScope(projectID string) (ProjectScope, error) {
-	return NewProjectScope(Principal{id: "storage-recovery", type_: PrincipalService}, projectID, "storage-recovery", nil)
+	return NewServiceScope("storage-recovery", projectID)
+}
+
+// NewServiceScope creates a trusted, permissionless service identity for one
+// project. Service principals cannot be created from user credentials.
+func NewServiceScope(serviceName, projectID string) (ProjectScope, error) {
+	if serviceName == "" || serviceName != strings.TrimSpace(serviceName) || len(serviceName) > 64 {
+		return ProjectScope{}, fmt.Errorf("service scope requires a name of 1 to 64 trimmed bytes")
+	}
+	for _, ch := range serviceName {
+		if !(ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '-') {
+			return ProjectScope{}, fmt.Errorf("service scope name must contain lowercase ASCII letters, digits, or hyphens")
+		}
+	}
+	principal := Principal{id: "service/" + serviceName, type_: PrincipalService}
+	return NewProjectScope(principal, projectID, "service/"+serviceName, nil)
 }
 
 // NewProjectScope should be called only after checking that principal is

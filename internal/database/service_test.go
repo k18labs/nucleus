@@ -130,6 +130,42 @@ func TestServiceRecordDecisionsAndPatches(t *testing.T) {
 	}
 }
 
+func TestAuthorizeRecordEventReturnsOnlyCurrentDecision(t *testing.T) {
+	ctx := context.Background()
+	db, repo, scope, _ := setupRepository(t)
+	scope = grantScope(t, scope, "record.read")
+	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	c := createTestCollection(t, repo, scope, "realtime", map[string]Field{"visibility": {Type: FieldTypeString, Required: true}})
+	addRule(t, db, scope, "record", "record.read", "", "allow", always)
+	record, err := repo.CreateRecord(ctx, scope, c.ID, map[string]json.RawMessage{"visibility": json.RawMessage(`"public"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := policy.String("public")
+	filter := policy.Expression{Op: policy.OpEqual, Field: "record.visibility", Value: &public}
+	allowed, err := svc.AuthorizeRecordEvent(ctx, scope, c.ID, record.ID, "record.created", &filter)
+	if err != nil || !allowed {
+		t.Fatalf("authorized current event = %v, %v", allowed, err)
+	}
+	private := policy.String("private")
+	filter.Value = &private
+	allowed, err = svc.AuthorizeRecordEvent(ctx, scope, c.ID, record.ID, "record.updated", &filter)
+	if err != nil || allowed {
+		t.Fatalf("nonmatching event = %v, %v", allowed, err)
+	}
+	if err := repo.DeleteRecord(ctx, scope, c.ID, record.ID, record.Version); err != nil {
+		t.Fatal(err)
+	}
+	allowed, err = svc.AuthorizeRecordEvent(ctx, scope, c.ID, record.ID, "record.deleted", nil)
+	if err != nil || !allowed {
+		t.Fatalf("static delete authorization = %v, %v", allowed, err)
+	}
+	allowed, err = svc.AuthorizeRecordEvent(ctx, scope, c.ID, record.ID, "record.deleted", &filter)
+	if err != nil || allowed {
+		t.Fatalf("filtered delete must fail closed = %v, %v", allowed, err)
+	}
+}
+
 func TestServiceListsAllowedCollectionBeyondFirstCandidateBatch(t *testing.T) {
 	ctx := context.Background()
 	db, repo, a, _ := setupRepository(t)

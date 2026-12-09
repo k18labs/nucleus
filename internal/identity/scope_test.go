@@ -1,6 +1,9 @@
 package identity
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestProjectScopeCarriesOnlyResolvedMembership(t *testing.T) {
 	principal, err := NewPrincipal("user-1", PrincipalUser)
@@ -48,5 +51,20 @@ func TestRecoveryScopeCannotBeIssuedByCredentialConstructor(t *testing.T) {
 	}
 	if _, err = NewPlatformScope(scope.Principal()); err == nil {
 		t.Fatal("service principal acquired platform scope")
+	}
+}
+
+func TestNamedServiceScopeIsTrustedProjectScopedAndPermissionless(t *testing.T) {
+	scope, err := NewServiceScope("realtime-retention", "project-a")
+	if err != nil || !scope.Valid() || scope.ProjectID() != "project-a" || scope.Principal().Type() != PrincipalService || scope.HasPermission("record.read") {
+		t.Fatalf("service scope = %#v, %v", scope, err)
+	}
+	if scope.Principal().ID() != "service/realtime-retention" {
+		t.Fatalf("service principal ID = %q", scope.Principal().ID())
+	}
+	for _, name := range []string{"", "Realtime", "realtime retention", "realtime/retention", strings.Repeat("a", 65)} {
+		if _, err := NewServiceScope(name, "project-a"); err == nil {
+			t.Errorf("NewServiceScope(%q) succeeded", name)
+		}
 	}
 }

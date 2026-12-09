@@ -89,7 +89,7 @@ func TestLoadDesignExample(t *testing.T) {
 			RequestBytes: 1_048_576, StorageMaxObjectBytes: 64 << 20, StorageBucketQuotaBytes: 1 << 30,
 			StorageProjectQuotaBytes: 4 << 30, StorageMaxConcurrentUploads: 4, StorageReservationTTL: 15 * time.Minute,
 		},
-		Realtime: RealtimeConfig{TicketTTL: 60 * time.Second, TicketLimit: 1024, TicketsPerSession: 4},
+		Realtime: Default().Realtime,
 	}
 	if cfg != want {
 		t.Fatalf("Load() = %#v, want %#v", cfg, want)
@@ -210,7 +210,8 @@ tickets_per_session = 3
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := RealtimeConfig{TicketTTL: 30 * time.Second, TicketLimit: 200, TicketsPerSession: 3}
+	want := Default().Realtime
+	want.TicketTTL, want.TicketLimit, want.TicketsPerSession = 30*time.Second, 200, 3
 	if cfg.Realtime != want {
 		t.Fatalf("realtime config = %+v, want %+v", cfg.Realtime, want)
 	}

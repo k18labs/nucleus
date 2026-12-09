@@ -86,13 +86,13 @@ func (r *sqliteRepository) EarliestSequence(ctx context.Context, scope identity.
 	return sequence, nil
 }
 
-func (r *sqliteRepository) Prune(ctx context.Context, before time.Time, batch int) (int, error) {
-	if before.IsZero() || batch < 1 || batch > MaxPruneBatch {
+func (r *sqliteRepository) Prune(ctx context.Context, scope identity.ProjectScope, before time.Time, batch int) (int, error) {
+	if !scope.Valid() || scope.Principal().Type() != identity.PrincipalService || before.IsZero() || batch < 1 || batch > MaxPruneBatch {
 		return 0, ErrInvalid
 	}
 	result, err := r.db.ExecContext(ctx, `DELETE FROM outbox WHERE rowid IN (
-		SELECT rowid FROM outbox WHERE created_at < ? ORDER BY created_at, project_id, sequence LIMIT ?
-	)`, before.UTC().Format(timestampLayout), batch)
+		SELECT rowid FROM outbox WHERE project_id=? AND created_at < ? ORDER BY created_at, sequence LIMIT ?
+	)`, scope.ProjectID(), before.UTC().Format(timestampLayout), batch)
 	if err != nil {
 		return 0, fmt.Errorf("prune old outbox events: %w", err)
 	}

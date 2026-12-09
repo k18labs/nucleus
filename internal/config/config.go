@@ -103,12 +103,20 @@ type LimitsConfig struct {
 	StorageReservationTTL       time.Duration `toml:"storage_reservation_ttl"`
 }
 
-// RealtimeConfig bounds short-lived tickets used to open WebSocket sessions.
-// Additional dispatcher limits are added with the realtime hub implementation.
+// RealtimeConfig bounds tickets, subscriptions, event queues, and replay work.
 type RealtimeConfig struct {
-	TicketTTL         time.Duration `toml:"ticket_ttl"`
-	TicketLimit       int           `toml:"ticket_limit"`
-	TicketsPerSession int           `toml:"tickets_per_session"`
+	TicketTTL                     time.Duration `toml:"ticket_ttl"`
+	TicketLimit                   int           `toml:"ticket_limit"`
+	TicketsPerSession             int           `toml:"tickets_per_session"`
+	MaxConnections                int           `toml:"max_connections"`
+	MaxSubscriptionsPerConnection int           `toml:"max_subscriptions_per_connection"`
+	QueueEvents                   int           `toml:"queue_events"`
+	MaxFrameBytes                 int           `toml:"max_frame_bytes"`
+	ReplayPageSize                int           `toml:"replay_page_size"`
+	PollInterval                  time.Duration `toml:"poll_interval"`
+	Retention                     time.Duration `toml:"retention"`
+	TicketCleanupInterval         time.Duration `toml:"ticket_cleanup_interval"`
+	IdentityCheckInterval         time.Duration `toml:"identity_check_interval"`
 }
 
 // Load decodes one strict TOML document and validates the supported
@@ -191,6 +199,9 @@ func defaultConfig() Config {
 			TicketTTL:         60 * time.Second,
 			TicketLimit:       1024,
 			TicketsPerSession: 4,
+			MaxConnections:    256, MaxSubscriptionsPerConnection: 8, QueueEvents: 64,
+			MaxFrameBytes: 16 << 10, ReplayPageSize: 100, PollInterval: 250 * time.Millisecond,
+			Retention: 7 * 24 * time.Hour, TicketCleanupInterval: time.Minute, IdentityCheckInterval: 5 * time.Second,
 		},
 	}
 }
@@ -247,6 +258,12 @@ func (r RealtimeConfig) validate() error {
 	}
 	if r.TicketsPerSession < 1 || r.TicketsPerSession > 16 || r.TicketsPerSession > r.TicketLimit {
 		return fmt.Errorf("validate config: realtime.tickets_per_session must be between 1 and 16 and no greater than realtime.ticket_limit")
+	}
+	if r.MaxConnections < 1 || r.MaxConnections > 100000 || r.MaxSubscriptionsPerConnection < 1 || r.MaxSubscriptionsPerConnection > 256 || r.QueueEvents < 1 || r.QueueEvents > 10000 || r.MaxFrameBytes < 256 || r.MaxFrameBytes > 1<<20 || r.ReplayPageSize < 1 || r.ReplayPageSize > 1000 {
+		return fmt.Errorf("validate config: realtime dispatcher limits are outside supported bounds")
+	}
+	if r.PollInterval < 10*time.Millisecond || r.PollInterval > time.Minute || r.Retention < time.Hour || r.Retention > 365*24*time.Hour || r.TicketCleanupInterval < time.Second || r.TicketCleanupInterval > time.Hour || r.IdentityCheckInterval < time.Second || r.IdentityCheckInterval > time.Minute {
+		return fmt.Errorf("validate config: realtime dispatcher intervals are outside supported bounds")
 	}
 	return nil
 }

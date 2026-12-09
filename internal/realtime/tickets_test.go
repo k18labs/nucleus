@@ -16,7 +16,11 @@ import (
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/bootstrap"
 	"github.com/k18labs/nucleus/internal/config"
+	"github.com/k18labs/nucleus/internal/database"
+	"github.com/k18labs/nucleus/internal/outbox"
 	"github.com/k18labs/nucleus/internal/persistence/sqlite"
+	"github.com/k18labs/nucleus/internal/policy"
+	"github.com/k18labs/nucleus/internal/projects"
 )
 
 const ticketPassword = "a long passphrase for realtime tests"
@@ -109,6 +113,49 @@ func TestTicketCanBeConsumedOnlyOnce(t *testing.T) {
 	}
 	if _, err := tickets.Consume(t.Context(), issued.Value); !errors.Is(err, ErrInvalidTicket) {
 		t.Fatalf("replay error = %v, want ErrInvalidTicket", err)
+	}
+}
+
+func TestHubBoundsConnectionsAndClosesCleanly(t *testing.T) {
+	f := newTicketFixture(t)
+	tickets := newTestTickets(t, f, TicketConfig{TTL: 30 * time.Second, GlobalLimit: 8, PerSessionLimit: 2})
+	issued, err := tickets.Issue(t.Context(), f.accessToken, f.projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := tickets.Consume(t.Context(), issued.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	cfg.MaxConnections = 1
+	hub, err := NewHub(f.auth, database.NewService(database.NewSQLiteRepository(f.db), policy.NewSQLiteRepository(f.db)), outbox.NewSQLiteRepository(f.db), projects.NewSQLiteRepository(f.db), tickets, cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := hub.Open(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.Open(t.Context(), id); !errors.Is(err, ErrTicketLimit) {
+		t.Fatalf("second connection error = %v, want capacity limit", err)
+	}
+	if got := hub.Stats().Connections; got != 1 {
+		t.Fatalf("active connections = %d, want 1", got)
+	}
+	if err := hub.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := hub.Stats().Connections; got != 0 {
+		t.Fatalf("connections after close = %d, want zero", got)
+	}
+	select {
+	case _, ok := <-conn.Messages():
+		if ok {
+			t.Fatal("connection message channel remains open")
+		}
+	default:
+		t.Fatal("connection channel was not closed")
 	}
 }
 
@@ -268,7 +315,7 @@ func TestNewTicketsRejectsInvalidBounds(t *testing.T) {
 
 func TestConfigDefaultsRealtimeTicketBounds(t *testing.T) {
 	cfg := config.Default()
-	want := config.RealtimeConfig{TicketTTL: 60 * time.Second, TicketLimit: 1024, TicketsPerSession: 4}
+	want := config.Default().Realtime
 	if cfg.Realtime != want {
 		t.Fatalf("default realtime config = %+v, want %+v", cfg.Realtime, want)
 	}

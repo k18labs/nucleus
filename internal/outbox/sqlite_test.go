@@ -207,21 +207,25 @@ func TestOutboxPruneIsBoundedAndReportsOldestCursor(t *testing.T) {
 		createRecord(t, records, scope, c.ID, "item")
 	}
 	before := time.Now().UTC().Add(time.Hour)
-	removed, err := events.Prune(t.Context(), before, 1)
+	serviceScope, err := identity.NewServiceScope("retention-test", scope.ProjectID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed, err := events.Prune(t.Context(), serviceScope, before, 1)
 	if err != nil || removed != 1 {
 		t.Fatalf("first bounded prune = %d, %v; want one row", removed, err)
 	}
-	if earliest, err := events.EarliestSequence(t.Context(), scope); err != nil || earliest != 2 {
+	if earliest, err := events.EarliestSequence(t.Context(), serviceScope); err != nil || earliest != 2 {
 		t.Fatalf("earliest after one prune = %d, %v; want 2", earliest, err)
 	}
-	removed, err = events.Prune(t.Context(), before, 2)
+	removed, err = events.Prune(t.Context(), serviceScope, before, 2)
 	if err != nil || removed != 2 {
 		t.Fatalf("second bounded prune = %d, %v; want two rows", removed, err)
 	}
-	if earliest, err := events.EarliestSequence(t.Context(), scope); err != nil || earliest != 0 {
+	if earliest, err := events.EarliestSequence(t.Context(), serviceScope); err != nil || earliest != 0 {
 		t.Fatalf("earliest after full prune = %d, %v; want empty zero position", earliest, err)
 	}
-	latest, ok, err := events.Latest(t.Context(), scope)
+	latest, ok, err := events.Latest(t.Context(), serviceScope)
 	if err != nil || ok {
 		t.Fatalf("Latest after full prune = %+v, %v, %v; want no row", latest, ok, err)
 	}

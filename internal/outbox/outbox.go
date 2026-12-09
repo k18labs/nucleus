@@ -48,7 +48,7 @@ type Repository interface {
 	FindSequence(ctx context.Context, scope identity.ProjectScope, eventID string) (int64, error)
 	Latest(ctx context.Context, scope identity.ProjectScope) (Event, bool, error)
 	EarliestSequence(ctx context.Context, scope identity.ProjectScope) (int64, error)
-	Prune(ctx context.Context, before time.Time, batch int) (int, error)
+	Prune(ctx context.Context, scope identity.ProjectScope, before time.Time, batch int) (int, error)
 }
 
 // AppendRecordTx adds one event in the caller's record transaction. A failed
