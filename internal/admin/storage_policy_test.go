@@ -7,6 +7,7 @@ import (
 
 	"github.com/k18labs/nucleus/internal/admin"
 	"github.com/k18labs/nucleus/internal/auth"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/policy"
 )
 
@@ -29,7 +30,7 @@ func TestBucketPolicySessionAndVersion(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := admin.NewService(db, nil).ReplaceBucketPolicies(ctx, a, owner, "bucket", 1, rules); !errors.Is(err, admin.ErrDenied) {
+	if _, err := admin.NewService(dbx.New(db, dbx.SQLite), nil).ReplaceBucketPolicies(ctx, a, owner, "bucket", 1, rules); !errors.Is(err, admin.ErrDenied) {
 		t.Fatal(err)
 	}
 	set, err := service.ReplaceBucketPolicies(ctx, a, owner, "bucket", 1, rules)

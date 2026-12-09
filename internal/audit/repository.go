@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 const maxListLimit = 100
@@ -65,9 +66,9 @@ type Event struct {
 }
 
 // Repository persists append-only audit events.
-type Repository struct{ db *sql.DB }
+type Repository struct{ db *dbx.DB }
 
-func NewRepository(db *sql.DB) *Repository { return &Repository{db: db} }
+func NewRepository(db *dbx.DB) *Repository { return &Repository{db: db} }
 
 func (r *Repository) AppendProject(ctx context.Context, scope identity.ProjectScope, metadata Metadata) (Event, error) {
 	if r == nil || r.db == nil {
@@ -93,7 +94,7 @@ func (r *Repository) AppendPlatform(ctx context.Context, scope identity.Platform
 
 // AppendPlatformTx appends an event to the caller's transaction so it commits
 // or rolls back with the platform mutation.
-func (r *Repository) AppendPlatformTx(ctx context.Context, tx *sql.Tx, scope identity.PlatformScope, metadata Metadata) (Event, error) {
+func (r *Repository) AppendPlatformTx(ctx context.Context, tx *dbx.Tx, scope identity.PlatformScope, metadata Metadata) (Event, error) {
 	if r == nil {
 		return Event{}, fmt.Errorf("append platform audit event: repository is nil")
 	}
@@ -109,7 +110,7 @@ func (r *Repository) AppendPlatformTx(ctx context.Context, tx *sql.Tx, scope ide
 
 // AppendPlatformAttemptTx records an authentication attempt in a caller-owned
 // transaction. actor may be nil for an unauthenticated attempt.
-func (r *Repository) AppendPlatformAttemptTx(ctx context.Context, tx *sql.Tx, actor *identity.Principal, metadata Metadata) (Event, error) {
+func (r *Repository) AppendPlatformAttemptTx(ctx context.Context, tx *dbx.Tx, actor *identity.Principal, metadata Metadata) (Event, error) {
 	if r == nil {
 		return Event{}, fmt.Errorf("append platform attempt: repository is nil")
 	}
@@ -124,7 +125,7 @@ func (r *Repository) AppendPlatformAttemptTx(ctx context.Context, tx *sql.Tx, ac
 
 // AppendProjectTx appends an event for an already-resolved project scope to
 // the caller's transaction so the event follows the project mutation.
-func (r *Repository) AppendProjectTx(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope, metadata Metadata) (Event, error) {
+func (r *Repository) AppendProjectTx(ctx context.Context, tx *dbx.Tx, scope identity.ProjectScope, metadata Metadata) (Event, error) {
 	if r == nil {
 		return Event{}, fmt.Errorf("append project audit event: repository is nil")
 	}
@@ -142,7 +143,7 @@ func (r *Repository) AppendProjectTx(ctx context.Context, tx *sql.Tx, scope iden
 // caller-owned transaction. actor may be nil for anonymous attempts. A known
 // actor must be active and belong to projectID; project existence for
 // anonymous attempts is enforced by the audit_events foreign key.
-func (r *Repository) AppendProjectAttemptTx(ctx context.Context, tx *sql.Tx, projectID string, actor *identity.Principal, metadata Metadata) (Event, error) {
+func (r *Repository) AppendProjectAttemptTx(ctx context.Context, tx *dbx.Tx, projectID string, actor *identity.Principal, metadata Metadata) (Event, error) {
 	if r == nil {
 		return Event{}, fmt.Errorf("append project attempt: repository is nil")
 	}
@@ -163,7 +164,7 @@ func (r *Repository) AppendProjectAttemptTx(ctx context.Context, tx *sql.Tx, pro
 	return r.append(ctx, tx, projectID, actor, metadata)
 }
 
-func validateProjectActor(ctx context.Context, tx *sql.Tx, projectID string, actor identity.Principal) error {
+func validateProjectActor(ctx context.Context, tx *dbx.Tx, projectID string, actor identity.Principal) error {
 	var active bool
 	var err error
 	switch actor.Type() {

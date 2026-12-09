@@ -30,6 +30,7 @@ import (
 	"github.com/k18labs/nucleus/internal/gateway/rest"
 	wsadapter "github.com/k18labs/nucleus/internal/gateway/websocket"
 	"github.com/k18labs/nucleus/internal/outbox"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/projects"
@@ -229,12 +230,13 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		MaxConcurrentUploads: cfg.Limits.StorageMaxConcurrentUploads,
 		ReservationTTL:       cfg.Limits.StorageReservationTTL,
 	}
-	policies := policy.NewSQLiteRepository(db)
-	files, err := storage.NewService(storage.NewSQLiteRepository(db, limits), blobs, policies, audit.NewRepository(db), limits, publicOrigin)
+	repositoryDB := dbx.New(db, dbx.SQLite)
+	policies := policy.NewSQLiteRepository(repositoryDB)
+	files, err := storage.NewService(storage.NewSQLiteRepository(repositoryDB, limits), blobs, policies, audit.NewRepository(repositoryDB), limits, publicOrigin)
 	if err != nil {
 		return nil, err
 	}
-	catalog := projects.NewSQLiteRepository(db)
+	catalog := projects.NewSQLiteRepository(repositoryDB)
 	if err := recoverUploads(ctx, catalog, files); err != nil {
 		return nil, fmt.Errorf("recover storage uploads: %w", err)
 	}
@@ -242,16 +244,16 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	if err != nil {
 		return nil, err
 	}
-	authService, err := auth.NewService(db, passwords)
+	authService, err := auth.NewService(repositoryDB, passwords)
 	if err != nil {
 		return nil, err
 	}
-	dataService := database.NewService(database.NewSQLiteRepository(db), policies)
+	dataService := database.NewService(database.NewSQLiteRepository(repositoryDB), policies)
 	tickets, err := realtime.NewTickets(authService, realtime.TicketConfig{TTL: cfg.Realtime.TicketTTL, GlobalLimit: cfg.Realtime.TicketLimit, PerSessionLimit: cfg.Realtime.TicketsPerSession})
 	if err != nil {
 		return nil, err
 	}
-	realtimeHub, err := realtime.NewHub(authService, dataService, outbox.NewSQLiteRepository(db), catalog, tickets, realtime.ConfigFrom(cfg.Realtime), logger)
+	realtimeHub, err := realtime.NewHub(authService, dataService, outbox.NewSQLiteRepository(repositoryDB), catalog, tickets, realtime.ConfigFrom(cfg.Realtime), logger)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +265,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	if err != nil {
 		return nil, err
 	}
-	administration := admin.NewService(db, authService)
+	administration := admin.NewService(repositoryDB, authService)
 	api := rest.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, administration, publicOrigin, files)
 	api.SetRealtimeTickets(tickets)
 	listener, err := listen(cfg.Server.Listen, tlsConfig)

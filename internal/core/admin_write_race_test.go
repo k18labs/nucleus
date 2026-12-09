@@ -16,6 +16,7 @@ import (
 	"github.com/k18labs/nucleus/internal/gateway"
 	grpcapi "github.com/k18labs/nucleus/internal/gateway/grpc"
 	"github.com/k18labs/nucleus/internal/gateway/rest"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -49,15 +50,15 @@ func TestTransportMutationsCheckSessionAfterWaitingForWriter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader, err := auth.NewService(f.app.db, passwords)
+	reader, err := auth.NewService(dbx.New(f.app.db, dbx.SQLite), passwords)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeAuth, err := auth.NewService(writes, passwords)
+	writeAuth, err := auth.NewService(dbx.New(writes, dbx.SQLite), passwords)
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := admin.NewService(writes, writeAuth)
+	service := admin.NewService(dbx.New(writes, dbx.SQLite), writeAuth)
 	cursors, err := gateway.NewCursors()
 	if err != nil {
 		t.Fatal(err)

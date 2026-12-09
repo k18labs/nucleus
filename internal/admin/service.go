@@ -11,6 +11,7 @@ import (
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/projects"
 )
 
@@ -21,7 +22,7 @@ var (
 )
 
 type Service struct {
-	db       *sql.DB
+	db       *dbx.DB
 	projects projects.Repository
 	audit    *audit.Repository
 	auth     *auth.Service
@@ -38,7 +39,7 @@ func (s *Service) ForSession(actor auth.AuthenticatedPrincipal) SessionWrites {
 	return SessionWrites{s, &actor}
 }
 
-func NewService(db *sql.DB, login *auth.Service) *Service {
+func NewService(db *dbx.DB, login *auth.Service) *Service {
 	return &Service{db: db, projects: projects.NewSQLiteRepository(db), audit: audit.NewRepository(db), auth: login}
 }
 
@@ -133,7 +134,7 @@ func (w SessionWrites) AdoptStarter(ctx context.Context, scope identity.Platform
 
 // The initial collection policy is gated by collection.create, which only
 // the seeded owner role grants. Record permissions require an explicit allow policy.
-func (s *Service) establishOwnership(ctx context.Context, tx *sql.Tx, scope identity.PlatformScope, projectID, action string) error {
+func (s *Service) establishOwnership(ctx context.Context, tx *dbx.Tx, scope identity.PlatformScope, projectID, action string) error {
 	var assignedRoleID string
 	for _, role := range identity.BuiltInProjectRoles() {
 		id, err := seedProjectRole(ctx, tx, projectID, role)

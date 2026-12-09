@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"github.com/k18labs/nucleus/internal/projects"
 )
@@ -22,7 +23,7 @@ func TestSQLiteRepositoryCreateGetListAndPersist(t *testing.T) {
 	if err := nucleussqlite.Migrate(ctx, db); err != nil {
 		t.Fatalf("Migrate() error = %v", err)
 	}
-	repo := projects.NewSQLiteRepository(db)
+	repo := projects.NewSQLiteRepository(dbx.New(db, dbx.SQLite))
 
 	created, err := repo.Create(ctx, "Alpha Project", "alpha-project")
 	if err != nil {
@@ -57,7 +58,7 @@ func TestSQLiteRepositoryCreateGetListAndPersist(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if got, err := projects.NewSQLiteRepository(db).Get(ctx, created.ID); err != nil {
+	if got, err := projects.NewSQLiteRepository(dbx.New(db, dbx.SQLite)).Get(ctx, created.ID); err != nil {
 		t.Fatalf("Get() after reopen error = %v", err)
 	} else if got != created {
 		t.Fatalf("Get() after reopen = %#v, want %#v", got, created)
@@ -109,7 +110,7 @@ func newRepository(t *testing.T) projects.Repository {
 	if err := nucleussqlite.Migrate(context.Background(), db); err != nil {
 		t.Fatalf("Migrate() error = %v", err)
 	}
-	return projects.NewSQLiteRepository(db)
+	return projects.NewSQLiteRepository(dbx.New(db, dbx.SQLite))
 }
 
 func TestRecoveryCatalogPaginatesIDs(t *testing.T) {
@@ -125,7 +126,7 @@ func TestRecoveryCatalogPaginatesIDs(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO projects VALUES ('b','b','B','active','later'),('a','a','A','active','later'),('c','c','C','active','earlier')"); err != nil {
 		t.Fatal(err)
 	}
-	repo := projects.NewSQLiteRepository(db)
+	repo := projects.NewSQLiteRepository(dbx.New(db, dbx.SQLite))
 	first, err := repo.ListIDs(ctx, "", 2)
 	if err != nil || len(first) != 2 || first[0] != "a" || first[1] != "b" {
 		t.Fatal(first, err)

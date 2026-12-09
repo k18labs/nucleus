@@ -9,13 +9,15 @@ import (
 	"time"
 
 	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
+
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 func TestEnsureReissuesExpiredStateOnlyBeforeAnyOperatorExists(t *testing.T) {
 	ctx := t.Context()
 	db := openBootstrapDB(t)
 	path := filepath.Join(t.TempDir(), "bootstrap.token")
-	firstExpiry, err := Ensure(ctx, db, path, time.Hour)
+	firstExpiry, err := Ensure(ctx, dbx.New(db, dbx.SQLite), path, time.Hour)
 	if err != nil || firstExpiry.IsZero() {
 		t.Fatalf("first issuance: %v, %v", firstExpiry, err)
 	}
@@ -27,7 +29,7 @@ func TestEnsureReissuesExpiredStateOnlyBeforeAnyOperatorExists(t *testing.T) {
 	if _, err := db.ExecContext(ctx, "UPDATE bootstrap_tokens SET expires_at = ?", expired); err != nil {
 		t.Fatal(err)
 	}
-	nextExpiry, err := Ensure(ctx, db, path, time.Hour)
+	nextExpiry, err := Ensure(ctx, dbx.New(db, dbx.SQLite), path, time.Hour)
 	if err != nil || nextExpiry.IsZero() {
 		t.Fatalf("reissuance before enrollment: %v, %v", nextExpiry, err)
 	}
@@ -41,19 +43,19 @@ func TestEnsureReissuesExpiredStateOnlyBeforeAnyOperatorExists(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO operators(id, normalized_email, password_hash, status, created_at) VALUES ('existing','existing@example.test','unused','disabled',?)`, expired); err != nil {
 		t.Fatal(err)
 	}
-	if expires, err := Ensure(ctx, db, path, time.Hour); err != nil || !expires.IsZero() {
+	if expires, err := Ensure(ctx, dbx.New(db, dbx.SQLite), path, time.Hour); err != nil || !expires.IsZero() {
 		t.Fatalf("issuance with existing operator: %v, %v", expires, err)
 	}
-	if consumed, err := Consume(ctx, db, string(nextToken)); err != nil || consumed {
+	if consumed, err := Consume(ctx, dbx.New(db, dbx.SQLite), string(nextToken)); err != nil || consumed {
 		t.Fatalf("redemption with existing operator: %v, %v", consumed, err)
 	}
 	if _, err := db.ExecContext(ctx, "DELETE FROM operators WHERE id='existing'"); err != nil {
 		t.Fatal(err)
 	}
-	if expires, err := Ensure(ctx, db, path, time.Hour); err != nil || !expires.IsZero() {
+	if expires, err := Ensure(ctx, dbx.New(db, dbx.SQLite), path, time.Hour); err != nil || !expires.IsZero() {
 		t.Fatalf("deleting the operator reopened enrollment: %v, %v", expires, err)
 	}
-	if consumed, err := Consume(ctx, db, string(nextToken)); err != nil || consumed {
+	if consumed, err := Consume(ctx, dbx.New(db, dbx.SQLite), string(nextToken)); err != nil || consumed {
 		t.Fatalf("deleting the operator reopened redemption: %v, %v", consumed, err)
 	}
 }
@@ -91,7 +93,7 @@ func TestEnsureWaitsForOperatorCreationAcrossDatabaseHandles(t *testing.T) {
 	}
 	issued := make(chan result, 1)
 	go func() {
-		expiry, err := Ensure(ctx, db, path, time.Hour)
+		expiry, err := Ensure(ctx, dbx.New(db, dbx.SQLite), path, time.Hour)
 		issued <- result{expiry, err}
 	}()
 	// Give issuance an opportunity to start while the operator row is uncommitted.
@@ -116,7 +118,7 @@ func TestConsumeChecksExpiryAfterWaitingForWriter(t *testing.T) {
 	ctx := t.Context()
 	db := openBootstrapDB(t)
 	path := filepath.Join(t.TempDir(), "bootstrap.token")
-	if _, err := Ensure(ctx, db, path, time.Minute); err != nil {
+	if _, err := Ensure(ctx, dbx.New(db, dbx.SQLite), path, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	token, err := os.ReadFile(path)
@@ -141,7 +143,7 @@ func TestConsumeChecksExpiryAfterWaitingForWriter(t *testing.T) {
 	}
 	completed := make(chan result, 1)
 	go func() {
-		consumed, err := Consume(ctx, db, string(token))
+		consumed, err := Consume(ctx, dbx.New(db, dbx.SQLite), string(token))
 		completed <- result{consumed, err}
 	}()
 	select {
@@ -162,7 +164,7 @@ func TestEnsureReplacesExposedTokenAndInvalidatesOldDigest(t *testing.T) {
 	ctx := t.Context()
 	db := openBootstrapDB(t)
 	path := filepath.Join(t.TempDir(), "bootstrap.token")
-	if _, err := Ensure(ctx, db, path, time.Hour); err != nil {
+	if _, err := Ensure(ctx, dbx.New(db, dbx.SQLite), path, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	prior, err := os.ReadFile(path)
@@ -173,17 +175,17 @@ func TestEnsureReplacesExposedTokenAndInvalidatesOldDigest(t *testing.T) {
 	if _, err := ReadTokenFile(path); !errors.Is(err, ErrInsecureTokenFile) {
 		t.Errorf("reading exposed token: %v", err)
 	}
-	if _, err := Ensure(ctx, db, path, time.Hour); err != nil {
+	if _, err := Ensure(ctx, dbx.New(db, dbx.SQLite), path, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	after, err := ReadTokenFile(path)
 	if err != nil || after == string(prior) {
 		t.Fatalf("exposed token was not replaced: %v", err)
 	}
-	if consumed, err := Consume(ctx, db, string(prior)); err != nil || consumed {
+	if consumed, err := Consume(ctx, dbx.New(db, dbx.SQLite), string(prior)); err != nil || consumed {
 		t.Fatalf("old digest remained live: %v, %v", consumed, err)
 	}
-	if consumed, err := Consume(ctx, db, after); err != nil || !consumed {
+	if consumed, err := Consume(ctx, dbx.New(db, dbx.SQLite), after); err != nil || !consumed {
 		t.Fatalf("new private credential could not be redeemed: %v, %v", consumed, err)
 	}
 }
@@ -192,7 +194,7 @@ func TestReadEnrollmentTokenInvalidatesExposedDigestWithoutReplacement(t *testin
 	ctx := t.Context()
 	db := openBootstrapDB(t)
 	path := filepath.Join(t.TempDir(), "bootstrap.token")
-	if _, err := Ensure(ctx, db, path, time.Hour); err != nil {
+	if _, err := Ensure(ctx, dbx.New(db, dbx.SQLite), path, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)
@@ -200,10 +202,10 @@ func TestReadEnrollmentTokenInvalidatesExposedDigestWithoutReplacement(t *testin
 		t.Fatal(err)
 	}
 	exposeTokenFile(t, path)
-	if got, err := ReadEnrollmentToken(ctx, db, path); got != "" || !errors.Is(err, ErrInsecureTokenFile) {
+	if got, err := ReadEnrollmentToken(ctx, dbx.New(db, dbx.SQLite), path); got != "" || !errors.Is(err, ErrInsecureTokenFile) {
 		t.Fatalf("reading an exposed token: %v", err)
 	}
-	if consumed, err := Consume(ctx, db, string(raw)); err != nil || consumed {
+	if consumed, err := Consume(ctx, dbx.New(db, dbx.SQLite), string(raw)); err != nil || consumed {
 		t.Fatalf("old digest remained live after a rejected read: %v, %v", consumed, err)
 	}
 }
@@ -212,7 +214,7 @@ func TestExposedTokenStaysInvalidWhenReplacementFails(t *testing.T) {
 	ctx := t.Context()
 	db := openBootstrapDB(t)
 	path := filepath.Join(t.TempDir(), "bootstrap.token")
-	if _, err := Ensure(ctx, db, path, time.Hour); err != nil {
+	if _, err := Ensure(ctx, dbx.New(db, dbx.SQLite), path, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)
@@ -225,10 +227,10 @@ func TestExposedTokenStaysInvalidWhenReplacementFails(t *testing.T) {
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Ensure(ctx, db, path, time.Hour); err == nil {
+	if _, err := Ensure(ctx, dbx.New(db, dbx.SQLite), path, time.Hour); err == nil {
 		t.Fatal("issuance overwrote an unexpected nonregular destination")
 	}
-	if consumed, err := Consume(ctx, db, string(raw)); err != nil || consumed {
+	if consumed, err := Consume(ctx, dbx.New(db, dbx.SQLite), string(raw)); err != nil || consumed {
 		t.Fatalf("failed replacement left the old digest live: %v, %v", consumed, err)
 	}
 }

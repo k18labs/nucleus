@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/policy"
 )
 
@@ -12,7 +13,7 @@ func TestRecordCRUDUsesOnlyItsCollectionPolicies(t *testing.T) {
 	ctx := t.Context()
 	db, repo, scope, _ := setupRepository(t)
 	scope = grantScope(t, scope, "record.write", "record.read", "record.delete")
-	service := NewService(repo, policy.NewSQLiteRepository(db))
+	service := NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	open := createTestCollection(t, repo, scope, "open", nil)
 	closed := createTestCollection(t, repo, scope, "closed", nil)
 	for _, action := range []string{"record.write", "record.read", "record.delete"} {

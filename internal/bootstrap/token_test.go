@@ -12,6 +12,8 @@ import (
 	"time"
 
 	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
+
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 func TestEnsureStoresOnlyHashAndReusesMatchingActiveToken(t *testing.T) {
@@ -19,7 +21,7 @@ func TestEnsureStoresOnlyHashAndReusesMatchingActiveToken(t *testing.T) {
 	db := openBootstrapDB(t)
 	tokenFile := filepath.Join(t.TempDir(), "data", "bootstrap.token")
 
-	expires, err := Ensure(ctx, db, tokenFile, 15*time.Minute)
+	expires, err := Ensure(ctx, dbx.New(db, dbx.SQLite), tokenFile, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("Ensure() error = %v", err)
 	}
@@ -57,7 +59,7 @@ func TestEnsureStoresOnlyHashAndReusesMatchingActiveToken(t *testing.T) {
 		t.Fatalf("token lifetime remaining = %v, want approximately 15 minutes", remaining)
 	}
 
-	expiresAgain, err := Ensure(ctx, db, tokenFile, 15*time.Minute)
+	expiresAgain, err := Ensure(ctx, dbx.New(db, dbx.SQLite), tokenFile, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("Ensure(repeat) error = %v", err)
 	}
@@ -93,11 +95,11 @@ func TestEnsureFailsClosedWhenActiveTokenFileIsMissingOrMismatched(t *testing.T)
 			ctx := context.Background()
 			db := openBootstrapDB(t)
 			path := filepath.Join(t.TempDir(), "bootstrap.token")
-			if _, err := Ensure(ctx, db, path, time.Hour); err != nil {
+			if _, err := Ensure(ctx, dbx.New(db, dbx.SQLite), path, time.Hour); err != nil {
 				t.Fatalf("initial Ensure() error = %v", err)
 			}
 			test.mutate(t, path)
-			if _, err := Ensure(ctx, db, path, time.Hour); err == nil {
+			if _, err := Ensure(ctx, dbx.New(db, dbx.SQLite), path, time.Hour); err == nil {
 				t.Fatal("Ensure() succeeded with unverifiable active token, want fail-closed error")
 			}
 			var count int
@@ -115,21 +117,21 @@ func TestConsumeIsSingleUseAndRejectsExpiredToken(t *testing.T) {
 	ctx := context.Background()
 	db := openBootstrapDB(t)
 	path := filepath.Join(t.TempDir(), "bootstrap.token")
-	if _, err := Ensure(ctx, db, path, time.Hour); err != nil {
+	if _, err := Ensure(ctx, dbx.New(db, dbx.SQLite), path, time.Hour); err != nil {
 		t.Fatalf("Ensure() error = %v", err)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("ReadFile() error = %v", err)
 	}
-	if ok, err := Consume(ctx, db, string(raw)); err != nil || !ok {
+	if ok, err := Consume(ctx, dbx.New(db, dbx.SQLite), string(raw)); err != nil || !ok {
 		t.Fatalf("Consume(first) = %v, %v; want true, nil", ok, err)
 	}
-	if ok, err := Consume(ctx, db, string(raw)); err != nil || ok {
+	if ok, err := Consume(ctx, dbx.New(db, dbx.SQLite), string(raw)); err != nil || ok {
 		t.Fatalf("Consume(second) = %v, %v; want false, nil", ok, err)
 	}
 	wrongRaw := "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"
-	if ok, err := Consume(ctx, db, wrongRaw); err != nil || ok {
+	if ok, err := Consume(ctx, dbx.New(db, dbx.SQLite), wrongRaw); err != nil || ok {
 		t.Fatalf("Consume(wrong) = %v, %v; want false, nil", ok, err)
 	}
 
@@ -138,7 +140,7 @@ func TestConsumeIsSingleUseAndRejectsExpiredToken(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO bootstrap_tokens(token_hash, created_at, expires_at, consumed_at) VALUES (?, ?, ?, NULL)`, expiredHash[:], time.Now().Add(-2*time.Hour).UTC().Format(time.RFC3339Nano), time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)); err != nil {
 		t.Fatalf("insert expired token: %v", err)
 	}
-	if ok, err := Consume(ctx, db, expiredRaw); err != nil || ok {
+	if ok, err := Consume(ctx, dbx.New(db, dbx.SQLite), expiredRaw); err != nil || ok {
 		t.Fatalf("Consume(expired) = %v, %v; want false, nil", ok, err)
 	}
 }
@@ -147,14 +149,14 @@ func TestConsumeTxAllowsAtomicEnrollmentRollback(t *testing.T) {
 	ctx := context.Background()
 	db := openBootstrapDB(t)
 	path := filepath.Join(t.TempDir(), "bootstrap.token")
-	if _, err := Ensure(ctx, db, path, time.Hour); err != nil {
+	if _, err := Ensure(ctx, dbx.New(db, dbx.SQLite), path, time.Hour); err != nil {
 		t.Fatalf("Ensure() error = %v", err)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := dbx.New(db, dbx.SQLite).BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +167,7 @@ func TestConsumeTxAllowsAtomicEnrollmentRollback(t *testing.T) {
 	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	consumed, err = Consume(ctx, db, string(raw))
+	consumed, err = Consume(ctx, dbx.New(db, dbx.SQLite), string(raw))
 	if err != nil || !consumed {
 		t.Fatalf("Consume() after rollback = %v, %v; want true, nil", consumed, err)
 	}
@@ -178,7 +180,7 @@ func TestConsumeRejectsMalformedAndOversizedTokensBeforeDatabaseLookup(t *testin
 		"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
 		string(make([]byte, 1<<20)),
 	} {
-		if ok, err := Consume(context.Background(), db, raw); err == nil || ok {
+		if ok, err := Consume(context.Background(), dbx.New(db, dbx.SQLite), raw); err == nil || ok {
 			t.Fatalf("Consume(%d-byte malformed token) = %v, %v; want false and validation error", len(raw), ok, err)
 		}
 	}
@@ -193,7 +195,7 @@ func TestConsumeRejectsExpiryAtWholeSecondBoundary(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO bootstrap_tokens(token_hash, created_at, expires_at, consumed_at) VALUES (?, ?, ?, NULL)`, hash[:], formatTimestamp(boundary.Add(-time.Hour)), formatTimestamp(boundary)); err != nil {
 		t.Fatalf("insert boundary token: %v", err)
 	}
-	if ok, err := Consume(ctx, db, raw); err != nil || ok {
+	if ok, err := Consume(ctx, dbx.New(db, dbx.SQLite), raw); err != nil || ok {
 		t.Fatalf("Consume(expires exactly at whole-second boundary) = %v, %v; want false, nil", ok, err)
 	}
 }
@@ -207,7 +209,7 @@ func TestEnsurePreservesPreexistingParentDirectoryPermissions(t *testing.T) {
 		t.Fatalf("Mkdir() error = %v", err)
 	}
 	path := filepath.Join(parent, "bootstrap.token")
-	if _, err := Ensure(context.Background(), openBootstrapDB(t), path, time.Hour); err != nil {
+	if _, err := Ensure(context.Background(), dbx.New(openBootstrapDB(t), dbx.SQLite), path, time.Hour); err != nil {
 		t.Fatalf("Ensure() error = %v", err)
 	}
 	info, err := os.Stat(parent)

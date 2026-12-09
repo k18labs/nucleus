@@ -6,6 +6,7 @@ import (
 
 	"github.com/k18labs/nucleus/internal/admin"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 func TestStarterProjectMigrationPreservesReservation(t *testing.T) {
@@ -141,7 +142,7 @@ func TestStarterProjectMigrationAdoptsCompatibleLegacySeed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			project, err := admin.NewService(db, nil).AdoptStarter(ctx, scope, "legacy-starter")
+			project, err := admin.NewService(dbx.New(db, dbx.SQLite), nil).AdoptStarter(ctx, scope, "legacy-starter")
 			if tc.conflict {
 				if !errors.Is(err, admin.ErrStarterSeedConflict) {
 					t.Fatalf("AdoptStarter(incompatible seed) error = %v", err)

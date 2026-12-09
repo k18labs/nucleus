@@ -16,6 +16,7 @@ import (
 	ws "github.com/coder/websocket"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/outbox"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/realtime"
 )
 
@@ -267,7 +268,7 @@ func TestRealtimeExpiredCursorResyncsBeforeSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := outbox.NewSQLiteRepository(f.app.db).Prune(t.Context(), serviceScope, time.Now().Add(-time.Hour), outbox.MaxPruneBatch); err != nil || n != 2 {
+	if n, err := outbox.NewSQLiteRepository(dbx.New(f.app.db, dbx.SQLite)).Prune(t.Context(), serviceScope, time.Now().Add(-time.Hour), outbox.MaxPruneBatch); err != nil || n != 2 {
 		t.Fatalf("pruned=%d, err=%v; want both old events removed", n, err)
 	}
 	third := f.call("POST", projectPath+"/collections/"+collection+"/records", `{"data":{"n":3}}`, nil, 201, "")

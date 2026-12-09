@@ -21,6 +21,7 @@ import (
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/outbox"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/projects"
@@ -59,12 +60,12 @@ func newWireFixtureWithQueue(t *testing.T, queue int) *wireFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	login, err := auth.NewService(db, passwords)
+	login, err := auth.NewService(dbx.New(db, dbx.SQLite), passwords)
 	if err != nil {
 		t.Fatal(err)
 	}
 	bootstrapPath := filepath.Join(t.TempDir(), "bootstrap.token")
-	if _, err := bootstrap.Ensure(ctx, db, bootstrapPath, time.Hour); err != nil {
+	if _, err := bootstrap.Ensure(ctx, dbx.New(db, dbx.SQLite), bootstrapPath, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	bootstrapToken, err := os.ReadFile(bootstrapPath)
@@ -86,7 +87,7 @@ func newWireFixtureWithQueue(t *testing.T, queue int) *wireFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project, err := admin.NewService(db, login).CreateProject(ctx, platform, "Wire test", "wire-test")
+	project, err := admin.NewService(dbx.New(db, dbx.SQLite), login).CreateProject(ctx, platform, "Wire test", "wire-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +95,7 @@ func newWireFixtureWithQueue(t *testing.T, queue int) *wireFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	records := database.NewSQLiteRepository(db)
+	records := database.NewSQLiteRepository(dbx.New(db, dbx.SQLite))
 	collection, err := records.CreateCollection(ctx, scope, "wire-records", database.CollectionSchema{Fields: map[string]database.Field{"label": {Type: database.FieldTypeString, Required: true}}})
 	if err != nil {
 		t.Fatal(err)
@@ -103,14 +104,14 @@ func newWireFixtureWithQueue(t *testing.T, queue int) *wireFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := database.NewService(records, policy.NewSQLiteRepository(db))
+	data := database.NewService(records, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	tickets, err := realtime.NewTickets(login, realtime.TicketConfig{TTL: 30 * time.Second, GlobalLimit: 8, PerSessionLimit: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := realtime.DefaultConfig()
 	cfg.QueueEvents = queue
-	hub, err := realtime.NewHub(login, data, outbox.NewSQLiteRepository(db), projects.NewSQLiteRepository(db), tickets, cfg, nil)
+	hub, err := realtime.NewHub(login, data, outbox.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), projects.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), tickets, cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

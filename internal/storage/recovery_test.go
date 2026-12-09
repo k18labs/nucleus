@@ -10,6 +10,7 @@ import (
 
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/storage"
 )
@@ -45,8 +46,8 @@ func TestMetadataCommitOutcomeDeterminesCleanup(t *testing.T) {
 			f := newFixture(t)
 			ctx := t.Context()
 			u := f.reserve(t, 4)
-			repo := &uncertainCompletion{Repository: storage.NewSQLiteRepository(f.db, f.limits), committed: tc.committed, unavailable: tc.unavailable}
-			svc, err := storage.NewService(repo, f.blobs, policy.NewSQLiteRepository(f.db), audit.NewRepository(f.db), f.limits, "https://example.test")
+			repo := &uncertainCompletion{Repository: storage.NewSQLiteRepository(dbx.New(f.db, dbx.SQLite), f.limits), committed: tc.committed, unavailable: tc.unavailable}
+			svc, err := storage.NewService(repo, f.blobs, policy.NewSQLiteRepository(dbx.New(f.db, dbx.SQLite)), audit.NewRepository(dbx.New(f.db, dbx.SQLite)), f.limits, "https://example.test")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -102,8 +103,8 @@ func TestDuplicateCannotUseStaleReservationAfterWinnerDeletesObject(t *testing.T
 	f := newFixture(t)
 	ctx := t.Context()
 	u := f.reserve(t, 4)
-	repo := &pausedUploadRead{Repository: storage.NewSQLiteRepository(f.db, f.limits), read: make(chan struct{}), resume: make(chan struct{})}
-	svc, err := storage.NewService(repo, f.blobs, policy.NewSQLiteRepository(f.db), audit.NewRepository(f.db), f.limits, "https://example.test")
+	repo := &pausedUploadRead{Repository: storage.NewSQLiteRepository(dbx.New(f.db, dbx.SQLite), f.limits), read: make(chan struct{}), resume: make(chan struct{})}
+	svc, err := storage.NewService(repo, f.blobs, policy.NewSQLiteRepository(dbx.New(f.db, dbx.SQLite)), audit.NewRepository(dbx.New(f.db, dbx.SQLite)), f.limits, "https://example.test")
 	if err != nil {
 		t.Fatal(err)
 	}

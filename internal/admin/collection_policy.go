@@ -13,6 +13,7 @@ import (
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/policy"
 )
 
@@ -61,7 +62,7 @@ func checkPolicyTarget(scope identity.ProjectScope, collectionID, action string)
 	}
 }
 
-func policyCollection(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope, collectionID string) (database.Collection, error) {
+func policyCollection(ctx context.Context, tx *dbx.Tx, scope identity.ProjectScope, collectionID string) (database.Collection, error) {
 	if _, err := auth.RequireProjectPermissionTx(ctx, tx, scope, "policy.manage"); err != nil {
 		return database.Collection{}, projectAdministrationError(err)
 	}
@@ -132,14 +133,14 @@ func (s *Service) ListPolicies(ctx context.Context, scope identity.ProjectScope,
 	return set, nil
 }
 
-func countLegacyRules(ctx context.Context, tx *sql.Tx, projectID, action string) (int, error) {
+func countLegacyRules(ctx context.Context, tx *dbx.Tx, projectID, action string) (int, error) {
 	var count int
 	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM policies
 		WHERE project_id=? AND resource_type='record' AND collection_id IS NULL AND action=? LIMIT ?)`, projectID, action, policy.MaxRules+1).Scan(&count)
 	return count, err
 }
 
-func inheritedPolicies(ctx context.Context, tx *sql.Tx, projectID, collectionID, action string, fields map[string]policy.Kind, editableCount int) ([]InheritedPolicyRule, error) {
+func inheritedPolicies(ctx context.Context, tx *dbx.Tx, projectID, collectionID, action string, fields map[string]policy.Kind, editableCount int) ([]InheritedPolicyRule, error) {
 	// Visibility is a projected flag, not a SQL filter: CRUD decodes every
 	// legacy row for this project/action before deciding which targets match.
 	remaining := policy.MaxRules - editableCount

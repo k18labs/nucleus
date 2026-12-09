@@ -15,6 +15,7 @@ import (
 
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/outbox"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 func TestOpenConfiguresFileBackedSQLite(t *testing.T) {
@@ -507,7 +508,7 @@ func TestSchema20RepairsCorruptedSchema19CheckpointsAndPreservesLaterReplay(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	newFloor, newEvents, err := outbox.NewSQLiteRepository(db).ReadReplayPage(ctx, newScope, 0, 32)
+	newFloor, newEvents, err := outbox.NewSQLiteRepository(dbx.New(db, dbx.SQLite)).ReadReplayPage(ctx, newScope, 0, 32)
 	if err != nil || newFloor != 0 || len(newEvents) != 2 || newEvents[0].Sequence != 1 || newEvents[1].Sequence != 2 {
 		t.Fatalf("new project's ordinary replay floor=%d events=%v err=%v, want sequences 1,2 without checkpoint", newFloor, sequences(newEvents), err)
 	}
@@ -515,7 +516,7 @@ func TestSchema20RepairsCorruptedSchema19CheckpointsAndPreservesLaterReplay(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	pageFloor, events, err := outbox.NewSQLiteRepository(db).ReadReplayPage(ctx, scope, 12, 32)
+	pageFloor, events, err := outbox.NewSQLiteRepository(dbx.New(db, dbx.SQLite)).ReadReplayPage(ctx, scope, 12, 32)
 	if err != nil {
 		t.Fatal(err)
 	}

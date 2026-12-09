@@ -11,6 +11,7 @@ import (
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/storage"
 )
@@ -35,7 +36,7 @@ func validBucketRule(r BucketPolicyRule) bool {
 	return validatePolicyRule(PolicyRule{Effect: r.Effect, Expression: r.Expression}, policy.WithProjectFields(nil)) == nil
 }
 
-func bucketPolicyVersion(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope, id string) (int64, error) {
+func bucketPolicyVersion(ctx context.Context, tx *dbx.Tx, scope identity.ProjectScope, id string) (int64, error) {
 	if _, err := auth.RequireProjectPermissionTx(ctx, tx, scope, "policy.manage"); err != nil {
 		return 0, projectAdministrationError(err)
 	}

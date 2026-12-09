@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/k18labs/nucleus/internal/auth"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
 )
 
@@ -35,7 +36,7 @@ func TestInitAfterEnrollmentKeepsBootstrapClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := auth.NewService(db, passwords)
+	service, err := auth.NewService(dbx.New(db, dbx.SQLite), passwords)
 	if err != nil {
 		t.Fatal(err)
 	}

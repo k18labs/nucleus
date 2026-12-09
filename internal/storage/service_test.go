@@ -17,6 +17,7 @@ import (
 
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/storage"
@@ -61,7 +62,7 @@ func newFixture(t *testing.T) *fixture {
 
 func (f *fixture) service(t *testing.T, blobs storage.BlobStore) *storage.Service {
 	t.Helper()
-	s, err := storage.NewService(storage.NewSQLiteRepository(f.db, f.limits), blobs, policy.NewSQLiteRepository(f.db), audit.NewRepository(f.db), f.limits, "https://example.test")
+	s, err := storage.NewService(storage.NewSQLiteRepository(dbx.New(f.db, dbx.SQLite), f.limits), blobs, policy.NewSQLiteRepository(dbx.New(f.db, dbx.SQLite)), audit.NewRepository(dbx.New(f.db, dbx.SQLite)), f.limits, "https://example.test")
 	if err != nil {
 		t.Fatal(err)
 	}

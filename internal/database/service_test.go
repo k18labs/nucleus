@@ -11,6 +11,7 @@ import (
 
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/policy"
 )
 
@@ -37,7 +38,7 @@ func addRule(t *testing.T, db *sql.DB, scope identity.ProjectScope, resourceType
 func TestServiceCollectionAuthorization(t *testing.T) {
 	ctx := context.Background()
 	db, repo, a, b := setupRepository(t)
-	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	svc := NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	schema := CollectionSchema{Fields: map[string]Field{}}
 	grant := grantScope(t, a, "collection.create", "collection.read")
 	addRule(t, db, b, "collection", "collection.create", "", "allow", always)
@@ -68,7 +69,7 @@ func TestLegacyDeleteResyncRequiresUnconditionalReadAndNoKnownDeny(t *testing.T)
 	db, repo, scope, _ := setupRepository(t)
 	scope = grantScope(t, scope, "record.read")
 	c := createTestCollection(t, repo, scope, "legacy-delete", map[string]Field{"owner": {Type: FieldTypeString}})
-	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	svc := NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	addRule(t, db, scope, "record", "record.read", "", "allow", always)
 	if err := svc.AuthorizeLegacyDeleteResync(ctx, scope, c.ID, "deleted-row"); err != nil {
 		t.Fatalf("unconditional collection allow rejected: %v", err)
@@ -98,7 +99,7 @@ func TestServiceRecordDecisionsAndPatches(t *testing.T) {
 	db, repo, a, b := setupRepository(t)
 	a = grantScope(t, a, "record.read", "record.write", "record.delete")
 	b = grantScope(t, b, "record.read", "record.write", "record.delete")
-	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	svc := NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	c := createTestCollection(t, repo, a, "docs", map[string]Field{"owner": {Type: FieldTypeString, Required: true}, "body": {Type: FieldTypeString}})
 	mine := map[string]json.RawMessage{"owner": json.RawMessage(`"principal"`)}
 	theirs := map[string]json.RawMessage{"owner": json.RawMessage(`"else"`)}
@@ -164,7 +165,7 @@ func TestAuthorizeRecordEventReturnsOnlyCurrentDecision(t *testing.T) {
 	ctx := context.Background()
 	db, repo, scope, _ := setupRepository(t)
 	scope = grantScope(t, scope, "record.read")
-	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	svc := NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	c := createTestCollection(t, repo, scope, "realtime", map[string]Field{"visibility": {Type: FieldTypeString, Required: true}})
 	addRule(t, db, scope, "record", "record.read", "", "allow", always)
 	record, err := repo.CreateRecord(ctx, scope, c.ID, map[string]json.RawMessage{"visibility": json.RawMessage(`"public"`)})
@@ -215,7 +216,7 @@ func TestAuthorizeCollectionResyncAcceptsRecordScopedGrantButKeepsCollectionDeny
 	ctx := context.Background()
 	db, repo, scope, _ := setupRepository(t)
 	scope = grantScope(t, scope, "record.read", "record.write")
-	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	svc := NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	c := createTestCollection(t, repo, scope, "resync-row-grant", map[string]Field{"owner": {Type: FieldTypeString}})
 	allowedRow, err := repo.CreateRecord(ctx, scope, c.ID, map[string]json.RawMessage{"owner": json.RawMessage(`"principal"`)})
 	if err != nil {
@@ -249,7 +250,7 @@ func TestServiceListsAllowedCollectionBeyondFirstCandidateBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	addRule(t, db, a, "collection", "collection.read", "203", "allow", always)
-	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	svc := NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	cs, err := svc.ListCollections(ctx, a, 1)
 	if err != nil || len(cs) != 1 || cs[0].ID != "203" {
 		t.Fatalf("targeted list: %+v, %v", cs, err)
@@ -267,7 +268,7 @@ func TestServiceChecksRulesBeforeCollectionLookup(t *testing.T) {
 	db, repo, a, _ := setupRepository(t)
 	a = grantScope(t, a, "record.read")
 	c := createTestCollection(t, repo, a, "docs", nil)
-	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	svc := NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	denied := func() {
 		t.Helper()
 		for _, id := range []string{c.ID, "absent"} {
@@ -309,7 +310,7 @@ func TestServiceChecksResourceSelectorBeforeCollectionLookup(t *testing.T) {
 	for _, action := range []string{"record.read", "record.write", "record.delete"} {
 		addRule(t, db, a, "record", action, allowed.ID, "allow", always)
 	}
-	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	svc := NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	for _, collectionID := range []string{c.ID, "absent-collection"} {
 		if _, err := svc.CreateRecord(ctx, a, collectionID, map[string]json.RawMessage{}); !errors.Is(err, ErrDenied) {
 			t.Errorf("create collection %q: %v", collectionID, err)
@@ -353,7 +354,7 @@ func TestServiceOptionalPolicyOperandsDenyOnlyAffectedCandidates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	svc := NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	items, _, id, more, err := svc.ListRecords(ctx, a, c.ID, nil, time.Time{}, "", 5)
 	if err != nil || len(items) != 3 || items[0].ID != "a" || items[1].ID != "d" || items[2].ID != "e" || id != "e" || more {
 		t.Fatalf("optional policy operands: %+v %s %v %v", items, id, more, err)
@@ -374,7 +375,7 @@ func TestServicePreservesPolicyReadFailure(t *testing.T) {
 	db, repo, scope, _ := setupRepository(t)
 	scope = grantScope(t, scope, "collection.read")
 	addRule(t, db, scope, "collection", "collection.read", "", "allow", always)
-	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	svc := NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	items, err := svc.ListCollections(ctx, scope, 10)
@@ -393,7 +394,7 @@ func TestOversizedStoredRuleDisablesEntireAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	addRule(t, db, a, "record", "record.read", "", "allow", always)
-	rules := policy.NewSQLiteRepository(db)
+	rules := policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite))
 	svc := NewService(repo, rules)
 	if _, err := svc.GetRecord(ctx, a, c.ID, r.ID); err != nil {
 		t.Fatal(err)
@@ -423,7 +424,7 @@ func TestServiceListScansBoundedCandidatesAndFiltersBeforePagination(t *testing.
 	ctx := context.Background()
 	db, repo, a, _ := setupRepository(t)
 	a = grantScope(t, a, "record.read")
-	rules := &countingRules{Repository: policy.NewSQLiteRepository(db)}
+	rules := &countingRules{Repository: policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite))}
 	svc := NewService(repo, rules)
 	c := createTestCollection(t, repo, a, "many", map[string]Field{"i": {Type: FieldTypeInteger}, "visible": {Type: FieldTypeBoolean}})
 	addRule(t, db, a, "record", "record.read", "", "allow", `{"op":"eq","field":"record.visible","value":{"kind":"boolean","boolean":true}}`)
@@ -476,7 +477,7 @@ func TestServiceUsesScopeFromCurrentMembership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	login, err := auth.NewService(db, pw)
+	login, err := auth.NewService(dbx.New(db, dbx.SQLite), pw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +505,7 @@ func TestServiceUsesScopeFromCurrentMembership(t *testing.T) {
 		t.Fatal(err)
 	}
 	addRule(t, db, a, "record", "record.read", "", "allow", always)
-	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	svc := NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	read := func() error {
 		p, err := login.ValidateAccess(ctx, cred.AccessToken)
 		if err != nil {
@@ -554,7 +555,7 @@ func TestPatchPreservesRepositorySnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 		row.Data = snapshot
-		svc := NewService(snapshotRepository{repo, row}, policy.NewSQLiteRepository(db))
+		svc := NewService(snapshotRepository{repo, row}, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 		updated, err := svc.UpdateRecord(t.Context(), scope, c.ID, row.ID, 1, map[string]json.RawMessage{"n": json.RawMessage("2")})
 		if err != nil || string(updated.Data["n"]) != "2" || (snapshot != nil && string(snapshot["n"]) != "1") {
 			t.Fatalf("patch result %v, prior snapshot %v, error %v", updated.Data, snapshot, err)
@@ -567,7 +568,7 @@ func TestMalformedPolicyVersionDeniesEntireAction(t *testing.T) {
 	scope = grantScope(t, scope, "collection.create")
 	addRule(t, db, scope, "collection", "collection.create", "", "allow", always)
 	addRule(t, db, scope, "collection", "collection.create", "", "deny", always)
-	rules := policy.NewSQLiteRepository(db)
+	rules := policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite))
 	svc := NewService(repo, rules)
 	for _, version := range []any{"invalid", 1.5, []byte("2")} {
 		if _, err := db.Exec("UPDATE policies SET version=? WHERE project_id=? AND effect='deny'", version, scope.ProjectID()); err != nil {
@@ -619,7 +620,7 @@ func TestTypedRecordPredicates(t *testing.T) {
 					filter = &e
 				}
 				addRule(t, db, a, "record", "record.read", "", "allow", rule)
-				svc := NewService(repo, policy.NewSQLiteRepository(db))
+				svc := NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 				rows, _, _, _, err := svc.ListRecords(t.Context(), a, c.ID, filter, time.Time{}, "", 10)
 				if err != nil || (len(rows) == 1) != tc.want {
 					t.Errorf("listed %d rows, want match %v: %v", len(rows), tc.want, err)
@@ -643,7 +644,7 @@ func TestInvalidStoredRecordFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	svc := NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	pred := `{"op":"neq","field":"record.v","value":{"kind":"string","string":"other"}}`
 	filter, err := policy.DecodeUnbound([]byte(pred))
 	if err != nil {
@@ -673,7 +674,7 @@ func TestCreateCollectionAuditTransaction(t *testing.T) {
 	db, repo, a, _ := setupRepository(t)
 	a = grantScope(t, a, "collection.create")
 	addRule(t, db, a, "collection", "collection.create", "", "allow", always)
-	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	svc := NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	schema := CollectionSchema{Fields: map[string]Field{}}
 	c, err := svc.CreateCollection(t.Context(), a, "private-name", schema)
 	if err != nil {

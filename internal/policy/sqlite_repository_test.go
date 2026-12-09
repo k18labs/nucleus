@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/persistence/sqlite"
 )
 
@@ -70,7 +71,7 @@ func TestSQLiteRulesScopedBoundedAndValidated(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	repo := NewSQLiteRepository(db)
+	repo := NewSQLiteRepository(dbx.New(db, dbx.SQLite))
 	load := func() ([]Rule, error) { return repo.ListRules(ctx, scope, "record", "record.read", "") }
 	insert("other", "bad", "record", "record.read", "bad")
 	insert(scope.ProjectID(), "bad-action", "record", "record.delete", "bad")

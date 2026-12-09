@@ -2,11 +2,11 @@ package policy
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 // ErrInvalidRules means stored rules cannot form a valid authorization decision.
@@ -40,9 +40,9 @@ type Repository interface {
 	ListRules(ctx context.Context, scope identity.ProjectScope, resourceType, action, containerID string) ([]Rule, error)
 }
 
-type sqliteRepository struct{ db *sql.DB }
+type sqliteRepository struct{ db *dbx.DB }
 
-func NewSQLiteRepository(db *sql.DB) Repository { return &sqliteRepository{db: db} }
+func NewSQLiteRepository(db *dbx.DB) Repository { return &sqliteRepository{db: db} }
 
 func (r *sqliteRepository) ListRules(ctx context.Context, scope identity.ProjectScope, resourceType, action, containerID string) ([]Rule, error) {
 	if !scope.Valid() || resourceType == "" || action == "" {

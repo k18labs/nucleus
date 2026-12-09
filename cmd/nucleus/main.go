@@ -19,6 +19,7 @@ import (
 	"github.com/k18labs/nucleus/internal/bootstrap"
 	"github.com/k18labs/nucleus/internal/config"
 	"github.com/k18labs/nucleus/internal/core"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"github.com/k18labs/nucleus/internal/projects"
 )
@@ -152,7 +153,8 @@ func runInit(parent context.Context, args []string, stdout, stderr io.Writer) (e
 	if err := nucleussqlite.Migrate(ctx, db); err != nil {
 		return err
 	}
-	repo := projects.NewSQLiteRepository(db)
+	repositoryDB := dbx.New(db, dbx.SQLite)
+	repo := projects.NewSQLiteRepository(repositoryDB)
 	existing, err := repo.List(ctx, 1)
 	if err != nil {
 		return err
@@ -163,7 +165,7 @@ func runInit(parent context.Context, args []string, stdout, stderr io.Writer) (e
 		}
 	}
 	tokenPath := bootstrapTokenPath(cfg)
-	expires, err := bootstrap.Ensure(ctx, db, tokenPath, bootstrapLifetime)
+	expires, err := bootstrap.Ensure(ctx, repositoryDB, tokenPath, bootstrapLifetime)
 	if err != nil {
 		return err
 	}

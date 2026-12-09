@@ -14,6 +14,7 @@ import (
 
 	"github.com/k18labs/nucleus/internal/bootstrap"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
 )
 
@@ -138,7 +139,7 @@ func TestSuccessfulLoginRehashesOldPasswordParameters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldService, err := NewService(db, oldManager)
+	oldService, err := NewService(dbx.New(db, dbx.SQLite), oldManager)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +150,7 @@ func TestSuccessfulLoginRehashesOldPasswordParameters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newService, err := NewService(db, newManager)
+	newService, err := NewService(dbx.New(db, dbx.SQLite), newManager)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +322,7 @@ func newTestService(t *testing.T, db *sql.DB) *Service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := NewService(db, manager)
+	service, err := NewService(dbx.New(db, dbx.SQLite), manager)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +332,7 @@ func newTestService(t *testing.T, db *sql.DB) *Service {
 func issueBootstrapToken(t *testing.T, db *sql.DB) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "bootstrap.token")
-	if _, err := bootstrap.Ensure(context.Background(), db, path, time.Hour); err != nil {
+	if _, err := bootstrap.Ensure(context.Background(), dbx.New(db, dbx.SQLite), path, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)

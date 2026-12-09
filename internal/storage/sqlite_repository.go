@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/policy"
 	sqlitedriver "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -27,13 +28,13 @@ const (
 )
 
 type sqliteRepository struct {
-	db       *sql.DB
+	db       *dbx.DB
 	limits   Limits
 	now      func() time.Time
 	uploadID func() (uuid.UUID, error)
 }
 
-func NewSQLiteRepository(db *sql.DB, limits Limits) Repository {
+func NewSQLiteRepository(db *dbx.DB, limits Limits) Repository {
 	return &sqliteRepository{db: db, limits: limits, now: time.Now, uploadID: uuid.NewRandom}
 }
 
@@ -220,7 +221,7 @@ func (r *sqliteRepository) ReserveUpload(ctx context.Context, scope identity.Pro
 	return upload, nil
 }
 
-func (r *sqliteRepository) beginUploadWrite(ctx context.Context) (*sql.Tx, time.Time, error) {
+func (r *sqliteRepository) beginUploadWrite(ctx context.Context) (*dbx.Tx, time.Time, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -234,7 +235,7 @@ func (r *sqliteRepository) beginUploadWrite(ctx context.Context) (*sql.Tx, time.
 	return tx, r.now(), nil
 }
 
-func checkQuota(ctx context.Context, tx *sql.Tx, limits Limits, upload Upload) error {
+func checkQuota(ctx context.Context, tx *dbx.Tx, limits Limits, upload Upload) error {
 	var count int
 	var projectReserved, bucketReserved int64
 	err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(expected_size), 0),
@@ -275,7 +276,7 @@ func (r *sqliteRepository) GetUpload(ctx context.Context, scope identity.Project
 }
 
 type rowQuerier interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryRowContext(context.Context, string, ...any) *dbx.Row
 }
 
 func getUpload(ctx context.Context, q rowQuerier, projectID, bucketID, uploadID string, now time.Time) (Upload, error) {
@@ -490,7 +491,7 @@ func scanUpload(row rowScanner, now time.Time, extra ...any) (Upload, error) {
 	return upload, err
 }
 
-func queryAll[T any](ctx context.Context, db *sql.DB, scan func(rowScanner) (T, error), query string, args ...any) ([]T, error) {
+func queryAll[T any](ctx context.Context, db *dbx.DB, scan func(rowScanner) (T, error), query string, args ...any) ([]T, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -508,7 +509,7 @@ func queryAll[T any](ctx context.Context, db *sql.DB, scan func(rowScanner) (T, 
 	return results, rows.Err()
 }
 
-func (r *sqliteRepository) commitAudited(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope, metadata audit.Metadata, targetID string) error {
+func (r *sqliteRepository) commitAudited(ctx context.Context, tx *dbx.Tx, scope identity.ProjectScope, metadata audit.Metadata, targetID string) error {
 	metadata.TargetID = targetID
 	writer := audit.NewRepository(r.db)
 	if scope.Principal().Type() == identity.PrincipalService {

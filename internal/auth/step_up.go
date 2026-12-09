@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 // Match both the live access credential and the authenticated account. A
@@ -15,7 +17,7 @@ const livePasswordSession = ` FROM sessions s
  WHERE s.id=? AND s.access_hash=? AND s.principal_type=? AND s.principal_id=? AND s.project_id IS NULLIF(?, '')
  AND s.revoked_at IS NULL AND s.access_expires_at>? AND coalesce(o.password_hash,u.password_hash) IS NOT NULL`
 
-func (s *Service) livePasswordRow(ctx context.Context, db platformSessionReader, p AuthenticatedPrincipal, column string) *sql.Row {
+func (s *Service) livePasswordRow(ctx context.Context, db platformSessionReader, p AuthenticatedPrincipal, column string) *dbx.Row {
 	return db.QueryRowContext(ctx, "SELECT "+column+livePasswordSession, p.sessionID, p.accessHash[:], p.principal.Type(), p.principal.ID(), p.projectID, formatAuthTime(s.now()))
 }
 
@@ -24,7 +26,7 @@ func (s *Service) RequireRecentPassword(ctx context.Context, p AuthenticatedPrin
 }
 
 // RequireRecentPasswordTx checks the same live access credential under the mutation transaction.
-func (s *Service) RequireRecentPasswordTx(ctx context.Context, tx *sql.Tx, p AuthenticatedPrincipal) error {
+func (s *Service) RequireRecentPasswordTx(ctx context.Context, tx *dbx.Tx, p AuthenticatedPrincipal) error {
 	return s.requireRecentPassword(ctx, tx, p)
 }
 func (s *Service) requireRecentPassword(ctx context.Context, reader platformSessionReader, p AuthenticatedPrincipal) error {

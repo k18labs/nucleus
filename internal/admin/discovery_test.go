@@ -6,13 +6,14 @@ import (
 
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/policy"
 )
 
 func TestCollectionDiscoveryUsesCurrentPermissionsAndDenies(t *testing.T) {
 	db, admin, login, owner, _ := prepareProjectIdentity(t)
 	ctx := t.Context()
-	data := database.NewService(database.NewSQLiteRepository(db), policy.NewSQLiteRepository(db))
+	data := database.NewService(database.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	collection, err := data.CreateCollection(ctx, owner, "books", database.CollectionSchema{Fields: map[string]database.Field{}})
 	if err != nil {
 		t.Fatal(err)

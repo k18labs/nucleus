@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/persistence/sqlite"
 )
 
@@ -41,7 +42,7 @@ func setupRepository(t *testing.T) (*sql.DB, Repository, identity.ProjectScope, 
 		}
 		scopes = append(scopes, scope)
 	}
-	return db, NewSQLiteRepository(db), scopes[0], scopes[1]
+	return db, NewSQLiteRepository(dbx.New(db, dbx.SQLite)), scopes[0], scopes[1]
 }
 
 func createTestCollection(t *testing.T, repo Repository, scope identity.ProjectScope, name string, fields map[string]Field) Collection {

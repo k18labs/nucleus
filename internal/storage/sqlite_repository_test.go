@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/persistence/sqlite"
 )
 
@@ -44,7 +45,7 @@ func storageFixture(t *testing.T, limits Limits) (*sql.DB, *sqliteRepository, id
 		}
 		return scope
 	}
-	repo := &sqliteRepository{db: db, limits: limits, uploadID: uuid.NewRandom, now: func() time.Time { return testNow }}
+	repo := &sqliteRepository{db: dbx.New(db, dbx.SQLite), limits: limits, uploadID: uuid.NewRandom, now: func() time.Time { return testNow }}
 	return db, repo, makeScope("project-a"), makeScope("project-b")
 }
 

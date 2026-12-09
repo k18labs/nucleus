@@ -21,6 +21,7 @@ import (
 	"github.com/k18labs/nucleus/internal/gateway/websocket"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/outbox"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/projects"
 	"github.com/k18labs/nucleus/internal/realtime"
@@ -48,12 +49,12 @@ func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(
 	if err != nil {
 		t.Fatal(err)
 	}
-	login, err := auth.NewService(db, passwords)
+	login, err := auth.NewService(dbx.New(db, dbx.SQLite), passwords)
 	if err != nil {
 		t.Fatal(err)
 	}
 	bootstrapPath := filepath.Join(t.TempDir(), "bootstrap.token")
-	if _, err := bootstrap.Ensure(ctx, db, bootstrapPath, time.Hour); err != nil {
+	if _, err := bootstrap.Ensure(ctx, dbx.New(db, dbx.SQLite), bootstrapPath, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	bootstrapToken, err := os.ReadFile(bootstrapPath)
@@ -75,7 +76,7 @@ func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(
 	if err != nil {
 		t.Fatal(err)
 	}
-	project, err := admin.NewService(db, login).CreateProject(ctx, platform, "Legacy cutover", "legacy-cutover")
+	project, err := admin.NewService(dbx.New(db, dbx.SQLite), login).CreateProject(ctx, platform, "Legacy cutover", "legacy-cutover")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +84,7 @@ func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(
 	if err != nil {
 		t.Fatal(err)
 	}
-	adminService := admin.NewService(db, login)
+	adminService := admin.NewService(dbx.New(db, dbx.SQLite), login)
 	invitation, err := adminService.CreateInvitation(ctx, ownerScope, "cutover-other@example.test")
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +108,7 @@ func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(
 		t.Fatal(err)
 	}
 
-	records := database.NewSQLiteRepository(db)
+	records := database.NewSQLiteRepository(dbx.New(db, dbx.SQLite))
 	collection, err := records.CreateCollection(ctx, ownerScope, "owned", database.CollectionSchema{Fields: map[string]database.Field{
 		"owner": {Type: database.FieldTypeString, Required: true}, "label": {Type: database.FieldTypeString, Required: true},
 	}})
@@ -136,7 +137,7 @@ func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(
 	if createdEvent.Sequence+1 != otherEvent.Sequence || otherEvent.Sequence+1 != ownerCursor.Sequence {
 		t.Fatalf("unexpected pre-delete event order: target=%d other=%d anchor=%d", createdEvent.Sequence, otherEvent.Sequence, ownerCursor.Sequence)
 	}
-	deleteTx, err := db.BeginTx(ctx, nil)
+	deleteTx, err := dbx.New(db, dbx.SQLite).BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +172,7 @@ func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(
 		t.Fatalf("checkpoint=%d, want migration-time project head %d", cutover, deleteEvent.Sequence)
 	}
 
-	login, err = auth.NewService(db, passwords)
+	login, err = auth.NewService(dbx.New(db, dbx.SQLite), passwords)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +201,7 @@ func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(
 		t.Fatal(err)
 	}
 
-	data := database.NewService(database.NewSQLiteRepository(db), policy.NewSQLiteRepository(db))
+	data := database.NewService(database.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	if err := data.AuthorizeCollectionResync(ctx, ownerScope, collection.ID); err != nil {
 		t.Fatalf("owner cannot refresh current collection snapshot: %v", err)
 	}
@@ -214,7 +215,7 @@ func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(
 	cfg := realtime.DefaultConfig()
 	cfg.PollInterval = 10 * time.Millisecond
 	cfg.IdentityCheckInterval = time.Minute
-	hub, err := realtime.NewHub(login, data, outbox.NewSQLiteRepository(db), projects.NewSQLiteRepository(db), tickets, cfg, nil)
+	hub, err := realtime.NewHub(login, data, outbox.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), projects.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), tickets, cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +286,7 @@ func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(
 		t.Fatalf("unrelated owner's refreshed snapshot = %+v, want only own row %q", otherRows, otherRow.ID)
 	}
 
-	postCutoverRecord, err := database.NewSQLiteRepository(db).CreateRecord(ctx, ownerScope, collection.ID, map[string]json.RawMessage{
+	postCutoverRecord, err := database.NewSQLiteRepository(dbx.New(db, dbx.SQLite)).CreateRecord(ctx, ownerScope, collection.ID, map[string]json.RawMessage{
 		"owner": json.RawMessage(`"` + ownerScope.Principal().ID() + `"`), "label": json.RawMessage(`"post-cutover"`),
 	})
 	if err != nil {
@@ -317,12 +318,12 @@ func TestPopulatedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t 
 		if err != nil {
 			t.Fatal(err)
 		}
-		login, err := auth.NewService(db, passwords)
+		login, err := auth.NewService(dbx.New(db, dbx.SQLite), passwords)
 		if err != nil {
 			t.Fatal(err)
 		}
 		bootstrapPath := filepath.Join(t.TempDir(), "bootstrap.token")
-		if _, err := bootstrap.Ensure(ctx, db, bootstrapPath, time.Hour); err != nil {
+		if _, err := bootstrap.Ensure(ctx, dbx.New(db, dbx.SQLite), bootstrapPath, time.Hour); err != nil {
 			t.Fatal(err)
 		}
 		bootstrapToken, err := os.ReadFile(bootstrapPath)
@@ -344,7 +345,7 @@ func TestPopulatedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t 
 		if err != nil {
 			t.Fatal(err)
 		}
-		project, err := admin.NewService(db, login).CreateProject(ctx, platform, "Paired history", "paired-history")
+		project, err := admin.NewService(dbx.New(db, dbx.SQLite), login).CreateProject(ctx, platform, "Paired history", "paired-history")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -352,7 +353,7 @@ func TestPopulatedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t 
 		if err != nil {
 			t.Fatal(err)
 		}
-		adminService := admin.NewService(db, login)
+		adminService := admin.NewService(dbx.New(db, dbx.SQLite), login)
 		invitation, err := adminService.CreateInvitation(ctx, ownerScope, "paired-viewer@example.test")
 		if err != nil {
 			t.Fatal(err)
@@ -375,7 +376,7 @@ func TestPopulatedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t 
 		if err != nil {
 			t.Fatal(err)
 		}
-		records := database.NewSQLiteRepository(db)
+		records := database.NewSQLiteRepository(dbx.New(db, dbx.SQLite))
 		collection, err := records.CreateCollection(ctx, ownerScope, "paired-items", database.CollectionSchema{Fields: map[string]database.Field{
 			"owner": {Type: database.FieldTypeString, Required: true}, "label": {Type: database.FieldTypeString, Required: true},
 		}})
@@ -411,7 +412,7 @@ func TestPopulatedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t 
 		if _, err := db.ExecContext(ctx, `INSERT INTO records(project_id,collection_id,id,data_json,version,created_at,updated_at) VALUES(?,?, 'private-row', ?,1,'2000-01-01T00:00:00.000000000Z','2000-01-01T00:00:00.000000000Z')`, project.ID, collection.ID, `{"owner":"`+ownerPrincipal.Principal().ID()+`","label":"private"}`); err != nil {
 			t.Fatal(err)
 		}
-		tx, err := db.BeginTx(ctx, nil)
+		tx, err := dbx.New(db, dbx.SQLite).BeginTx(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -460,7 +461,7 @@ func TestPopulatedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t 
 			t.Fatalf("staged history checkpoint=%d err=%v, want pre-0016 head 3", checkpoint, err)
 		}
 
-		login, err = auth.NewService(db, passwords)
+		login, err = auth.NewService(dbx.New(db, dbx.SQLite), passwords)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -471,7 +472,7 @@ func TestPopulatedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t 
 		cfg := realtime.DefaultConfig()
 		cfg.PollInterval = 10 * time.Millisecond
 		cfg.IdentityCheckInterval = time.Minute
-		hub, err := realtime.NewHub(login, database.NewService(database.NewSQLiteRepository(db), policy.NewSQLiteRepository(db)), outbox.NewSQLiteRepository(db), projects.NewSQLiteRepository(db), tickets, cfg, nil)
+		hub, err := realtime.NewHub(login, database.NewService(database.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite))), outbox.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), projects.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), tickets, cfg, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -509,7 +510,7 @@ func TestPopulatedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t 
 		if cue["type"] != "resync_required" || cue["event_id"] != nil || cue["sequence"] != nil || cue["resource_id"] != nil || cue["collection_id"] != nil {
 			t.Fatalf("staged upgrade cue exposed hidden event data: %v", cue)
 		}
-		tx, err = db.BeginTx(ctx, nil)
+		tx, err = dbx.New(db, dbx.SQLite).BeginTx(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -16,6 +16,7 @@ import (
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/projects"
@@ -37,7 +38,7 @@ func TestCreateProjectSeedsOnlyBoundedProjectAccess(t *testing.T) {
 	if err != nil || resolved.RoleID() != "owner" {
 		t.Fatalf("new project scope = %v, %v", resolved.RoleIDs(), err)
 	}
-	recordService := database.NewService(database.NewSQLiteRepository(db), policy.NewSQLiteRepository(db))
+	recordService := database.NewService(database.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	collection, err := recordService.CreateCollection(ctx, resolved, "articles", database.CollectionSchema{Fields: map[string]database.Field{}})
 	if err != nil {
 		t.Fatalf("owner could not create a schema: %v", err)
@@ -67,7 +68,7 @@ func TestApplicationUserRecordAccessRequiresMatchingPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	records := database.NewService(database.NewSQLiteRepository(db), policy.NewSQLiteRepository(db))
+	records := database.NewService(database.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	collection, err := records.CreateCollection(ctx, ownerScope, "articles", database.CollectionSchema{Fields: map[string]database.Field{}})
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +155,7 @@ func TestListProjectsUsesTheAuthenticatedUsersProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	authService, err := auth.NewService(db, passwords)
+	authService, err := auth.NewService(dbx.New(db, dbx.SQLite), passwords)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +390,7 @@ func TestAdoptStarterPreservesCollectionCreationDeny(t *testing.T) {
 	if err != nil || !owner.HasPermission("collection.create") {
 		t.Fatalf("resolve adopted owner scope = %v, %v", owner.RoleIDs(), err)
 	}
-	records := database.NewService(database.NewSQLiteRepository(db), policy.NewSQLiteRepository(db))
+	records := database.NewService(database.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	schema := database.CollectionSchema{Fields: map[string]database.Field{}}
 	if _, err := records.CreateCollection(ctx, owner, "articles", schema); !errors.Is(err, database.ErrDenied) {
 		t.Fatalf("collection creation with existing deny: %v", err)
@@ -486,7 +487,7 @@ func setupAdmin(t *testing.T) (*sql.DB, *admin.Service) {
 	if err := sqlite.Migrate(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
-	return db, admin.NewService(db, nil)
+	return db, admin.NewService(dbx.New(db, dbx.SQLite), nil)
 }
 
 func operatorScope(t *testing.T, db *sql.DB, id string, role identity.PlatformRole) identity.PlatformScope {
@@ -509,7 +510,7 @@ func loginOperator(t *testing.T, db *sql.DB, id string) (*auth.Service, auth.Aut
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := auth.NewService(db, passwords)
+	service, err := auth.NewService(dbx.New(db, dbx.SQLite), passwords)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +538,7 @@ func loginOperator(t *testing.T, db *sql.DB, id string) (*auth.Service, auth.Aut
 
 func newProject(t *testing.T, db *sql.DB, slug string) projects.Project {
 	t.Helper()
-	project, err := projects.NewSQLiteRepository(db).Create(t.Context(), "A regular project", slug)
+	project, err := projects.NewSQLiteRepository(dbx.New(db, dbx.SQLite)).Create(t.Context(), "A regular project", slug)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,7 +547,7 @@ func newProject(t *testing.T, db *sql.DB, slug string) projects.Project {
 
 func newStarter(t *testing.T, db *sql.DB) projects.Project {
 	t.Helper()
-	project, err := projects.NewSQLiteRepository(db).CreateStarter(t.Context())
+	project, err := projects.NewSQLiteRepository(dbx.New(db, dbx.SQLite)).CreateStarter(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

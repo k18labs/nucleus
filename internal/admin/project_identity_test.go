@@ -13,6 +13,7 @@ import (
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 const invitedPassword = "the invited user's own test passphrase"
@@ -489,7 +490,7 @@ func prepareProjectIdentity(t *testing.T) (*sql.DB, *admin.Service, *auth.Servic
 	t.Helper()
 	db, _ := setupAdmin(t)
 	login, authenticated, platform := loginOperator(t, db, "project-creator")
-	service := admin.NewService(db, login)
+	service := admin.NewService(dbx.New(db, dbx.SQLite), login)
 	project, err := service.CreateProject(t.Context(), platform, "Project Identity", "identity")
 	if err != nil {
 		t.Fatal(err)

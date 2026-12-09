@@ -13,6 +13,7 @@ import (
 
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/bootstrap"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 // Start an isolated real HTTP application with temporary SQLite storage. The
@@ -86,11 +87,11 @@ func runConsoleBrowser(t *testing.T, flag, pattern string) {
 	if starter != "" {
 		// Use the local init credential to enroll the first operator, as the
 		// CLI does after it reads a password from the operator's terminal.
-		raw, err := bootstrap.ReadEnrollmentToken(t.Context(), app.db, filepath.Join(filepath.Dir(cfg.Database.Path), "bootstrap.token"))
+		raw, err := bootstrap.ReadEnrollmentToken(t.Context(), dbx.New(app.db, dbx.SQLite), filepath.Join(filepath.Dir(cfg.Database.Path), "bootstrap.token"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		service, err := auth.NewService(app.db, pw)
+		service, err := auth.NewService(dbx.New(app.db, dbx.SQLite), pw)
 		if err != nil {
 			t.Fatal(err)
 		}

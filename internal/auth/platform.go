@@ -9,12 +9,13 @@ import (
 
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 const platformPasswordProofLifetime = 5 * time.Minute
 
 type platformSessionReader interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryRowContext(context.Context, string, ...any) *dbx.Row
 }
 
 // ResolvePlatformScope checks the live operator session and reads the
@@ -130,14 +131,14 @@ func (s *Service) AddOperator(ctx context.Context, authenticated AuthenticatedPr
 	return principal, nil
 }
 
-func lockOperatorWrites(ctx context.Context, tx *sql.Tx) error {
+func lockOperatorWrites(ctx context.Context, tx *dbx.Tx) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE operators SET status = status WHERE 0`); err != nil {
 		return fmt.Errorf("serialize operator management: %w", err)
 	}
 	return nil
 }
 
-func insertOperator(ctx context.Context, tx *sql.Tx, id, email, passwordHash string, role identity.PlatformRole, createdAt time.Time) error {
+func insertOperator(ctx context.Context, tx *dbx.Tx, id, email, passwordHash string, role identity.PlatformRole, createdAt time.Time) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO operators(id, normalized_email, password_hash, status, created_at, platform_role)
 		VALUES (?, ?, ?, 'active', ?, ?)`, id, email, passwordHash, formatAuthTime(createdAt), role); err != nil {
 		return fmt.Errorf("create operator: %w", err)
@@ -147,7 +148,7 @@ func insertOperator(ctx context.Context, tx *sql.Tx, id, email, passwordHash str
 
 // AuthorizePlatformWriteTx takes the writer lock before checking the live
 // account, current role, access hash and age of the session's password proof.
-func (s *Service) AuthorizePlatformWriteTx(ctx context.Context, tx *sql.Tx, actor AuthenticatedPrincipal, permission string) (identity.PlatformScope, error) {
+func (s *Service) AuthorizePlatformWriteTx(ctx context.Context, tx *dbx.Tx, actor AuthenticatedPrincipal, permission string) (identity.PlatformScope, error) {
 	if err := lockOperatorWrites(ctx, tx); err != nil {
 		return identity.PlatformScope{}, err
 	}

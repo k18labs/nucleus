@@ -9,6 +9,7 @@ import (
 
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/projects"
 )
 
@@ -169,7 +170,7 @@ func projectAdministrationError(err error) error {
 	return err
 }
 
-func listProjectIdentity[T any, Position comparable](ctx context.Context, db *sql.DB, scope identity.ProjectScope, permission string,
+func listProjectIdentity[T any, Position comparable](ctx context.Context, db *dbx.DB, scope identity.ProjectScope, permission string,
 	limit int, query string, scan func(*sql.Rows) (T, Position, error), keys ...any) (Page[T, Position], error) {
 	if !scope.Valid() || !scope.HasPermission(permission) {
 		return Page[T, Position]{}, ErrDenied

@@ -7,6 +7,7 @@ import (
 
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
 )
 
@@ -37,7 +38,7 @@ func TestRepositoryAppendsAndListsOnlyWithinAuthenticatedScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo := audit.NewRepository(db)
+	repo := audit.NewRepository(dbx.New(db, dbx.SQLite))
 	for _, scope := range []identity.ProjectScope{scopeA, scopeB} {
 		if _, err := repo.AppendProject(ctx, scope, audit.Metadata{
 			Action: "record.read", TargetType: "record", TargetID: "record-a",
@@ -83,7 +84,7 @@ func TestRepositorySupportsPlatformEventsAndBoundsMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo := audit.NewRepository(db)
+	repo := audit.NewRepository(dbx.New(db, dbx.SQLite))
 	meta := audit.Metadata{Action: "operator.enroll", TargetType: "operator", TargetID: "operator-a", Outcome: "success", RequestID: "550e8400-e29b-41d4-a716-446655440000"}
 	if _, err := repo.AppendPlatform(ctx, platformScope, meta); err != nil {
 		t.Fatalf("AppendPlatform(): %v", err)
@@ -127,9 +128,9 @@ func TestPlatformAuditAppendsUseCallerTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo := audit.NewRepository(db)
+	repo := audit.NewRepository(dbx.New(db, dbx.SQLite))
 	metadata := audit.Metadata{Action: "operator.enroll", TargetType: "operator", TargetID: "operator-a", Outcome: "success", RequestID: "550e8400-e29b-41d4-a716-446655440001"}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := dbx.New(db, dbx.SQLite).BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +147,7 @@ func TestPlatformAuditAppendsUseCallerTransaction(t *testing.T) {
 	if count != 0 {
 		t.Fatalf("rolled back audit rows = %d, want 0", count)
 	}
-	tx, err = db.BeginTx(ctx, nil)
+	tx, err = dbx.New(db, dbx.SQLite).BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,9 +198,9 @@ func TestProjectAuditAppendsAreTransactionalAndScopeBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo := audit.NewRepository(db)
+	repo := audit.NewRepository(dbx.New(db, dbx.SQLite))
 	metadata := audit.Metadata{Action: "auth.register", TargetType: "user", TargetID: "user-a", Outcome: "success", RequestID: "550e8400-e29b-41d4-a716-446655440002"}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := dbx.New(db, dbx.SQLite).BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +214,7 @@ func TestProjectAuditAppendsAreTransactionalAndScopeBound(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM audit_events`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("audit rows after project rollback = %d, err %v; want 0", count, err)
 	}
-	tx, err = db.BeginTx(ctx, nil)
+	tx, err = dbx.New(db, dbx.SQLite).BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +228,7 @@ func TestProjectAuditAppendsAreTransactionalAndScopeBound(t *testing.T) {
 	if err != nil || len(eventsA) != 1 || eventsA[0].ProjectID != "project-a" {
 		t.Fatalf("ListProject(project-a) = %#v, %v", eventsA, err)
 	}
-	tx, err = db.BeginTx(ctx, nil)
+	tx, err = dbx.New(db, dbx.SQLite).BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +237,7 @@ func TestProjectAuditAppendsAreTransactionalAndScopeBound(t *testing.T) {
 		t.Fatal("AppendProjectAttemptTx accepted a project-a user for project-b")
 	}
 	_ = tx.Rollback()
-	tx, err = db.BeginTx(ctx, nil)
+	tx, err = dbx.New(db, dbx.SQLite).BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +247,7 @@ func TestProjectAuditAppendsAreTransactionalAndScopeBound(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	tx, err = db.BeginTx(ctx, nil)
+	tx, err = dbx.New(db, dbx.SQLite).BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

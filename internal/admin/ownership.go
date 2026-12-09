@@ -7,12 +7,13 @@ import (
 	"fmt"
 
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/policy"
 )
 
 const collectionCreationPolicyID = "owner-collection-create"
 
-func seedProjectRole(ctx context.Context, tx *sql.Tx, projectID string, role identity.ProjectRoleDefinition) (string, error) {
+func seedProjectRole(ctx context.Context, tx *dbx.Tx, projectID string, role identity.ProjectRoleDefinition) (string, error) {
 	result, err := tx.ExecContext(ctx, `INSERT INTO roles(project_id, id, name, permissions_json, version) VALUES (?, ?, ?, ?, 1)
 		ON CONFLICT DO NOTHING`, projectID, role.ID, role.Name, role.PermissionsJSON)
 	if err != nil {
@@ -45,7 +46,7 @@ func seedProjectRole(ctx context.Context, tx *sql.Tx, projectID string, role ide
 	return "", fmt.Errorf("%w: role %q", ErrStarterSeedConflict, role.Name)
 }
 
-func seedCollectionCreationPolicy(ctx context.Context, tx *sql.Tx, projectID, createdAt string) error {
+func seedCollectionCreationPolicy(ctx context.Context, tx *dbx.Tx, projectID, createdAt string) error {
 	rows, err := tx.QueryContext(ctx, `SELECT id, resource_type, coalesce(resource_id, ''), action, effect,
 		CASE WHEN length(CAST(expression_json AS BLOB)) BETWEEN 1 AND ?3
 			AND typeof(version) = 'integer' AND version > 0 THEN expression_json END

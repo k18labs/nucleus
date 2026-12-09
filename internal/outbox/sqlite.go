@@ -10,11 +10,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
-type sqliteRepository struct{ db *sql.DB }
+type sqliteRepository struct{ db *dbx.DB }
 
-func NewSQLiteRepository(db *sql.DB) Repository { return &sqliteRepository{db: db} }
+func NewSQLiteRepository(db *dbx.DB) Repository { return &sqliteRepository{db: db} }
 
 func (r *sqliteRepository) ListAfter(ctx context.Context, scope identity.ProjectScope, afterSequence int64, limit int) ([]Event, error) {
 	if err := checkRead(scope); err != nil {

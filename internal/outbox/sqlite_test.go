@@ -13,6 +13,7 @@ import (
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/outbox"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/persistence/sqlite"
 )
 
@@ -41,7 +42,7 @@ func fixture(t *testing.T) (*sql.DB, database.Repository, outbox.Repository, ide
 		}
 		scopes = append(scopes, scope)
 	}
-	return db, database.NewSQLiteRepository(db), outbox.NewSQLiteRepository(db), scopes[0], scopes[1]
+	return db, database.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), outbox.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), scopes[0], scopes[1]
 }
 
 func collection(t *testing.T, repo database.Repository, scope identity.ProjectScope) database.Collection {
@@ -269,13 +270,13 @@ func TestOutboxPruneDoesNotRemoveAnotherProjectRows(t *testing.T) {
 
 func TestOutboxCursorAliasesStayBoundedAcrossRetentionCycles(t *testing.T) {
 	db, _, events, scope, _ := fixture(t)
-	c := collection(t, database.NewSQLiteRepository(db), scope)
+	c := collection(t, database.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), scope)
 	service, err := identity.NewServiceScope("alias-retention", scope.ProjectID())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 300; i++ {
-		tx, err := db.BeginTx(t.Context(), nil)
+		tx, err := dbx.New(db, dbx.SQLite).BeginTx(t.Context(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}

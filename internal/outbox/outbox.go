@@ -3,7 +3,6 @@ package outbox
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 var (
@@ -79,7 +79,7 @@ type Repository interface {
 
 // AppendRecordTx adds one event in the caller's record transaction. A failed
 // insert is returned to the caller, which must not commit the record mutation.
-func AppendRecordTx(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope, collectionID, recordID string, eventType EventType, version int64) error {
+func AppendRecordTx(ctx context.Context, tx *dbx.Tx, scope identity.ProjectScope, collectionID, recordID string, eventType EventType, version int64) error {
 	if tx == nil || !scope.Valid() || collectionID == "" || recordID == "" || version < 1 || !validEventType(eventType) {
 		return ErrInvalid
 	}

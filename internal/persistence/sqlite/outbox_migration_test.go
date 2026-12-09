@@ -10,6 +10,7 @@ import (
 
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/outbox"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 func TestRealtimeOutboxMigrationChecksumAndConstraints(t *testing.T) {
@@ -180,7 +181,7 @@ func TestRealtimeRetentionMigrationRecoversPartiallyPrunedSchema13(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo := outbox.NewSQLiteRepository(db)
+	repo := outbox.NewSQLiteRepository(dbx.New(db, dbx.SQLite))
 	watermark, sequence, ok, err := repo.Watermark(context.Background(), scope)
 	if err != nil || !ok || sequence != 5 {
 		t.Fatalf("legacy watermark = %q %d %v %v", watermark, sequence, ok, err)
@@ -207,7 +208,7 @@ func TestRealtimeRetentionMigrationRecoversPartiallyPrunedSchema13(t *testing.T)
 	if got, err := repo.FindSequence(context.Background(), missingScope, missingID); err != nil || got != 5 {
 		t.Fatalf("missing-head synthetic cursor=%d %v", got, err)
 	}
-	tx, err := db.BeginTx(context.Background(), nil)
+	tx, err := dbx.New(db, dbx.SQLite).BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +228,7 @@ func TestRealtimeRetentionMigrationRecoversPartiallyPrunedSchema13(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo = outbox.NewSQLiteRepository(db)
+	repo = outbox.NewSQLiteRepository(dbx.New(db, dbx.SQLite))
 	if got, err := repo.FindSequence(context.Background(), scope, watermark); err != nil || got != 5 {
 		t.Fatalf("legacy watermark after restart = %d %v", got, err)
 	}
@@ -286,7 +287,7 @@ func TestRealtimeRetentionCorrectionUpgradesAppliedSchema14(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo := outbox.NewSQLiteRepository(db)
+	repo := outbox.NewSQLiteRepository(dbx.New(db, dbx.SQLite))
 	if sequence, err := repo.FindSequence(context.Background(), scope, legacyCursor); err != nil || sequence != 5 {
 		t.Fatalf("preserved schema-14 synthetic cursor=%d err=%v", sequence, err)
 	}

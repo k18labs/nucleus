@@ -8,6 +8,7 @@ import (
 
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 var (
@@ -34,7 +35,7 @@ func (s *Service) grantRole(ctx context.Context, actor *AuthenticatedPrincipal, 
 	if principalType != identity.PrincipalUser {
 		return ErrProjectAccessDenied
 	}
-	return s.manageProject(ctx, actor, scope, "membership.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
+	return s.manageProject(ctx, actor, scope, "membership.manage", func(tx *dbx.Tx, current identity.ProjectScope) error {
 		projectID := current.ProjectID()
 		const selectRole = `SELECT id,name,
 			CASE WHEN length(CAST(permissions_json AS BLOB)) <= ?1 THEN permissions_json END
@@ -99,7 +100,7 @@ func (s *Service) grantRole(ctx context.Context, actor *AuthenticatedPrincipal, 
 }
 
 func (s *Service) RevokeRoleByName(ctx context.Context, actor *AuthenticatedPrincipal, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleName string) error {
-	return s.manageProject(ctx, actor, scope, "membership.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
+	return s.manageProject(ctx, actor, scope, "membership.manage", func(tx *dbx.Tx, current identity.ProjectScope) error {
 		if roleName == identity.ProjectOwnerRoleName || principalType == identity.PrincipalOperator {
 			if err := requireProjectOwner(ctx, tx, current); err != nil {
 				return err
@@ -123,7 +124,7 @@ func (s *Service) RevokeRoleByName(ctx context.Context, actor *AuthenticatedPrin
 // DisableUser disables a project user and revokes all of their sessions in
 // the same transaction. A disabled pending user cannot accept an invitation.
 func (s *Service) DisableUser(ctx context.Context, actor *AuthenticatedPrincipal, scope identity.ProjectScope, userID string) error {
-	return s.manageProject(ctx, actor, scope, "user.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
+	return s.manageProject(ctx, actor, scope, "user.manage", func(tx *dbx.Tx, current identity.ProjectScope) error {
 		projectID := current.ProjectID()
 		targetOwner, err := hasProjectOwner(ctx, tx, projectID, identity.PrincipalUser, userID, false)
 		if err != nil {
@@ -151,7 +152,7 @@ func (s *Service) DisableUser(ctx context.Context, actor *AuthenticatedPrincipal
 }
 
 func (s *Service) RevokeProjectSession(ctx context.Context, actor *AuthenticatedPrincipal, scope identity.ProjectScope, sessionID string) error {
-	return s.manageProject(ctx, actor, scope, "user.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
+	return s.manageProject(ctx, actor, scope, "user.manage", func(tx *dbx.Tx, current identity.ProjectScope) error {
 		if err := updateProjectTarget(ctx, tx, "revoke project session", `UPDATE sessions SET revoked_at = ?
 			WHERE project_id = ? AND principal_type = 'user' AND id = ? AND revoked_at IS NULL`,
 			formatAuthTime(s.now()), current.ProjectID(), sessionID); err != nil {
@@ -161,7 +162,7 @@ func (s *Service) RevokeProjectSession(ctx context.Context, actor *Authenticated
 	})
 }
 
-func updateProjectTarget(ctx context.Context, tx *sql.Tx, operation, query string, args ...any) error {
+func updateProjectTarget(ctx context.Context, tx *dbx.Tx, operation, query string, args ...any) error {
 	result, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("%s: %w", operation, err)
@@ -176,7 +177,7 @@ func updateProjectTarget(ctx context.Context, tx *sql.Tx, operation, query strin
 	return nil
 }
 
-func (s *Service) manageProject(ctx context.Context, actor *AuthenticatedPrincipal, scope identity.ProjectScope, permission string, mutate func(*sql.Tx, identity.ProjectScope) error) error {
+func (s *Service) manageProject(ctx context.Context, actor *AuthenticatedPrincipal, scope identity.ProjectScope, permission string, mutate func(*dbx.Tx, identity.ProjectScope) error) error {
 	if s == nil || s.db == nil || !scope.Valid() || !scope.HasPermission(permission) {
 		return ErrProjectAccessDenied
 	}
@@ -212,7 +213,7 @@ func (s *Service) manageProject(ctx context.Context, actor *AuthenticatedPrincip
 
 // RequireProjectPermissionTx verifies both the supplied request scope and the
 // actor's current status and memberships in the caller's transaction.
-func RequireProjectPermissionTx(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope, permission string) (identity.ProjectScope, error) {
+func RequireProjectPermissionTx(ctx context.Context, tx *dbx.Tx, scope identity.ProjectScope, permission string) (identity.ProjectScope, error) {
 	if !scope.Valid() || !scope.HasPermission(permission) {
 		return identity.ProjectScope{}, ErrProjectAccessDenied
 	}
@@ -235,7 +236,7 @@ func RequireProjectPermissionTx(ctx context.Context, tx *sql.Tx, scope identity.
 	return current, nil
 }
 
-func lockProjectWrites(ctx context.Context, tx *sql.Tx, projectID string) error {
+func lockProjectWrites(ctx context.Context, tx *dbx.Tx, projectID string) error {
 	// Reserve SQLite's write lock before taking any read snapshot without
 	// changing a project row or firing UPDATE triggers.
 	if _, err := tx.ExecContext(ctx, `UPDATE projects SET id = id WHERE id = ? AND 0`, projectID); err != nil {
@@ -244,7 +245,7 @@ func lockProjectWrites(ctx context.Context, tx *sql.Tx, projectID string) error 
 	return nil
 }
 
-func (s *Service) auditProjectMutation(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope, action, targetType, targetID string) error {
+func (s *Service) auditProjectMutation(ctx context.Context, tx *dbx.Tx, scope identity.ProjectScope, action, targetType, targetID string) error {
 	requestID, err := audit.RequestID(ctx)
 	if err != nil {
 		return err
@@ -263,7 +264,7 @@ const activeOwnerMember = `(
 	))
 )`
 
-func hasProjectOwner(ctx context.Context, tx *sql.Tx, projectID string, principalType identity.PrincipalType, principalID string, excludeTarget bool) (bool, error) {
+func hasProjectOwner(ctx context.Context, tx *dbx.Tx, projectID string, principalType identity.PrincipalType, principalID string, excludeTarget bool) (bool, error) {
 	var exists bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM roles r JOIN memberships m ON m.project_id = r.project_id AND m.role_id = r.id
@@ -276,7 +277,7 @@ func hasProjectOwner(ctx context.Context, tx *sql.Tx, projectID string, principa
 	return exists, nil
 }
 
-func requireProjectOwner(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope) error {
+func requireProjectOwner(ctx context.Context, tx *dbx.Tx, scope identity.ProjectScope) error {
 	actor := scope.Principal()
 	owner, err := hasProjectOwner(ctx, tx, scope.ProjectID(), actor.Type(), actor.ID(), false)
 	if err != nil {
@@ -288,7 +289,7 @@ func requireProjectOwner(ctx context.Context, tx *sql.Tx, scope identity.Project
 	return nil
 }
 
-func ensureProjectRetainsOwner(ctx context.Context, tx *sql.Tx, projectID string, principalType identity.PrincipalType, principalID string) error {
+func ensureProjectRetainsOwner(ctx context.Context, tx *dbx.Tx, projectID string, principalType identity.PrincipalType, principalID string) error {
 	targetOwner, err := hasProjectOwner(ctx, tx, projectID, principalType, principalID, false)
 	if err != nil || !targetOwner {
 		return err
@@ -296,7 +297,7 @@ func ensureProjectRetainsOwner(ctx context.Context, tx *sql.Tx, projectID string
 	return ensureAnotherProjectOwner(ctx, tx, projectID, principalType, principalID)
 }
 
-func ensureAnotherProjectOwner(ctx context.Context, tx *sql.Tx, projectID string, principalType identity.PrincipalType, principalID string) error {
+func ensureAnotherProjectOwner(ctx context.Context, tx *dbx.Tx, projectID string, principalType identity.PrincipalType, principalID string) error {
 	other, err := hasProjectOwner(ctx, tx, projectID, principalType, principalID, true)
 	if err != nil {
 		return err
@@ -309,7 +310,7 @@ func ensureAnotherProjectOwner(ctx context.Context, tx *sql.Tx, projectID string
 
 // Platform operator disable holds the same SQLite write lock as the project
 // ownership mutations, across every affected project.
-func ensureOperatorProjectsRetainOwners(ctx context.Context, tx *sql.Tx, operatorID string) error {
+func ensureOperatorProjectsRetainOwners(ctx context.Context, tx *dbx.Tx, operatorID string) error {
 	var wouldOrphan bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM memberships target

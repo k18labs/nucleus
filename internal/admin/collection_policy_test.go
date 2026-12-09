@@ -11,6 +11,7 @@ import (
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/policy"
 )
 
@@ -18,7 +19,7 @@ const ownedCondition = `{"op":"eq","field":"record.owner","compare_field":"princ
 
 func policyCollection(t *testing.T, db *sql.DB, owner identity.ProjectScope) (database.Repository, string) {
 	t.Helper()
-	repo := database.NewSQLiteRepository(db)
+	repo := database.NewSQLiteRepository(dbx.New(db, dbx.SQLite))
 	c, err := repo.CreateCollection(t.Context(), owner, "notes", database.CollectionSchema{Fields: map[string]database.Field{"owner": {Type: database.FieldTypeString, Required: true}}})
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +36,7 @@ func TestPolicyReplacementPreservesLegacyRulesAndEmptyVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	records := database.NewService(repo, policy.NewSQLiteRepository(db))
+	records := database.NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	execSQL(t, db, `INSERT INTO policies(project_id,id,resource_type,action,effect,expression_json,version,created_at) VALUES (?,'legacy','record','record.read','allow','{ "op": "true" }',5,'before')`, owner.ProjectID())
 	set, err := service.ListPolicies(ctx, owner, collection, "record.read")
 	if err != nil || set.Version != 0 || len(set.Rules) != 0 {
@@ -163,7 +164,7 @@ func TestInheritedRecordRulesOnlyDescribeRecordsInTargetCollection(t *testing.T)
 	if !baseline || !concrete {
 		t.Fatalf("inherited rules: %+v", inherited)
 	}
-	dataSvc := database.NewService(repo, policy.NewSQLiteRepository(db))
+	dataSvc := database.NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	if _, err := dataSvc.GetRecord(ctx, owner, collection, record.ID); !errors.Is(err, database.ErrDenied) {
 		t.Fatalf("targeted inherited deny must override project allow: %v", err)
 	}
@@ -185,7 +186,7 @@ func TestPolicyListValidatesHiddenLegacyRowsBeforeTargetFiltering(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	dataSvc := database.NewService(repo, policy.NewSQLiteRepository(db))
+	dataSvc := database.NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
 	const insert = `INSERT INTO policies(project_id,id,resource_type,action,resource_id,effect,expression_json,version,created_at)
 		VALUES (?,?,'record','record.read',?,?,?,?,'before')`
 	const always = `{"op":"true"}`

@@ -18,6 +18,7 @@ import (
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/outbox"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/projects"
 )
@@ -85,7 +86,7 @@ func newHubHarness(t testing.TB, cfg Config) *hubHarness {
 	if !scope.HasPermission("record.read") {
 		t.Fatalf("test principal lacks record.read: scope=%v", scope)
 	}
-	records := database.NewSQLiteRepository(f.db)
+	records := database.NewSQLiteRepository(dbx.New(f.db, dbx.SQLite))
 	coll, err := records.CreateCollection(t.Context(), scope, "realtime-hub-test", database.CollectionSchema{Fields: map[string]database.Field{"label": {Type: database.FieldTypeString, Required: true}}})
 	if err != nil {
 		t.Fatal(err)
@@ -98,9 +99,9 @@ func newHubHarness(t testing.TB, cfg Config) *hubHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	events := &countingOutbox{Repository: outbox.NewSQLiteRepository(f.db)}
-	dbService := database.NewService(records, policy.NewSQLiteRepository(f.db))
-	hub, err := NewHub(f.auth, dbService, events, projects.NewSQLiteRepository(f.db), tickets, cfg, nil)
+	events := &countingOutbox{Repository: outbox.NewSQLiteRepository(dbx.New(f.db, dbx.SQLite))}
+	dbService := database.NewService(records, policy.NewSQLiteRepository(dbx.New(f.db, dbx.SQLite)))
+	hub, err := NewHub(f.auth, dbService, events, projects.NewSQLiteRepository(dbx.New(f.db, dbx.SQLite)), tickets, cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +297,7 @@ func TestLaggingReplayRetryResyncsInsteadOfRegressingConnectionSequence(t *testi
 	}
 	_ = readMessage(t, c)
 	_ = readMessage(t, c)
-	policies := &failOncePolicyRepository{base: policy.NewSQLiteRepository(h.f.db), failCollection: h.collection.ID}
+	policies := &failOncePolicyRepository{base: policy.NewSQLiteRepository(dbx.New(h.f.db, dbx.SQLite)), failCollection: h.collection.ID}
 	policies.fail.Store(true)
 	h.hub.db = database.NewService(h.records, policies)
 	if err := h.hub.poll(t.Context()); err != nil {
@@ -397,7 +398,7 @@ func TestQueuedMarkersRetryTransientCursorAndCollectionStorageFailures(t *testin
 				var marker Message
 				if failure == "collection" {
 					marker = Message{Type: "resync_required", SubscriptionID: "retry-marker", RequestID: "retry-request", Generation: c.subs["retry-marker"].generation}
-					failing := &failOncePolicyRepository{base: policy.NewSQLiteRepository(h.f.db), failCollection: h.collection.ID}
+					failing := &failOncePolicyRepository{base: policy.NewSQLiteRepository(dbx.New(h.f.db, dbx.SQLite)), failCollection: h.collection.ID}
 					failing.fail.Store(true)
 					h.hub.db = database.NewService(h.records, failing)
 				} else {
@@ -488,7 +489,7 @@ func TestHubLiveSubscriptionDoesNotWaitForAnotherSubscriptionsReplayBacklog(t *t
 		t.Fatal(err)
 	}
 	live := h.append(t, r, outbox.EventRecordCreated)
-	failing := &failOncePolicyRepository{base: policy.NewSQLiteRepository(h.f.db), failCollection: h.collection.ID}
+	failing := &failOncePolicyRepository{base: policy.NewSQLiteRepository(dbx.New(h.f.db, dbx.SQLite)), failCollection: h.collection.ID}
 	h.hub.db = database.NewService(h.records, failing)
 	failing.fail.Store(true)
 	if err := h.hub.poll(t.Context()); err != nil {
@@ -983,7 +984,7 @@ func TestOverflowMarkerUsesActualEventPolicyAndOwnerCollectionAccess(t *testing.
 		t.Fatal(err)
 	}
 	if err := h.hub.db.AuthorizeCollectionResync(t.Context(), currentScope, ownerCollection.ID); err != nil {
-		rules, _ := policy.NewSQLiteRepository(h.f.db).ListRules(t.Context(), currentScope, "record", "record.read", ownerCollection.ID)
+		rules, _ := policy.NewSQLiteRepository(dbx.New(h.f.db, dbx.SQLite)).ListRules(t.Context(), currentScope, "record", "record.read", ownerCollection.ID)
 		t.Fatalf("owner collection resync authorization: %v; rules=%+v", err, rules)
 	}
 	c2.mu.Lock()
@@ -1398,7 +1399,7 @@ func TestRetentionMarkerAuthorizationFailureDoesNotAdvanceReplayCursor(t *testin
 	if n, err := h.events.Prune(t.Context(), scope, time.Now().UTC().Add(-time.Hour), outbox.MaxPruneBatch); err != nil || n != 1 {
 		t.Fatalf("prune = %d %v, want 1", n, err)
 	}
-	policies := &failOncePolicyRepository{base: policy.NewSQLiteRepository(h.f.db), failCollection: h.collection.ID}
+	policies := &failOncePolicyRepository{base: policy.NewSQLiteRepository(dbx.New(h.f.db, dbx.SQLite)), failCollection: h.collection.ID}
 	policies.fail.Store(true)
 	h.hub.db = database.NewService(h.records, policies)
 	if err := h.hub.poll(t.Context()); err != nil {
@@ -1758,7 +1759,7 @@ func TestLegacyDeleteWithoutUnconditionalReadDoesNotCue(t *testing.T) {
 func TestLegacyReplayCheckpointRefreshesOwnerSnapshotsWithoutRowActivity(t *testing.T) {
 	h := newHubHarness(t, DefaultConfig())
 	ctx := t.Context()
-	adminService := admin.NewService(h.f.db, h.f.auth)
+	adminService := admin.NewService(dbx.New(h.f.db, dbx.SQLite), h.f.auth)
 	invitation, err := adminService.CreateInvitation(ctx, h.scope, "unrelated-owner@example.test")
 	if err != nil {
 		t.Fatal(err)
@@ -2071,7 +2072,7 @@ func TestHubRetriesTransientRecordAuthorizationFailureWithoutAdvancing(t *testin
 	event := h.append(t, r, outbox.EventRecordCreated)
 	r2 := h.record(t, "also-visible")
 	event2 := h.append(t, r2, outbox.EventRecordCreated)
-	failing := &failOncePolicyRepository{base: policy.NewSQLiteRepository(h.f.db)}
+	failing := &failOncePolicyRepository{base: policy.NewSQLiteRepository(dbx.New(h.f.db, dbx.SQLite))}
 	failing.fail.Store(true)
 	h.hub.db = database.NewService(h.records, failing)
 	h.hub.poll(t.Context())
@@ -2110,7 +2111,7 @@ func TestHubRetriesTransientFilteredDeleteListFailure(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("latest delete event=%+v %v %v", event, ok, err)
 	}
-	failing := &failOncePolicyRepository{base: policy.NewSQLiteRepository(h.f.db)}
+	failing := &failOncePolicyRepository{base: policy.NewSQLiteRepository(dbx.New(h.f.db, dbx.SQLite))}
 	failing.fail.Store(true)
 	h.hub.db = database.NewService(h.records, failing)
 	h.hub.poll(t.Context())
@@ -2295,7 +2296,7 @@ func TestHubGracefulCloseDoesNotCountAsDrop(t *testing.T) {
 
 func TestHubPruneEnumeratesProjectScopes(t *testing.T) {
 	h := newHubHarness(t, DefaultConfig())
-	projectsRepo := projects.NewSQLiteRepository(h.f.db)
+	projectsRepo := projects.NewSQLiteRepository(dbx.New(h.f.db, dbx.SQLite))
 	other, err := projectsRepo.Create(t.Context(), "Second realtime project", "second-realtime-project")
 	if err != nil {
 		t.Fatal(err)
@@ -2310,7 +2311,7 @@ func TestHubPruneEnumeratesProjectScopes(t *testing.T) {
 		collection string
 		resource   string
 	}{{h.scope, h.collection.ID, "a"}, {otherScope, otherCollection.ID, "b"}} {
-		tx, err := h.f.db.BeginTx(t.Context(), nil)
+		tx, err := dbx.New(h.f.db, dbx.SQLite).BeginTx(t.Context(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2336,7 +2337,7 @@ func TestHubPruneProcessesMoreThanOneBatchAndReportsMetrics(t *testing.T) {
 	h := newHubHarness(t, DefaultConfig())
 	h.hub.cfg.Retention = time.Hour
 	h.hub.cfg.PollInterval = 20 * time.Millisecond
-	tx, err := h.f.db.BeginTx(t.Context(), nil)
+	tx, err := dbx.New(h.f.db, dbx.SQLite).BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2461,7 +2462,7 @@ func TestRetentionCleanupDoesNotBlockRealtimePolling(t *testing.T) {
 
 func TestHubCursorLookupDoesNotLeakForeignProjectEvent(t *testing.T) {
 	h := newHubHarness(t, DefaultConfig())
-	other, err := projects.NewSQLiteRepository(h.f.db).Create(t.Context(), "Cursor source", "cursor-source")
+	other, err := projects.NewSQLiteRepository(dbx.New(h.f.db, dbx.SQLite)).Create(t.Context(), "Cursor source", "cursor-source")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2470,7 +2471,7 @@ func TestHubCursorLookupDoesNotLeakForeignProjectEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherCollection := insertTestCollection(t, h.f.db, otherScope.ProjectID())
-	tx, err := h.f.db.BeginTx(t.Context(), nil)
+	tx, err := dbx.New(h.f.db, dbx.SQLite).BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

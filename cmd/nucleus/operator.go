@@ -19,6 +19,7 @@ import (
 	"github.com/k18labs/nucleus/internal/config"
 	"github.com/k18labs/nucleus/internal/core"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"golang.org/x/term"
 )
@@ -180,14 +181,15 @@ func runOperator(parent context.Context, args []string, stdin io.Reader, stdout,
 	if err != nil {
 		return err
 	}
-	service, err := auth.NewService(db, passwords)
+	repositoryDB := dbx.New(db, dbx.SQLite)
+	service, err := auth.NewService(repositoryDB, passwords)
 	if err != nil {
 		return err
 	}
 
 	if command == "enroll" {
 		tokenPath := bootstrapTokenPath(cfg)
-		rawToken, err := bootstrap.ReadEnrollmentToken(ctx, db, tokenPath)
+		rawToken, err := bootstrap.ReadEnrollmentToken(ctx, repositoryDB, tokenPath)
 		if err != nil {
 			return err
 		}

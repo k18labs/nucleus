@@ -2,11 +2,11 @@ package projects
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 const (
@@ -22,7 +22,7 @@ var (
 )
 
 // CreateTx creates project metadata inside the caller's transaction.
-func CreateTx(ctx context.Context, tx *sql.Tx, name, slug string) (Project, error) {
+func CreateTx(ctx context.Context, tx *dbx.Tx, name, slug string) (Project, error) {
 	if tx == nil {
 		return Project{}, fmt.Errorf("create project: transaction is nil")
 	}
@@ -55,7 +55,7 @@ func (r *sqliteRepository) CreateStarter(ctx context.Context) (Project, error) {
 // ClaimStarterTx conditionally consumes the reservation. The UPDATE must be
 // the transaction's first operation to acquire SQLite's write lock before
 // checking who has membership. The caller commits the owner grant with it.
-func ClaimStarterTx(ctx context.Context, tx *sql.Tx, projectID string) (Project, error) {
+func ClaimStarterTx(ctx context.Context, tx *dbx.Tx, projectID string) (Project, error) {
 	if tx == nil {
 		return Project{}, fmt.Errorf("claim starter project: transaction is nil")
 	}

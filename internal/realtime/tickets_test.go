@@ -18,6 +18,7 @@ import (
 	"github.com/k18labs/nucleus/internal/config"
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/outbox"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/projects"
@@ -48,12 +49,12 @@ func newTicketFixture(t testing.TB) ticketFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	authService, err := auth.NewService(db, passwords)
+	authService, err := auth.NewService(dbx.New(db, dbx.SQLite), passwords)
 	if err != nil {
 		t.Fatal(err)
 	}
 	tokenPath := filepath.Join(t.TempDir(), "bootstrap.token")
-	if _, err := bootstrap.Ensure(ctx, db, tokenPath, time.Hour); err != nil {
+	if _, err := bootstrap.Ensure(ctx, dbx.New(db, dbx.SQLite), tokenPath, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	bootstrapToken, err := os.ReadFile(tokenPath)
@@ -75,7 +76,7 @@ func newTicketFixture(t testing.TB) ticketFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project, err := admin.NewService(db, authService).CreateProject(ctx, platform, "Realtime test", "realtime-test")
+	project, err := admin.NewService(dbx.New(db, dbx.SQLite), authService).CreateProject(ctx, platform, "Realtime test", "realtime-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +130,7 @@ func TestHubBoundsConnectionsAndClosesCleanly(t *testing.T) {
 	}
 	cfg := DefaultConfig()
 	cfg.MaxConnections = 1
-	hub, err := NewHub(f.auth, database.NewService(database.NewSQLiteRepository(f.db), policy.NewSQLiteRepository(f.db)), outbox.NewSQLiteRepository(f.db), projects.NewSQLiteRepository(f.db), tickets, cfg, nil)
+	hub, err := NewHub(f.auth, database.NewService(database.NewSQLiteRepository(dbx.New(f.db, dbx.SQLite)), policy.NewSQLiteRepository(dbx.New(f.db, dbx.SQLite))), outbox.NewSQLiteRepository(dbx.New(f.db, dbx.SQLite)), projects.NewSQLiteRepository(dbx.New(f.db, dbx.SQLite)), tickets, cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

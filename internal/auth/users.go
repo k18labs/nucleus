@@ -11,6 +11,7 @@ import (
 
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 const (
@@ -73,7 +74,7 @@ func (s *Service) RegisterUser(ctx context.Context, projectID, email, password s
 // Token is returned only after the invitation is committed.
 func (s *Service) CreateInvitation(ctx context.Context, actor *AuthenticatedPrincipal, scope identity.ProjectScope, email string) (VerificationChallenge, error) {
 	var challenge VerificationChallenge
-	err := s.manageProject(ctx, actor, scope, "user.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
+	err := s.manageProject(ctx, actor, scope, "user.manage", func(tx *dbx.Tx, current identity.ProjectScope) error {
 		normalized, err := NormalizeEmail(email)
 		if err != nil {
 			return err
@@ -95,7 +96,7 @@ func (s *Service) CreateInvitation(ctx context.Context, actor *AuthenticatedPrin
 	return challenge, nil
 }
 
-func (s *Service) reissueInvitation(ctx context.Context, tx *sql.Tx, projectID, normalized string) (VerificationChallenge, error) {
+func (s *Service) reissueInvitation(ctx context.Context, tx *dbx.Tx, projectID, normalized string) (VerificationChallenge, error) {
 	var userID, storedExpiry string
 	err := tx.QueryRowContext(ctx, `SELECT u.id,c.expires_at
 		FROM users u JOIN challenges c ON c.project_id = u.project_id AND c.id = u.id
@@ -126,7 +127,7 @@ func (s *Service) reissueInvitation(ctx context.Context, tx *sql.Tx, projectID, 
 	return VerificationChallenge{ID: userID, UserID: userID, Token: token, ExpiresAt: expiresAt}, nil
 }
 
-func (s *Service) issueVerificationChallenge(ctx context.Context, tx *sql.Tx, projectID, normalized string, passwordHash sql.NullString, purpose string) (VerificationChallenge, error) {
+func (s *Service) issueVerificationChallenge(ctx context.Context, tx *dbx.Tx, projectID, normalized string, passwordHash sql.NullString, purpose string) (VerificationChallenge, error) {
 	// Using the user ID as the challenge ID binds it to the pending account.
 	userID, err := newUUID()
 	if err != nil {
@@ -359,7 +360,7 @@ func (s *Service) recordProjectAttempt(ctx context.Context, projectID string, ac
 	return nil
 }
 
-func (s *Service) appendProjectAudit(ctx context.Context, tx *sql.Tx, projectID string, actor *identity.Principal, action, targetType, targetID, outcome string) error {
+func (s *Service) appendProjectAudit(ctx context.Context, tx *dbx.Tx, projectID string, actor *identity.Principal, action, targetType, targetID, outcome string) error {
 	requestID, err := audit.RequestID(ctx)
 	if err != nil {
 		return err

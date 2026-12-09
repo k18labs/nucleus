@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 func TestOperatorManagementRequiresCurrentPasswordProof(t *testing.T) {
@@ -152,7 +153,7 @@ func TestOperatorPasswordProofUsesTimeOfVerification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := NewService(db, passwords)
+	service, err := NewService(dbx.New(db, dbx.SQLite), passwords)
 	if err != nil {
 		t.Fatal(err)
 	}

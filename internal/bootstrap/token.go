@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -14,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 const (
@@ -27,7 +28,7 @@ var ErrInsecureTokenFile = errors.New("bootstrap token file permissions are unsa
 // Ensure preserves a verifiable active enrollment token or creates a new one.
 // The token file contains the raw URL-safe token; SQLite stores only SHA-256.
 // A zero expiry and nil error mean enrollment has closed.
-func Ensure(ctx context.Context, db *sql.DB, tokenFile string, lifetime time.Duration) (time.Time, error) {
+func Ensure(ctx context.Context, db *dbx.DB, tokenFile string, lifetime time.Duration) (time.Time, error) {
 	if db == nil {
 		return time.Time{}, fmt.Errorf("ensure bootstrap token: database is nil")
 	}
@@ -45,7 +46,7 @@ func Ensure(ctx context.Context, db *sql.DB, tokenFile string, lifetime time.Dur
 	}
 }
 
-func ensureAttempt(ctx context.Context, db *sql.DB, tokenFile string, lifetime time.Duration) (time.Time, bool, error) {
+func ensureAttempt(ctx context.Context, db *dbx.DB, tokenFile string, lifetime time.Duration) (time.Time, bool, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("begin bootstrap issuance: %w", err)
@@ -106,7 +107,7 @@ func ensureAttempt(ctx context.Context, db *sql.DB, tokenFile string, lifetime t
 
 // ReadEnrollmentToken reads the CLI credential and retires the stored digests
 // if the file fails the confidentiality check.
-func ReadEnrollmentToken(ctx context.Context, db *sql.DB, tokenFile string) (string, error) {
+func ReadEnrollmentToken(ctx context.Context, db *dbx.DB, tokenFile string) (string, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", fmt.Errorf("begin bootstrap file check: %w", err)
@@ -124,7 +125,7 @@ func ReadEnrollmentToken(ctx context.Context, db *sql.DB, tokenFile string) (str
 	return raw, err
 }
 
-func retireExposedTokens(ctx context.Context, tx *sql.Tx) error {
+func retireExposedTokens(ctx context.Context, tx *dbx.Tx) error {
 	// Commit invalidation before a replacement attempt so that a filesystem
 	// failure cannot restore the authority of a credential that may have leaked.
 	if _, err := tx.ExecContext(ctx, `UPDATE bootstrap_tokens SET consumed_at = ? WHERE consumed_at IS NULL`, formatTimestamp(time.Now())); err != nil {
@@ -137,7 +138,7 @@ func retireExposedTokens(ctx context.Context, tx *sql.Tx) error {
 }
 
 // Consume atomically consumes a matching, unexpired enrollment token.
-func Consume(ctx context.Context, db *sql.DB, rawToken string) (bool, error) {
+func Consume(ctx context.Context, db *dbx.DB, rawToken string) (bool, error) {
 	if db == nil {
 		return false, fmt.Errorf("consume bootstrap token: database is nil")
 	}
@@ -159,7 +160,7 @@ func Consume(ctx context.Context, db *sql.DB, rawToken string) (bool, error) {
 // ConsumeTx consumes a matching enrollment token inside the caller's
 // transaction. The caller must commit only after the related enrollment work
 // succeeds, or roll back to leave the token available.
-func ConsumeTx(ctx context.Context, tx *sql.Tx, rawToken string) (bool, error) {
+func ConsumeTx(ctx context.Context, tx *dbx.Tx, rawToken string) (bool, error) {
 	if tx == nil {
 		return false, fmt.Errorf("consume bootstrap token: transaction is nil")
 	}
@@ -193,14 +194,14 @@ func ConsumeTx(ctx context.Context, tx *sql.Tx, rawToken string) (bool, error) {
 
 // SQLite serializes writers across connections. Take the lock before
 // inspecting enrollment state, sampling expiry or touching the token file.
-func lockEnrollmentWrites(ctx context.Context, tx *sql.Tx) error {
+func lockEnrollmentWrites(ctx context.Context, tx *dbx.Tx) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE bootstrap_enrollment SET closed = closed WHERE 0`); err != nil {
 		return fmt.Errorf("serialize bootstrap enrollment: %w", err)
 	}
 	return nil
 }
 
-func activeToken(ctx context.Context, tx *sql.Tx, now time.Time) ([]byte, time.Time, bool, error) {
+func activeToken(ctx context.Context, tx *dbx.Tx, now time.Time) ([]byte, time.Time, bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT token_hash, expires_at FROM bootstrap_tokens WHERE consumed_at IS NULL ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, time.Time{}, false, fmt.Errorf("find active bootstrap token: %w", err)

@@ -15,6 +15,7 @@ import (
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/outbox"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/policy"
 	sqlitedriver "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -28,10 +29,10 @@ const (
 )
 
 type sqliteRepository struct {
-	db *sql.DB
+	db *dbx.DB
 }
 
-func NewSQLiteRepository(db *sql.DB) Repository {
+func NewSQLiteRepository(db *dbx.DB) Repository {
 	return &sqliteRepository{db: db}
 }
 
@@ -173,7 +174,7 @@ func (r *sqliteRepository) GetCollection(ctx context.Context, scope identity.Pro
 }
 
 // GetCollectionTx reads the current validated schema in an ongoing administrative transaction.
-func GetCollectionTx(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope, collectionID string) (Collection, error) {
+func GetCollectionTx(ctx context.Context, tx *dbx.Tx, scope identity.ProjectScope, collectionID string) (Collection, error) {
 	if !scope.Valid() {
 		return Collection{}, ErrInvalid
 	}
@@ -181,7 +182,7 @@ func GetCollectionTx(ctx context.Context, tx *sql.Tx, scope identity.ProjectScop
 }
 
 func getCollection(ctx context.Context, q interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryRowContext(context.Context, string, ...any) *dbx.Row
 }, scope identity.ProjectScope, collectionID string) (Collection, error) {
 	collection, err := scanCollection(q.QueryRowContext(ctx, `SELECT `+collectionColumns+`
 		FROM collections WHERE project_id = ? AND id = ?`, scope.ProjectID(), collectionID))
@@ -444,7 +445,7 @@ func (r *sqliteRepository) GetDeletedRecord(ctx context.Context, scope identity.
 	return record, nil
 }
 
-func insertRecordReferences(ctx context.Context, tx *sql.Tx, record Record, schema CollectionSchema, normalized map[string]json.RawMessage) error {
+func insertRecordReferences(ctx context.Context, tx *dbx.Tx, record Record, schema CollectionSchema, normalized map[string]json.RawMessage) error {
 	for name, raw := range normalized {
 		field := schema.Fields[name]
 		if field.Type != FieldTypeReference || bytes.Equal(raw, []byte("null")) {
@@ -466,12 +467,12 @@ func insertRecordReferences(ctx context.Context, tx *sql.Tx, record Record, sche
 	return nil
 }
 
-func missingRecordMutation(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope, collectionID, recordID string) error {
+func missingRecordMutation(ctx context.Context, tx *dbx.Tx, scope identity.ProjectScope, collectionID, recordID string) error {
 	return mutationMiss(tx.QueryRowContext(ctx, `SELECT 1 FROM records
 		WHERE project_id = ? AND collection_id = ? AND id = ?`, scope.ProjectID(), collectionID, recordID))
 }
 
-func mutationMiss(row *sql.Row) error {
+func mutationMiss(row *dbx.Row) error {
 	var present int
 	err := row.Scan(&present)
 	switch {

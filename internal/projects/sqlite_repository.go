@@ -8,15 +8,17 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 const maxListLimit = 100
 
 type sqliteRepository struct {
-	db *sql.DB
+	db *dbx.DB
 }
 
-func NewSQLiteRepository(db *sql.DB) Repository {
+func NewSQLiteRepository(db *dbx.DB) Repository {
 	return &sqliteRepository{db: db}
 }
 

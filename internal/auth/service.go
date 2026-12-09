@@ -19,6 +19,7 @@ import (
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/bootstrap"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
 const (
@@ -72,14 +73,14 @@ func (a AuthenticatedPrincipal) Principal() identity.Principal { return a.princi
 func (a AuthenticatedPrincipal) ProjectID() string             { return a.projectID }
 
 type Service struct {
-	db        *sql.DB
+	db        *dbx.DB
 	passwords *PasswordManager
 	audit     *audit.Repository
 	now       func() time.Time
 	dummyHash string
 }
 
-func NewService(db *sql.DB, passwords *PasswordManager) (*Service, error) {
+func NewService(db *dbx.DB, passwords *PasswordManager) (*Service, error) {
 	if db == nil {
 		return nil, fmt.Errorf("create auth service: database is nil")
 	}
@@ -317,7 +318,7 @@ func (s *Service) ResolveProjectScope(ctx context.Context, authenticated Authent
 	return scope, nil
 }
 
-func readProjectRoles(ctx context.Context, tx *sql.Tx, principal identity.Principal, projectID string) (identity.ProjectScope, error) {
+func readProjectRoles(ctx context.Context, tx *dbx.Tx, principal identity.Principal, projectID string) (identity.ProjectScope, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT r.id, r.permissions_json FROM memberships m
 		JOIN roles r ON r.project_id = m.project_id AND r.id = m.role_id
 		WHERE m.project_id = ? AND m.principal_type = ? AND m.principal_id = ? ORDER BY r.id`, projectID, principal.Type(), principal.ID())
@@ -775,11 +776,11 @@ func (s *Service) recordAuthAttempt(ctx context.Context, projectID string, actor
 	return nil
 }
 
-func (s *Service) appendRefreshAudit(ctx context.Context, tx *sql.Tx, projectID string, actor *identity.Principal, outcome, targetID string) error {
+func (s *Service) appendRefreshAudit(ctx context.Context, tx *dbx.Tx, projectID string, actor *identity.Principal, outcome, targetID string) error {
 	return s.appendAuthAudit(ctx, tx, projectID, actor, "auth.refresh", outcome, targetID)
 }
 
-func (s *Service) appendAuthAudit(ctx context.Context, tx *sql.Tx, projectID string, actor *identity.Principal, action, outcome, targetID string) error {
+func (s *Service) appendAuthAudit(ctx context.Context, tx *dbx.Tx, projectID string, actor *identity.Principal, action, outcome, targetID string) error {
 	requestID, err := audit.RequestID(ctx)
 	if err != nil {
 		return err
@@ -809,7 +810,7 @@ func (s *Service) appendAuthAudit(ctx context.Context, tx *sql.Tx, projectID str
 	return nil
 }
 
-func principalActive(ctx context.Context, tx *sql.Tx, principal identity.Principal, projectID sql.NullString) (bool, error) {
+func principalActive(ctx context.Context, tx *dbx.Tx, principal identity.Principal, projectID sql.NullString) (bool, error) {
 	var status string
 	if principal.Type() == identity.PrincipalOperator {
 		if projectID.Valid {
