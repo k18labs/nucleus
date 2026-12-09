@@ -11,7 +11,7 @@ Run `go test ./tests/conformance -count=1`. The suite starts the production serv
 | Foreign project, foreign collection, removed membership or missing record | 404 NOT_FOUND | NotFound |
 | Update using an old version | 412 ABORTED | Aborted |
 
-The suite checks request IDs on both transports. The core integration tests also exercise actual OpenAPI response documents, filter schema/handler agreement, session rotation, cursor interoperability, TLS and the shared login budget. The repository and service tests cover atomic reference changes, composite foreign keys, concurrent version checks, bounded scans and policy changes.
+The suite also fills one scan window with 1,000 policy-denied records. It checks that the empty REST page conceals the boundary record ID and timestamp in its encrypted continuation, then uses that cursor over gRPC to read the single authorized record in the next window. The suite checks request IDs on both transports. The core integration tests also exercise actual OpenAPI response documents, filter schema/handler agreement, session rotation, cursor interoperability, TLS and the shared login budget. The repository and service tests cover atomic reference changes, composite foreign keys, concurrent version checks, bounded scans and policy changes.
 
 ## Measured development baseline
 

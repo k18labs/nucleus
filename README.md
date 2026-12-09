@@ -31,7 +31,7 @@ REST routes below are relative to `/v1/projects/{project_id}`. Every unary RPC i
 
 REST login and refresh accept JSON. gRPC takes credentials in authorization metadata. Clients send a Bearer access token for subsequent calls. Updates and deletes require the record's current version, supplied as a quoted `If-Match` value in REST or `expected_version` in gRPC. A stale write returns HTTP 412 or gRPC `Aborted`. Both transports conceal foreign-project resources with a not-found response.
 
-Collection fields support string, signed integer, fixed-precision decimal, boolean, RFC3339 timestamp, UUID, JSON and project-local record references. Collections have a 32 KiB schema limit and records have a 256 KiB data limit. List pages default to 50 and cap at 200. Follow the signed continuation even after an empty page. Tokens expire after 15 minutes and a restart invalidates them. Bounded typed filters operate on declared filterable fields. See the [OpenAPI contract](api/openapi.yaml), [protobuf contract](api/proto/nucleus/v1/database.proto) and [gRPC client and generation notes](api/proto/README.md).
+Collection fields support string, signed integer, fixed-precision decimal, boolean, RFC3339 timestamp, UUID, JSON and project-local record references. Collections have a 32 KiB schema limit and records have a 256 KiB data limit. List pages default to 50 and cap at 200. Follow the encrypted continuation even after an empty page. Tokens expire after 15 minutes and a restart invalidates them. Bounded typed filters operate on declared filterable fields. See the [OpenAPI contract](api/openapi.yaml), [protobuf contract](api/proto/nucleus/v1/database.proto) and [gRPC client and generation notes](api/proto/README.md).
 
 ## Milestone limits
 

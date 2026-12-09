@@ -211,7 +211,7 @@ func TestOpenAPIFilterOperandsMatchHandler(t *testing.T) {
 	f := newRESTFixture(t)
 	f.login()
 	f.grant()
-	col := f.call("POST", projectPath+"/collections", `{"name":"notes","schema":{"fields":{"n":{"type":"integer"}}}}`, nil, 201, "")
+	col := f.call("POST", projectPath+"/collections", `{"name":"notes","schema":{"fields":{"n":{"type":"integer"},"text":{"type":"string"},"active":{"type":"boolean"}}}}`, nil, 201, "")
 	path := projectPath + "/collections/" + col["id"].(string) + "/records"
 	for _, tc := range []struct {
 		name, raw string
@@ -231,6 +231,9 @@ func TestOpenAPIFilterOperandsMatchHandler(t *testing.T) {
 		{"two right operands", `{"op":"eq","field":"record.n","value":{"kind":"integer","integer":7},"compare_field":"record.n"}`, false},
 		{"invalid scalar", `{"op":"eq","field":"record.n","value":{"kind":"boolean","integer":1}}`, false},
 		{"ordered boolean", `{"op":"lt","field":"record.n","value":{"kind":"boolean","boolean":true}}`, false},
+		{"string membership", `{"op":"in","field":"record.text","values":[{"kind":"string","string":"a"},{"kind":"string","string":"b"}]}`, true},
+		{"boolean membership", `{"op":"in","field":"record.active","values":[{"kind":"boolean","boolean":false},{"kind":"boolean","boolean":true}]}`, true},
+		{"mixed membership", `{"op":"in","field":"record.n","values":[{"kind":"integer","integer":7},{"kind":"string","string":"7"}]}`, false},
 		{"empty set", `{"op":"in","field":"record.n","values":[]}`, false},
 		{"oversized set", `{"op":"in","field":"record.n","values":[` + strings.Repeat(`{"kind":"integer","integer":1},`, 32) + `{"kind":"integer","integer":1}]}`, false},
 		{"principal field", `{"op":"eq","field":"record.n","compare_field":"principal.id"}`, false},

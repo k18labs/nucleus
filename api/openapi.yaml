@@ -424,7 +424,7 @@ components:
       schema:
         type: string
         maxLength: 4096
-      description: Opaque continuation, signed for this project, principal, path, filter and effective
+      description: Encrypted and authenticated continuation bound to this project, principal, path, filter and effective
         limit. Expires after 15 minutes and on restart.
     Filter:
       name: filter
@@ -790,36 +790,42 @@ components:
           maxLength: 4096
     FilterValue:
       oneOf:
-      - type: object
-        additionalProperties: false
-        required:
-        - kind
-        - string
-        properties:
-          kind:
-            const: string
-          string:
-            type: string
-      - type: object
-        additionalProperties: false
-        required:
-        - kind
-        - integer
-        properties:
-          kind:
-            const: integer
-          integer:
-            type: integer
-      - type: object
-        additionalProperties: false
-        required:
-        - kind
-        - boolean
-        properties:
-          kind:
-            const: boolean
-          boolean:
-            type: boolean
+      - {$ref: '#/components/schemas/FilterString'}
+      - {$ref: '#/components/schemas/FilterInteger'}
+      - {$ref: '#/components/schemas/FilterBoolean'}
+    FilterString:
+      type: object
+      additionalProperties: false
+      required:
+      - kind
+      - string
+      properties:
+        kind:
+          const: string
+        string:
+          type: string
+    FilterInteger:
+      type: object
+      additionalProperties: false
+      required:
+      - kind
+      - integer
+      properties:
+        kind:
+          const: integer
+        integer:
+          type: integer
+    FilterBoolean:
+      type: object
+      additionalProperties: false
+      required:
+      - kind
+      - boolean
+      properties:
+        kind:
+          const: boolean
+        boolean:
+          type: boolean
     FilterField:
       type: string
       pattern: '^record\.[A-Za-z][A-Za-z0-9_]{0,63}$'
@@ -881,4 +887,7 @@ components:
             type: array
             minItems: 1
             maxItems: 32
-            items: {$ref: '#/components/schemas/FilterValue'}
+            oneOf:
+            - items: {$ref: '#/components/schemas/FilterString'}
+            - items: {$ref: '#/components/schemas/FilterInteger'}
+            - items: {$ref: '#/components/schemas/FilterBoolean'}

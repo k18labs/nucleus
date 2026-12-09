@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"testing"
@@ -35,10 +36,29 @@ func TestCursorAuthenticatesQueryPositionAndExpiry(t *testing.T) {
 			t.Fatal("replayed across query")
 		}
 	}
-	for _, bad := range []string{token + "A", strings.Repeat("a", 4097), "garbage", "", strings.Replace(token, ".", "A.", 1)} {
+	same, err := c.Encode(q, now, "last", now)
+	if err != nil || same == token {
+		t.Fatal("expected independently randomized cursors")
+	}
+	sealed, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range []int{0, len(sealed) / 2, len(sealed) - 1} {
+		sealed[i] ^= 1
+		tampered := base64.RawURLEncoding.EncodeToString(sealed)
+		if _, _, err := c.Decode(tampered, q, now); err == nil {
+			t.Fatal("modified nonce, ciphertext or tag accepted")
+		}
+		sealed[i] ^= 1
+	}
+	for _, bad := range []string{token + "A", strings.Repeat("a", 4097), "garbage", "", token[:8], token + "\\n", "e30.signature"} {
 		if _, _, err := c.Decode(bad, q, now); err == nil {
 			t.Fatal("invalid token accepted")
 		}
+	}
+	if _, err := c.Encode(q, now, strings.Repeat("a", MaxCursorBytes), now); err == nil {
+		t.Fatal("oversized cursor issued")
 	}
 	if _, _, err := c.Decode(token, q, now.Add(15*time.Minute)); err == nil {
 		t.Fatal("expired cursor accepted")
@@ -74,5 +94,25 @@ func TestLoginLimiterBoundsMemoryAndOpensNextWindow(t *testing.T) {
 	now = now.Add(time.Minute)
 	if !l.Allow("203.0.113.12:12") {
 		t.Fatal("next window stayed full")
+	}
+}
+
+func TestCursorKeyUsageLimit(t *testing.T) {
+	c, err := NewCursors()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	q := PageQuery{Project: "alpha"}
+	c.seals.Store(maxCursorSeals - 1)
+	token, err := c.Encode(q, now, "last", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Encode(q, now, "last", now); err == nil {
+		t.Fatal("used exhausted AES-GCM key")
+	}
+	if _, id, err := c.Decode(token, q, now); err != nil || id != "last" {
+		t.Fatalf("existing cursor near key limit: id=%q, err=%v", id, err)
 	}
 }

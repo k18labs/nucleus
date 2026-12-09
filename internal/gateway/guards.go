@@ -2,15 +2,16 @@
 package gateway
 
 import (
-	"crypto/hmac"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,18 +33,28 @@ type position struct {
 	Expires   time.Time `json:"expires"`
 }
 
-type Cursors struct{ key [32]byte }
+// NewGCMWithRandomNonce limits a key to 2^32 encryptions.
+const maxCursorSeals = 1 << 32
 
-func NewCursors() (*Cursors, error) {
-	c := new(Cursors)
-	_, err := rand.Read(c.key[:])
-	return c, err
+type Cursors struct {
+	aead  cipher.AEAD
+	seals atomic.Uint64
 }
 
-func (c *Cursors) signature(raw []byte) []byte {
-	mac := hmac.New(sha256.New, c.key[:])
-	mac.Write(raw)
-	return mac.Sum(nil)
+func NewCursors() (*Cursors, error) {
+	var key [32]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		return nil, err
+	}
+	return &Cursors{aead: aead}, nil
 }
 
 func (c *Cursors) Encode(q PageQuery, at time.Time, id string, now time.Time) (string, error) {
@@ -52,11 +63,19 @@ func (c *Cursors) Encode(q PageQuery, at time.Time, id string, now time.Time) (s
 		return "", err
 	}
 	enc := base64.RawURLEncoding
-	token := enc.EncodeToString(raw) + "." + enc.EncodeToString(c.signature(raw))
-	if len(token) > MaxCursorBytes {
+	if enc.EncodedLen(len(raw)+c.aead.Overhead()) > MaxCursorBytes {
 		return "", errors.New("page position exceeds cursor size")
 	}
-	return token, nil
+	for {
+		n := c.seals.Load()
+		if n >= maxCursorSeals {
+			return "", errors.New("cursor encryption key exhausted")
+		}
+		if c.seals.CompareAndSwap(n, n+1) {
+			break
+		}
+	}
+	return enc.EncodeToString(c.aead.Seal(nil, nil, raw, nil)), nil
 }
 
 func (c *Cursors) Decode(token string, q PageQuery, now time.Time) (time.Time, string, error) {
@@ -64,17 +83,12 @@ func (c *Cursors) Decode(token string, q PageQuery, now time.Time) (time.Time, s
 	if len(token) > MaxCursorBytes || strings.ContainsAny(token, "\r\n") {
 		return time.Time{}, "", invalid
 	}
-	payload, signature, ok := strings.Cut(token, ".")
-	if !ok {
-		return time.Time{}, "", invalid
-	}
-	enc := base64.RawURLEncoding.Strict()
-	raw, err := enc.DecodeString(payload)
+	sealed, err := base64.RawURLEncoding.Strict().DecodeString(token)
 	if err != nil {
 		return time.Time{}, "", invalid
 	}
-	sig, err := enc.DecodeString(signature)
-	if err != nil || !hmac.Equal(sig, c.signature(raw)) {
+	raw, err := c.aead.Open(nil, nil, sealed, nil)
+	if err != nil {
 		return time.Time{}, "", invalid
 	}
 	var p position
