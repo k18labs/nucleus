@@ -250,8 +250,7 @@ func (failingConnector) Driver() driver.Driver                          { return
 
 func TestPoolRedactsFailedReplacementConnection(t *testing.T) {
 	ctx := t.Context()
-	dsn := testdb.PostgresDSN(t)
-	cfg, err := parseConfig(testConfig(dsn))
+	cfg, err := parseConfig(testConfig(testdb.PostgresDSN(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,10 +280,12 @@ func TestPoolRedactsFailedReplacementConnection(t *testing.T) {
 	if errors.As(err, &raw) {
 		t.Fatal("the replacement query exposed a raw connection error")
 	}
-	for _, setting := range []string{cfg.User, cfg.Password, cfg.Database, dsn, private} {
-		if setting != "" && strings.Contains(err.Error(), setting) {
-			t.Fatal("the replacement query exposed connection details")
-		}
+	if strings.Contains(err.Error(), private) {
+		t.Fatal("the replacement query exposed the private dial error")
+	}
+	const want = "connect to PostgreSQL: could not establish a connection"
+	if err.Error() != want {
+		t.Fatal("the replacement query did not return the stable sanitized error")
 	}
 }
 
