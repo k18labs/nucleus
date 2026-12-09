@@ -364,14 +364,7 @@ func (h *Handler) writeLoop(ctx context.Context, conn *ws.Conn, messages <-chan 
 			if !ok {
 				return
 			}
-			frameType, eventType := m.Type, ""
-			if strings.HasPrefix(m.Type, "record.") {
-				frameType, eventType = "event", m.Type
-			}
-			frame := serverFrame{Type: frameType, EventType: eventType, RequestID: requests.get(m.SubscriptionID), SubscriptionID: m.SubscriptionID, EventID: m.EventID, Sequence: m.Sequence, CollectionID: m.CollectionID, ResourceID: m.ResourceID, Version: m.Version}
-			if m.Type == "error" {
-				frame.Code, frame.Message = "permission_denied", "subscription access changed"
-			}
+			frame := frameForHubMessage(m, requests)
 			if h.writeJSON(ctx, conn, frame) != nil {
 				return
 			}
@@ -384,6 +377,24 @@ func (h *Handler) writeLoop(ctx context.Context, conn *ws.Conn, messages <-chan 
 			}
 		}
 	}
+}
+
+func frameForHubMessage(m realtime.Message, requests *requestIDs) serverFrame {
+	requestID := requests.get(m.SubscriptionID)
+	if m.Type == "error" {
+		// Policy denial removes the subscription in the hub. Capture its request
+		// ID for this error, then release the per-connection correlation entry.
+		requests.delete(m.SubscriptionID)
+	}
+	frameType, eventType := m.Type, ""
+	if strings.HasPrefix(m.Type, "record.") {
+		frameType, eventType = "event", m.Type
+	}
+	frame := serverFrame{Type: frameType, EventType: eventType, RequestID: requestID, SubscriptionID: m.SubscriptionID, EventID: m.EventID, Sequence: m.Sequence, CollectionID: m.CollectionID, ResourceID: m.ResourceID, Version: m.Version}
+	if m.Type == "error" {
+		frame.Code, frame.Message = "permission_denied", "subscription access changed"
+	}
+	return frame
 }
 
 func (h *Handler) writeJSON(ctx context.Context, conn *ws.Conn, frame serverFrame) error {
