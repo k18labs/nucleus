@@ -31,11 +31,20 @@ const client = createNodeClient({
   tokens: new MemoryTokenProvider(),
 });
 const database: ProjectClient = client;
+type BrowserProjectClient = ReturnType<typeof createBrowserClient>;
+type BrowserHasRealtime = BrowserProjectClient extends { connectRealtime: (...args: never[]) => unknown } ? true : false;
+const browserHasRealtime: BrowserHasRealtime = true;
 async function example() {
   const row = await database.getRecord<{ price: LosslessNumber }>("c", "r");
   await database.updateRecord("c", "r", row.version, { price: row.data.price });
   await database.createCollection("records", schema);
   await database.listRecords("c", { filter });
+  const realtime = await client.connectRealtime({ maxBufferedEvents: 16 });
+  realtime.subscribe({ subscriptionId: "s", collectionId: "c" });
+  realtime.ack("s", "event-id");
+  realtime.ping();
+  realtime.close();
+  void browserHasRealtime;
 }
 const proto: Pick<ProtoRecord, "version" | "dataJson"> = {
   version: 9223372036854775807n,

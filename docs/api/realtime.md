@@ -57,7 +57,13 @@ minimal resource metadata, never record contents. Current session membership
 and record policy are checked during delivery. Policy changes stop affected
 subscriptions. Slow consumers are disconnected after a bounded resync attempt.
 
-The browser console SDK does not expose a realtime client in this milestone.
+## TypeScript SDK
+
+The browser and Node project clients expose `connectRealtime({ signal?, maxBufferedEvents? })`. Ticket issuance uses the same authenticated REST session as other project requests. The client offers the ticket only through `nucleus.auth.<ticket>` and negotiates `nucleus.v1`. In browsers, the WebSocket handshake includes the page's `Origin`; configure the server with that exact origin. Browser SDK clients must be served from the configured nucleus origin.
+
+The returned connection provides `subscribe`, `unsubscribe`, `ack`, `ping`, `close` and an async iterator. Its queue defaults to 128 messages and can be set from 1 to 4096. On overflow the SDK closes the connection with a resynchronization error. It deduplicates recently seen event IDs in a bounded cache. Delivery remains at least once; applications should deduplicate by `event_id` in their own durable state. For `subscribed` and `resync_required`, fetch an authorized REST snapshot at the supplied watermark before processing later events. The SDK does not automatically reconnect, replay subscriptions, or retry caller operations.
+
+See the concise [TypeScript example](../../sdk/typescript/examples/realtime.ts) and [SDK guidance](../../sdk/typescript/README.md#realtime-events).
 
 The server transport uses `github.com/coder/websocket` v1.8.16 under its ISC
 license. The tracked Go runtime license inventory records the source notice

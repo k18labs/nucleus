@@ -1,6 +1,7 @@
 export { LosslessNumber, isLosslessNumber } from "lossless-json";
 export * from "./types.js";
 export { paginate, type ProjectClient } from "./database.js";
+export type { RealtimeConnection, RealtimeMessage, RealtimeOptions, SubscribeOptions } from "./realtime.js";
 export type {
   BucketPolicyRule,
   BucketPolicySet,

@@ -8,6 +8,7 @@ import {
 import { NucleusError, type CallOptions } from "./types.js";
 import type { components } from "./generated/openapi.js";
 import { storageAPI, storageLimit } from "./storage.js";
+import { realtimeAPI } from "./realtime.js";
 
 type Probe = components["schemas"]["SessionCSRF"];
 export interface BrowserOptions {
@@ -66,6 +67,7 @@ export function createBrowserClient({
   return {
     ...projectAPI(projectId, call),
     ...storageAPI(projectId, call, storageLimit(maxStorageUploadBytes)),
+    ...realtimeAPI(projectId, origin, call),
     async restore(o?: CallOptions) {
       const signal = signalFor(o);
       const p = await inBrowserSessionLock(

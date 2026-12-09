@@ -2,6 +2,7 @@ import { projectAPI } from "./database.js";
 import { originOf, segment, signalFor, transport, type Call } from "./http.js";
 import { NucleusError, type CallOptions, type Credentials } from "./types.js";
 import { storageAPI, storageLimit } from "./storage.js";
+import { realtimeAPI } from "./realtime.js";
 
 export interface TokenProvider {
   read(scope: string): Credentials | null | Promise<Credentials | null>;
@@ -130,6 +131,7 @@ export function createNodeClient({
   return {
     ...projectAPI(projectId, call),
     ...storageAPI(projectId, call, storageLimit(maxStorageUploadBytes)),
+    ...realtimeAPI(projectId, origin, call),
     login(email: string, password: string, o?: CallOptions) {
       const signal = signalFor(o);
       return run(signal, async () => {
