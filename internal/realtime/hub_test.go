@@ -336,6 +336,31 @@ func TestEnqueueRejectsReusedSubscriptionGeneration(t *testing.T) {
 	c.Close()
 }
 
+func TestRevocationErrorCannotTargetReusedSubscription(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	c := h.open(t)
+	if err := c.SubscribeCursorRequest(t.Context(), "reuse-terminal", h.collection.ID, nil, nil, "old-request"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	c.mu.Lock()
+	old := c.subs["reuse-terminal"]
+	c.mu.Unlock()
+	h.hub.stopSubscription(c, old, outbox.Event{})
+	terminal := readMessage(t, c)
+	if terminal.Type != "error" || !c.IsMessageCurrent(terminal) {
+		t.Fatalf("active revocation notification was rejected: %+v", terminal)
+	}
+	if err := c.SubscribeCursorRequest(t.Context(), "reuse-terminal", h.collection.ID, nil, nil, "new-request"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	if c.IsMessageCurrent(terminal) {
+		t.Fatalf("old revocation notification remained current after reuse: %+v", terminal)
+	}
+	c.Close()
+}
+
 func TestConcurrentCloseAndSubscriptionEnqueueDoesNotPanic(t *testing.T) {
 	h := newHubHarness(t, DefaultConfig())
 	c := h.open(t)
@@ -364,6 +389,51 @@ func TestConcurrentCloseAndSubscriptionEnqueueDoesNotPanic(t *testing.T) {
 	wg.Wait()
 	if !c.IsClosed() {
 		t.Fatal("connection remained open")
+	}
+}
+
+func TestRevocationDrainRacesWriterTakingLastQueuedFrame(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.QueueEvents = 1
+	h := newHubHarness(t, cfg)
+	c := h.open(t)
+	if err := c.SubscribeCursorRequest(t.Context(), "writer-drain", h.collection.ID, nil, nil, "writer-request"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	c.mu.Lock()
+	sub := c.subs["writer-drain"]
+	c.mu.Unlock()
+	queued, current := h.hub.enqueueSubscription(c, sub, Message{Type: "record.updated", SubscriptionID: sub.id}, nil)
+	if !queued || !current {
+		t.Fatal("could not seed queue for concurrent writer")
+	}
+	start := make(chan struct{})
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		<-start
+		for m := range c.Messages() {
+			_ = c.IsMessageCurrent(m)
+		}
+	}()
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		<-start
+		h.hub.stopSubscription(c, sub, outbox.Event{})
+	}()
+	close(start)
+	select {
+	case <-drainDone:
+	case <-time.After(time.Second):
+		t.Fatal("revocation drain deadlocked against writer")
+	}
+	c.Close()
+	select {
+	case <-writerDone:
+	case <-time.After(time.Second):
+		t.Fatal("writer did not observe connection close")
 	}
 }
 

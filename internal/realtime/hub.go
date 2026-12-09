@@ -79,6 +79,7 @@ type Connection struct {
 	id             ConnectionIdentity
 	messages       chan Message
 	subs           map[string]*subscription
+	terminal       map[string]uint64
 	closed         bool
 	channelClosed  bool
 	dropped        bool
@@ -121,7 +122,7 @@ func (h *Hub) Open(ctx context.Context, id ConnectionIdentity) (*Connection, err
 		return nil, ErrTicketLimit
 	}
 	// Reserve one terminal marker slot per subscription beyond the normal queue.
-	c := &Connection{hub: h, id: id, messages: make(chan Message, h.cfg.QueueEvents+h.cfg.MaxSubscriptionsPerConnection), subs: map[string]*subscription{}}
+	c := &Connection{hub: h, id: id, messages: make(chan Message, h.cfg.QueueEvents+h.cfg.MaxSubscriptionsPerConnection), subs: map[string]*subscription{}, terminal: map[string]uint64{}}
 	h.conns[c] = struct{}{}
 	return c, nil
 }
@@ -230,6 +231,7 @@ func (c *Connection) SubscribeCursorRequest(ctx context.Context, id, collection 
 		return ErrTicketLimit
 	}
 	c.subs[id] = &subscription{id: id, collection: collection, filter: filter, after: after, lastSent: after, ack: after, sent: make(map[string]int64)}
+	delete(c.terminal, id)
 	c.nextGeneration++
 	sub := c.subs[id]
 	sub.generation = c.nextGeneration
@@ -543,14 +545,22 @@ func (c *Connection) IsClosed() bool {
 func (c *Connection) IsMessageCurrent(m Message) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if m.Type == "error" {
-		return true
-	}
 	if c.closed {
-		return m.Type == "resync_required"
+		// Overflow markers are terminal connection state; ordinary frames,
+		// including policy errors, must not escape after the connection closes.
+		return m.Type == "resync_required" && m.Generation != 0
 	}
 	s := c.subs[m.SubscriptionID]
-	return s != nil && s.generation == m.Generation
+	if s != nil && s.generation == m.Generation && s.requestID == m.RequestID {
+		return true
+	}
+	if m.Type == "error" && c.terminal[m.SubscriptionID] == m.Generation {
+		// The sole writer validates a terminal frame once. Retire its exception
+		// immediately so historical IDs do not accumulate across a long session.
+		delete(c.terminal, m.SubscriptionID)
+		return true
+	}
+	return false
 }
 func (h *Hub) stopSubscription(c *Connection, s *subscription, ev outbox.Event) {
 	c.mu.Lock()
@@ -562,18 +572,25 @@ func (h *Hub) stopSubscription(c *Connection, s *subscription, ev outbox.Event) 
 	// before reporting that access was revoked. The writer also checks generation
 	// immediately before network output to discard an already-dequeued stale frame.
 	queued := make([]Message, 0, len(c.messages))
-	for len(c.messages) > 0 {
-		m := <-c.messages
+	for {
+		var m Message
+		select {
+		case m = <-c.messages:
+		default:
+			goto drained
+		}
 		if m.SubscriptionID != s.id || m.Generation != s.generation {
 			queued = append(queued, m)
 		}
 	}
+drained:
 	for _, m := range queued {
 		c.messages <- m
 	}
 	m := Message{Type: "error", SubscriptionID: s.id, RequestID: s.requestID, Generation: s.generation}
 	select {
 	case c.messages <- m:
+		c.terminal[s.id] = s.generation
 		delete(c.subs, s.id)
 		c.mu.Unlock()
 	default:
@@ -601,9 +618,14 @@ func (h *Hub) overflow(c *Connection, id string, ev outbox.Event) {
 		c.mu.Unlock()
 		return
 	}
-	for len(c.messages) > 0 {
-		<-c.messages
+	for {
+		select {
+		case <-c.messages:
+		default:
+			goto drained
+		}
 	}
+drained:
 	for subID, sub := range c.subs {
 		m := Message{Type: "resync_required", SubscriptionID: subID, RequestID: sub.requestID, Generation: sub.generation}
 		if subID == id {
