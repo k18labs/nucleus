@@ -1,11 +1,12 @@
 # nucleus
 
-nucleus is a self-hosted Go backend. The v0.3 development branch serves verified project-user sessions, typed collections and record CRUD over REST and gRPC, backed by local SQLite. Both protocols use the same authentication, project membership and database policy services.
+nucleus is a self-hosted Go backend. The v0.4 development branch serves a browser administration console, operator and project-user sessions, typed collections and record CRUD over REST and gRPC, backed by local SQLite. Both protocols use the same authentication, project membership and database policy services.
 
 ## Run locally
 
 ```console
 go run ./cmd/nucleus init
+go run ./cmd/nucleus operator enroll --config nucleus.toml
 go run ./cmd/nucleus doctor
 go run ./cmd/nucleus serve
 ```
@@ -14,11 +15,11 @@ The default REST listener is `127.0.0.1:8080` and the gRPC listener is `127.0.0.
 
 `init` creates `nucleus.toml`, applies checksummed migrations to `data/nucleus.db`, creates the Starter Project, and writes a single-use local enrollment token to `data/bootstrap.token`. It prints the path and expiration. The credential expires in 15 minutes. Running `init` again preserves the config, project and verifiable unexpired token. Relative paths resolve from the config directory. Pass `--config PATH` after `init`, `migrate`, `doctor` or `serve` to select a config.
 
-`migrate` applies pending embedded migrations. `doctor` checks the migration catalog, foreign keys and SQLite integrity. `version` reports the CLI version. A fresh installation has no verified user, project membership or allow policy. Public registration is disabled pending a verification delivery adapter. User provisioning, operator enrollment and role/policy administration have no public CLI or network entry point in this milestone.
+`migrate` applies pending embedded migrations. `doctor` checks the migration catalog, foreign keys and SQLite integrity. `version` reports the CLI version. A fresh installation has no verified user, project membership or allow policy. Public registration is disabled pending a verification delivery adapter. Enroll the first operator locally, then open `/console/` on the configured public origin to create or adopt a project, invite users and manage policies. The default URL is `http://localhost:8080/console/`. See the [console guide](console/README.md).
 
 ## Project API
 
-REST routes below are relative to `/v1/projects/{project_id}`. Every unary RPC in `nucleus.v1` takes an explicit `project_id`.
+REST routes below are relative to `/v1/projects/{project_id}`. Project-scoped RPCs in `nucleus.v1` take an explicit `project_id`.
 
 | REST | gRPC | Credentials |
 | --- | --- | --- |
@@ -37,7 +38,7 @@ Collection fields support string, signed integer, fixed-precision decimal, boole
 
 Standalone SQLite runs on a local filesystem with WAL, foreign keys, a five-second busy timeout and up to four open connections per pool. File-based configuration resolves relative paths, including TLS certificate and key paths, from the configuration directory. The read-only `doctor` command checks migration checksums and completeness, foreign keys and structural integrity. A process lock permits one active `serve`, `init` or `migrate` per canonical database path. The server drains HTTP and gRPC for up to five seconds on shutdown.
 
-Collection index declarations are metadata in this version. SQLite enforces the built-in project, name, version and reference constraints. Field-level masks, public schema evolution, migration preview, export, batch writes and per-project quotas remain open. The console, SDKs, object storage, realtime/WebSocket, queues, secrets, functions, PostgreSQL and S3 belong to later milestones. See the [v0.3 decisions and limits](docs/adr/0005-standalone-database-api.md).
+Collection index declarations are metadata in this version. SQLite enforces the built-in project, name, version and reference constraints. Field-level masks, public schema evolution, migration preview, export, batch writes and per-project quotas remain open. The full SDKs, object storage, realtime/WebSocket, queues, secrets, functions, PostgreSQL and S3 belong to later milestones. See the [v0.3 decisions and limits](docs/adr/0005-standalone-database-api.md).
 
 The [conformance suite and measured API baseline](tests/conformance/README.md) cover the standalone transports. The [v0.2 password benchmark](docs/performance/v0.2-argon2id-baseline.md) covers Argon2id hashing and verification. The design's Linux latency, startup and memory targets remain unmeasured.
 

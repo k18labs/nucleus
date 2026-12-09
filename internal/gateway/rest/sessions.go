@@ -89,12 +89,16 @@ func (h *Handler) csrf(w http.ResponseWriter, r request) error {
 		token = base64.RawURLEncoding.EncodeToString(nonce[:])
 		setCookie(w, preauthCookie, token, time.Now().Add(10*time.Minute), 600)
 	}
-	reply := map[string]any{"csrf_token": token, "access_current": false}
+	reply := map[string]any{"csrf_token": token, "access_current": false, "recent_password": false}
 	if access != "" && refresh != "" {
-		id, current, err := h.auth.ProbeBrowserSession(r.Context(), access, refresh)
+		state, err := h.auth.ProbeBrowserSession(r.Context(), access, refresh)
 		if err == nil {
-			reply["session_id"] = id
-			reply["access_current"] = current
+			reply["session_id"] = state.ID
+			if state.ProjectID != "" {
+				reply["project_id"] = state.ProjectID
+			}
+			reply["access_current"] = state.AccessCurrent
+			reply["recent_password"] = state.RecentPassword
 		} else if !errors.Is(err, auth.ErrInvalidCredentials) {
 			return err
 		}
@@ -128,9 +132,18 @@ func (h *Handler) authorize(r *request, path string, mode accessMode) error {
 		expected := sessionCSRF(access, refresh)
 		if loginRoute {
 			if access != "" && refresh != "" {
-				return auth.ErrInvalidCredentials
+				_, err := h.auth.ProbeBrowserSession(r.Context(), access, refresh)
+				if err == nil {
+					return auth.ErrInvalidCredentials
+				}
+				if !errors.Is(err, auth.ErrInvalidCredentials) {
+					return err
+				}
+				// The CSRF token for this stale pair permits explicit sign-in
+				// after revocation without requiring a manual cookie reset.
+			} else {
+				expected = cookieValue(r.Request, preauthCookie)
 			}
-			expected = cookieValue(r.Request, preauthCookie)
 		}
 		origins, tokens := r.Header.Values("Origin"), r.Header.Values(csrfHeader)
 		if len(origins) != 1 || origins[0] != h.origin || expected == "" || len(tokens) != 1 || subtle.ConstantTimeCompare([]byte(expected), []byte(tokens[0])) != 1 {
@@ -153,6 +166,11 @@ func (h *Handler) authorize(r *request, path string, mode accessMode) error {
 		return err
 	}
 	r.principal, r.token = p, token
+	// A console tab can outlive a sign-in change in a second tab. Bind reads
+	// to the selected live session as well as binding writes through CSRF.
+	if values := r.Header.Values("X-Nucleus-Session"); len(values) != 0 && (!r.browser || len(values) != 1 || values[0] != p.SessionID()) {
+		return auth.ErrInvalidCredentials
+	}
 	switch mode {
 	case operatorRoute:
 		r.platform, err = h.auth.ResolvePlatformScope(r.Context(), p)

@@ -591,7 +591,8 @@ func assertProjectSeed(t *testing.T, db *sql.DB, projectID string, owner identit
 	}
 	assertCount(t, db, 1, "SELECT count(*) FROM memberships WHERE project_id = ?", projectID)
 	assertCount(t, db, 1, "SELECT count(*) FROM memberships WHERE project_id = ? AND principal_type = ? AND principal_id = ? AND role_id = 'owner'", projectID, owner.Type(), owner.ID())
-	assertCount(t, db, 1, "SELECT count(*) FROM policies WHERE project_id = ?", projectID)
+	assertCount(t, db, 2, "SELECT count(*) FROM policies WHERE project_id = ?", projectID)
+	assertCount(t, db, 1, "SELECT count(*) FROM policies WHERE project_id = ? AND resource_type = 'collection' AND action = 'collection.read' AND effect = 'allow'", projectID)
 	assertCount(t, db, 1, "SELECT count(*) FROM policies WHERE project_id = ? AND resource_type = 'collection' AND action = 'collection.create' AND effect = 'allow' AND resource_id IS NULL AND version = 1", projectID)
 }
 

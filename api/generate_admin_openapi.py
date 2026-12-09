@@ -36,7 +36,7 @@ def page(name, item):
 
 
 obj("PasswordProof", {"password": identifier})
-obj("SessionCSRF", {"csrf_token": identifier, "session_id": identifier, "access_current": {"type":"boolean"}}, ["session_id"])
+obj("SessionCSRF", {"csrf_token": identifier, "session_id": identifier, "project_id": identifier, "access_current": {"type":"boolean"}, "recent_password": {"type":"boolean"}}, ["session_id", "project_id"])
 obj("BrowserSession", {"session_id": identifier, "csrf_token": identifier,
                        "access_expires_at": timestamp, "refresh_expires_at": timestamp})
 obj("OperatorIdentity", {"principal_type": {"const": "operator"}, "principal_id": identifier,
@@ -76,18 +76,22 @@ page("AuditPage", "AuditEvent")
 def operation(method, path, name, response=None, body=None, *, status=200, auth="either", paged=False):
     pair = {"browserAccess": [], "browserRefresh": []}
     security = {"either": [{"bearerAuth": []}, {"browserAccess": []} if method == "GET" else pair], "public": [],
-                "bearer": [{"bearerAuth": []}], "login": [{"browserLogin": []}],
+                "bearer": [{"bearerAuth": []}], "login": [{"browserLogin": []}, pair],
                 "cookie": [pair], "refresh": [pair]}[auth]
     params = []
     for key in re.findall(r"{([^}]+)}", path):
         params.append({"name": key, "in": "path", "required": True, "schema": rule_action if key == "action" else identifier})
     if paged:
         params.extend({"$ref": "#/components/parameters/" + key} for key in ("Limit", "Cursor"))
+    if auth in {"either", "cookie"}:
+        params.append({"$ref": "#/components/parameters/BrowserSessionID"})
     if method != "GET" and auth in {"either", "cookie", "refresh", "login"}:
         for key in ("Origin", "X-Nucleus-CSRF"):
             params.append({"name": key, "in": "header", "required": auth != "either", "schema": identifier,
                            "description": "Required when using browser cookies."})
     op = {"operationId": name, "security": security}
+    if auth == "login":
+        op["description"] = "Supply a pre-authentication login cookie, or a stale session cookie pair, and its matching CSRF header. A current renewable session must sign out first."
     if params:
         op["parameters"] = params
     if body:

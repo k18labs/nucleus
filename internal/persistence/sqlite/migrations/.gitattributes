@@ -3,3 +3,4 @@
 0006_starter_project.sql text eol=lf
 0007_project_identity_indexes.sql text eol=lf
 0008_collection_policies.sql text eol=lf
+0009_collection_discovery.sql text eol=lf

@@ -65,6 +65,11 @@ func TestBrowserLoginAndSessionGuards(t *testing.T) {
 		}
 	}
 	probe(reply.SessionID, true)
+	headers["X-Nucleus-Session"] = "another-session"
+	f.call("GET", projectPath+"/auth/me", "", headers, 401, "UNAUTHENTICATED")
+	headers["X-Nucleus-Session"] = reply.SessionID
+	f.call("GET", projectPath+"/auth/me", "", headers, 200, "")
+	delete(headers, "X-Nucleus-Session")
 	for _, op := range []string{"refresh", "logout", "step-up"} {
 		f.call("POST", login+"/"+op, "{}", headers, 403, "PERMISSION_DENIED")
 	}

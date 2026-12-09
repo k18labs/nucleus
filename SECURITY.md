@@ -71,7 +71,7 @@ audit event with the schema or rolls both back. Audit rows have append-only appl
 and SQL controls, subject to host administrator access. Registration stays
 disabled until a verification delivery adapter exists. Operator MFA, production
 backup/restore, audit retention, per-project quotas and independent production
-security assessment remain outstanding. The console and full TypeScript SDK are pending. Object storage, realtime, queues,
+security assessment remain outstanding. The embedded browser console is available on the development branch. The full TypeScript SDK is pending. Object storage, realtime, queues,
 secrets, functions, PostgreSQL and S3 are later milestones.
 
 See the [scope and persistence decisions](docs/adr/0005-standalone-database-api.md)
@@ -94,6 +94,8 @@ live access credential within five minutes. Each administrative mutation
 rechecks the session, password proof and current permission after taking the writer lock. Rotation clears the proof. A client
 receiving `STEP_UP_REQUIRED` can prompt for the password and submit it to the
 matching step-up route. Verify the intended mutation before resubmitting it.
+The console serves embedded same-origin assets with a restrictive CSP, no-referrer and nosniff. Its optional X-Nucleus-Session header binds protected requests to the session open in that tab. If the browser holds a revoked session, a fresh sign-in still requires its matching CSRF token and exact Origin. No credential persists in JavaScript storage.
+
 The only response containing an invitation credential is the authorized invite
 response. Its link keeps the one-time token in the URL fragment. Submit that
 token and the user's chosen password in the completion request body. Protect

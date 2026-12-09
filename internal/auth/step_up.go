@@ -36,12 +36,15 @@ func (s *Service) requireRecentPassword(ctx context.Context, reader platformSess
 	if err != nil {
 		return err
 	}
-	now := s.now().UTC()
-	verified, err := time.Parse(authTimeLayout, proof.String)
-	if err != nil || verified.After(now) || now.Sub(verified) > platformPasswordProofLifetime {
+	if !passwordProofCurrent(proof.String, s.now().UTC()) {
 		return ErrRecentPasswordRequired
 	}
 	return nil
+}
+
+func passwordProofCurrent(stored string, now time.Time) bool {
+	verified, err := time.Parse(authTimeLayout, stored)
+	return err == nil && !verified.After(now) && now.Sub(verified) <= platformPasswordProofLifetime
 }
 
 func (s *Service) StepUp(ctx context.Context, p AuthenticatedPrincipal, password string) error {

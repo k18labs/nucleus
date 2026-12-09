@@ -6,20 +6,27 @@ import (
 	"errors"
 )
 
+type BrowserState struct {
+	ID, ProjectID                 string
+	AccessCurrent, RecentPassword bool
+}
+
 // ProbeBrowserSession identifies the current cookie pair without rotating it.
 // Expired access may still identify its renewable session. A consumed refresh
 // credential, a mismatched pair or a disabled account yields no session ID.
-func (s *Service) ProbeBrowserSession(ctx context.Context, access, refresh string) (id string, accessCurrent bool, err error) {
+func (s *Service) ProbeBrowserSession(ctx context.Context, access, refresh string) (BrowserState, error) {
 	accessHash, err := credentialHash(access)
 	if err != nil {
-		return "", false, ErrInvalidCredentials
+		return BrowserState{}, ErrInvalidCredentials
 	}
 	refreshHash, err := credentialHash(refresh)
 	if err != nil {
-		return "", false, ErrInvalidCredentials
+		return BrowserState{}, ErrInvalidCredentials
 	}
-	now := formatAuthTime(s.now().UTC())
-	err = s.db.QueryRowContext(ctx, `SELECT s.id,s.access_expires_at>?1 FROM sessions s
+	var state BrowserState
+	var proof sql.NullString
+	now := s.now().UTC()
+	err = s.db.QueryRowContext(ctx, `SELECT s.id,coalesce(s.project_id,''),s.access_expires_at>?1,s.password_verified_at FROM sessions s
  JOIN session_refresh_tokens r ON r.session_id=s.id AND r.family_id=s.family_id AND r.token_hash=s.refresh_hash
  WHERE s.access_hash=?2 AND s.refresh_hash=?3 AND s.revoked_at IS NULL AND s.expires_at>?1
  AND r.consumed_at IS NULL AND r.expires_at>?1 AND (
@@ -27,9 +34,10 @@ func (s *Service) ProbeBrowserSession(ctx context.Context, access, refresh strin
    (SELECT 1 FROM operators WHERE id=s.principal_id AND status='active'))
   OR (s.principal_type='user' AND EXISTS
    (SELECT 1 FROM users WHERE project_id=s.project_id AND id=s.principal_id AND status='active' AND verified_at IS NOT NULL))
- )`, now, accessHash[:], refreshHash[:]).Scan(&id, &accessCurrent)
+ )`, formatAuthTime(now), accessHash[:], refreshHash[:]).Scan(&state.ID, &state.ProjectID, &state.AccessCurrent, &proof)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, ErrInvalidCredentials
+		return BrowserState{}, ErrInvalidCredentials
 	}
-	return id, accessCurrent, err
+	state.RecentPassword = state.AccessCurrent && passwordProofCurrent(proof.String, now)
+	return state, err
 }

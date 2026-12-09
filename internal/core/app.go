@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+	"github.com/k18labs/nucleus/console"
 	"github.com/k18labs/nucleus/internal/admin"
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/config"
@@ -218,6 +219,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		logger:       logger,
 	}
 	mux := http.NewServeMux()
+	mux.Handle("/console/", console.Handler())
 	mux.Handle("/v1/", api)
 	mux.HandleFunc("/health/live", healthHandler(func() bool { return true }))
 	mux.HandleFunc("/health/ready", healthHandler(app.ready.Load))

@@ -298,7 +298,7 @@ func TestOpenAPIBrowserMutationCredentialsAndHeaders(t *testing.T) {
 	check := func(id operation, bearer, login bool) {
 		t.Helper()
 		op := c.Paths[id.path][id.method]
-		hasBearer, hasCookies := false, false
+		hasBearer, hasCookies, hasPreauth := false, false, false
 		for _, scheme := range op.Security {
 			_, b := scheme["bearerAuth"]
 			_, a := scheme["browserAccess"]
@@ -307,15 +307,15 @@ func TestOpenAPIBrowserMutationCredentialsAndHeaders(t *testing.T) {
 			switch {
 			case b && len(scheme) == 1:
 				hasBearer = true
-			case !login && a && r && len(scheme) == 2:
+			case a && r && len(scheme) == 2:
 				hasCookies = true
 			case login && l && len(scheme) == 1:
-				hasCookies = true
+				hasPreauth = true
 			default:
 				t.Fatalf("%s %s declared incomplete credential group %v", id.method, id.path, scheme)
 			}
 		}
-		if hasBearer != bearer || !hasCookies {
+		if hasBearer != bearer || !hasCookies || hasPreauth != login {
 			t.Fatalf("missing security alternative on %v", id)
 		}
 		headers := map[string]bool{}

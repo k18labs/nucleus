@@ -1,0 +1,302 @@
+import { test, expect } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+
+const password = process.env.NUCLEUS_TEST_PASSWORD;
+const origin = process.env.NUCLEUS_TEST_ORIGIN;
+test("signed-in tabs follow sign-out without retaining prior project data", async ({
+  page,
+  context,
+}) => {
+  await login(page);
+  const second = await context.newPage();
+  await second.goto("/console/");
+  await expect(second.getByRole("heading", { name: "Overview" })).toBeVisible();
+  await button(page, "Sign out").click();
+  await expect(second.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await expect(second.getByRole("navigation")).toHaveCount(0);
+});
+const dialog = (p) => p.getByRole("dialog");
+test(
+  "rotated session requests fresh password proof before creating a project",
+  { tag: "@proof" },
+  async ({ page }) => {
+    await login(page);
+    await page.evaluate(async () => {
+      const state = await (await fetch("/v1/auth/browser/csrf")).json();
+      const r = await fetch("/v1/auth/browser/operator/refresh", {
+        method: "POST",
+        headers: { "X-Nucleus-CSRF": state.csrf_token },
+      });
+      if (!r.ok) throw new Error("Could not rotate the test session");
+    });
+    await button(page, "Create project").click();
+    await dialog(page).getByLabel("Project name").fill("Verified");
+    await dialog(page).getByLabel("Project slug").fill("verified");
+    await dialog(page).getByLabel("Confirm your password").fill(password);
+    await button(dialog(page), "Create project").click();
+    await expect(
+      page.locator("dd").filter({ hasText: /^Verified$/ }),
+    ).toBeVisible();
+  },
+);
+const button = (p, name) => p.getByRole("button", { name, exact: true });
+async function login(p, email = "operator@example.test", project = "") {
+  await p.goto("/console/");
+  if (project) {
+    await p.getByLabel("Account type").selectOption("project");
+    await p.getByLabel("Project ID").fill(project);
+  }
+  await p.getByLabel("Email", { exact: true }).fill(email);
+  await p.getByLabel("Password", { exact: true }).fill(password);
+  await button(p, "Sign in").click();
+  await expect(
+    p.getByRole("heading", { name: "Overview", exact: true }),
+  ).toBeVisible();
+}
+async function create(p, name) {
+  await button(p, "Create project").click();
+  await dialog(p).getByLabel("Project name").fill(name);
+  await dialog(p).getByLabel("Project slug").fill(name.toLowerCase());
+  await confirm(p, "Create project");
+}
+async function confirm(p, action) {
+  await expect(
+    dialog(p).getByText("Password verified for this session."),
+  ).toBeVisible();
+  await button(dialog(p), action).click();
+  await expect(dialog(p).getByLabel("Confirm your password")).toHaveCount(0);
+}
+async function policy(p, action) {
+  await p.getByLabel("Policy action").selectOption("record." + action);
+  await button(p, "Edit rules").click();
+  await dialog(p)
+    .getByLabel("Rules JSON")
+    .fill('[{"effect":"allow","expression":{"op":"true"}}]');
+  await confirm(p, "Replace rules");
+}
+async function accessibility(page) {
+  const { violations } = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
+    .analyze();
+  expect(
+    violations.map((x) => ({ id: x.id, nodes: x.nodes.map((n) => n.target) })),
+  ).toEqual([]);
+}
+test(
+  "operator configures scoped data, invites a user and revokes access",
+  { tag: "@workflow" },
+  async ({ page, browser }) => {
+    const seen = new Set();
+    page.on("request", (r) => seen.add(new URL(r.url()).origin));
+    await login(page);
+    await create(page, "Orchard");
+    const project = await page.locator("dd code").innerText();
+    await create(page, "Harbor");
+    await button(page, "Harbor").click();
+    await dialog(page)
+      .getByRole("button", { name: /Orchard/ })
+      .click();
+    await expect(page.locator("dd code")).toHaveText(project);
+    await button(page, "Database").click();
+    await button(page, "Create collection").click();
+    await accessibility(page);
+    await dialog(page).getByLabel("Collection name").fill("Readings");
+    await dialog(page).getByLabel("Field name").fill("amount");
+    await dialog(page).getByLabel("Field type").selectOption("integer");
+    await button(dialog(page), "Create collection").click();
+    await expect(page.getByRole("heading", { name: "Readings" })).toBeVisible();
+    await expect(
+      page.getByText("Permission denied.", { exact: false }).first(),
+    ).toBeVisible();
+    await page.getByText("Preview an expression", { exact: true }).click();
+    await button(page, "Run preview").click();
+    await expect(
+      page.getByText("Expression matches the sample."),
+    ).toBeVisible();
+    for (const action of ["read", "write", "delete"])
+      await policy(page, action);
+    await button(page, "Create record").click();
+    await dialog(page)
+      .getByLabel("Record data JSON")
+      .fill('{"amount":9223372036854775807}');
+    await button(dialog(page), "Create record").click();
+    await expect(
+      page.getByRole("cell", { name: /9223372036854775807/ }),
+    ).toBeVisible();
+    await button(page, "Edit").click();
+    await expect(dialog(page).getByLabel("Record data JSON")).toHaveValue(
+      /9223372036854775807/,
+    );
+    await dialog(page)
+      .getByLabel("Record data JSON")
+      .fill('{"amount":-9223372036854775808}');
+    await confirm(page, "Update record");
+    await expect(
+      page.getByRole("cell", { name: /-9223372036854775808/ }),
+    ).toBeVisible();
+    await button(page, "Delete").click();
+    await page.keyboard.press("Escape");
+    await expect(button(page, "Delete")).toBeFocused();
+    await button(page, "Delete").click();
+    await confirm(page, "Delete record");
+    await expect(
+      page.getByText("No visible records on this page."),
+    ).toBeVisible();
+    // Populate two real pages through the same public API as the console.
+    const collection = await page
+      .getByRole("heading", { name: "Readings" })
+      .locator("..")
+      .locator("p code")
+      .first()
+      .innerText();
+    const path =
+      "/v1/projects/" + project + "/collections/" + collection + "/records";
+    await page.evaluate(async (path) => {
+      const state = await (await fetch("/v1/auth/browser/csrf")).json();
+      for (let i = 0; i < 26; i++) {
+        const response = await fetch(path, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Nucleus-CSRF": state.csrf_token,
+          },
+          body: JSON.stringify({ data: { amount: i } }),
+        });
+        if (response.status !== 201)
+          throw new Error("Could not seed paginated test records");
+      }
+    }, path);
+    await button(page, "Refresh view").click();
+    await page.getByRole("button", { name: /Readings/ }).click();
+    const records = page.getByRole("table").first();
+    await expect(records.getByRole("row")).toHaveCount(26);
+    await button(page, "Next page").click();
+    await expect(records.getByRole("row")).toHaveCount(2);
+    await button(page, "Previous page").click();
+    await expect(records.getByRole("row")).toHaveCount(26);
+    await button(page, "Authentication").click();
+    await button(page, "Invite user").click();
+    await dialog(page)
+      .getByLabel("Invitation email")
+      .fill("orchard-user@example.test");
+    await confirm(page, "Invite user");
+    const link = await dialog(page).getByLabel("Invitation link").inputValue();
+    const other = await browser.newContext({ baseURL: origin });
+    const user = await other.newPage();
+    try {
+      await user.goto(link);
+      expect(new URL(user.url()).hash).toBe("");
+      await user.getByLabel("New password").fill(password);
+      await user.getByLabel("Repeat password").fill(password);
+      await button(user, "Set password").click();
+      await expect(
+        user.getByRole("heading", { name: "Invitation accepted" }),
+      ).toBeVisible();
+      await button(dialog(page), "Close dialog").click();
+      await button(page, "Refresh view").click();
+      await button(page, "Grant role").click();
+      await dialog(page)
+        .getByRole("combobox", { name: "Role", exact: true })
+        .selectOption("developer");
+      await confirm(page, "Grant role");
+      await login(user, "orchard-user@example.test", project);
+      await user.reload();
+      await expect(
+        user.getByRole("heading", { name: "Overview" }),
+      ).toBeVisible();
+      await button(user, "Database").click();
+      await expect(
+        user.getByRole("button", { name: /Readings/ }),
+      ).toBeVisible();
+      await button(user, "Authentication").click();
+      await expect(user.getByRole("alert")).toContainText("Permission denied");
+      await button(page, "Sessions").click();
+      await button(page, "Revoke session").click();
+      await confirm(page, "Revoke session");
+      await user.reload();
+      await expect(
+        user.getByRole("heading", { name: "Sign in" }),
+      ).toBeVisible();
+      // A revoked browser can explicitly authenticate again without clearing its cookies.
+      await login(user, "orchard-user@example.test", project);
+      await button(page, "Memberships").click();
+      const roleRow = page.getByRole("row").filter({ hasText: "developer" });
+      await button(roleRow, "Revoke role").click();
+      await confirm(page, "Revoke role");
+      await button(page, "Users").click();
+      await button(page, "Disable").click();
+      await confirm(page, "Disable user");
+    } finally {
+      await other.close();
+    }
+    await button(page, "Audit").click();
+    await expect(
+      page.getByRole("cell", { name: "user.disable", exact: true }),
+    ).toBeVisible();
+    await button(page, "Sign out").click();
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+    expect([...seen]).toEqual([origin]);
+  },
+);
+test("browser guards, keyboard, accessible feedback and narrow layout", async ({
+  page,
+}) => {
+  await page.goto("/console/");
+  await accessibility(page);
+  await page.getByLabel("Email", { exact: true }).fill("auditor@example.test");
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("incorrect sample passphrase");
+  await button(page, "Sign in").click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Authentication required",
+  );
+  await login(page, "auditor@example.test");
+  await expect(button(page, "Create project")).toHaveCount(0);
+  await expect(page.getByText("No project selected.")).toBeVisible();
+  await page.keyboard.press("Control+Home");
+  await button(page, "Select project").focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    dialog(page).getByText("No projects available for this account."),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(button(page, "Select project")).toBeFocused();
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await accessibility(page);
+  }
+  await page.setViewportSize({ width: 320, height: 720 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBeTruthy();
+  const denied = await page.evaluate(
+    async () =>
+      (
+        await fetch("/v1/projects", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: '{"name":"Blocked","slug":"blocked"}',
+        })
+      ).status,
+  );
+  expect(denied).toBe(403);
+  let resume;
+  const hold = new Promise((r) => (resume = r));
+  await page.route("**/v1/audit?*", async (r) => {
+    await hold;
+    await r.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: '{"message":"Service unavailable.","request_id":"fixture"}',
+    });
+  });
+  await button(page, "Audit").click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Loading audit events" }),
+  ).toBeVisible();
+  resume();
+  await expect(page.getByRole("alert")).toContainText("Service unavailable.");
+});
