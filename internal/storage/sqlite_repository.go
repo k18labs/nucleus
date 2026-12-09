@@ -26,10 +26,11 @@ const (
 type sqliteRepository struct {
 	db     *sql.DB
 	limits Limits
+	now    func() time.Time
 }
 
 func NewSQLiteRepository(db *sql.DB, limits Limits) Repository {
-	return &sqliteRepository{db: db, limits: limits}
+	return &sqliteRepository{db: db, limits: limits, now: time.Now}
 }
 
 func (r *sqliteRepository) CreateBucket(ctx context.Context, scope identity.ProjectScope, name string, now time.Time) (Bucket, error) {
@@ -120,29 +121,27 @@ func (r *sqliteRepository) DeleteObject(ctx context.Context, scope identity.Proj
 	return object, lookupError("delete object", err)
 }
 
-func (r *sqliteRepository) ReserveUpload(ctx context.Context, scope identity.ProjectScope, bucketID string, expectedSize int64, now time.Time) (Upload, error) {
+func (r *sqliteRepository) ReserveUpload(ctx context.Context, scope identity.ProjectScope, bucketID string, expectedSize int64) (Upload, error) {
 	if err := r.checkScope(scope); err != nil {
 		return Upload{}, err
 	}
 	limits := r.limits
-	if expectedSize < 0 || now.IsZero() ||
+	if expectedSize < 0 ||
 		limits.MaxObjectBytes <= 0 || limits.BucketQuotaBytes <= 0 || limits.ProjectQuotaBytes <= 0 ||
 		limits.MaxConcurrentUploads <= 0 || limits.ReservationTTL <= 0 {
-		return Upload{}, fmt.Errorf("%w: invalid reservation size, timestamp, or limits", ErrInvalid)
+		return Upload{}, fmt.Errorf("%w: invalid reservation size or limits", ErrInvalid)
 	}
 	id, err := uuid.NewRandom()
 	if err != nil {
 		return Upload{}, fmt.Errorf("generate upload ID: %w", err)
 	}
-	tx, err := r.db.BeginTx(ctx, nil)
+	tx, now, err := r.beginUploadWrite(ctx)
 	if err != nil {
 		return Upload{}, fmt.Errorf("begin upload reservation: %w", err)
 	}
 	defer tx.Rollback()
 
-	// Take the write lock before any quota reads. Persist expired states
-	// before reassigning their capacity so an in-flight completion with an
-	// earlier timestamp cannot revive a reservation.
+	// Persist expired states before reassigning capacity.
 	if _, err := tx.ExecContext(ctx, `UPDATE uploads SET state = 'expired'
 		WHERE project_id = ? AND state = 'reserved' AND expires_at <= ?`, scope.ProjectID(), timestamp(now)); err != nil {
 		return Upload{}, fmt.Errorf("expire upload reservations: %w", err)
@@ -169,6 +168,20 @@ func (r *sqliteRepository) ReserveUpload(ctx context.Context, scope identity.Pro
 		return Upload{}, fmt.Errorf("commit upload reservation: %w", err)
 	}
 	return upload, nil
+}
+
+func (r *sqliteRepository) beginUploadWrite(ctx context.Context) (*sql.Tx, time.Time, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	// SQLite begins a deferred transaction. A write statement acquires its
+	// writer lock even when no rows match. Read the clock after that wait.
+	if _, err := tx.ExecContext(ctx, "UPDATE uploads SET state = state WHERE 0"); err != nil {
+		_ = tx.Rollback()
+		return nil, time.Time{}, err
+	}
+	return tx, r.now(), nil
 }
 
 func checkQuota(ctx context.Context, tx *sql.Tx, limits Limits, upload Upload) error {
@@ -221,11 +234,11 @@ func getUpload(ctx context.Context, q rowQuerier, projectID, bucketID, uploadID 
 	return upload, lookupError("get upload", err)
 }
 
-func (r *sqliteRepository) CompleteUpload(ctx context.Context, scope identity.ProjectScope, bucketID, uploadID string, completion ObjectCompletion, now time.Time) (Object, error) {
+func (r *sqliteRepository) CompleteUpload(ctx context.Context, scope identity.ProjectScope, bucketID, uploadID string, completion ObjectCompletion) (Object, error) {
 	if err := r.checkScope(scope); err != nil {
 		return Object{}, err
 	}
-	if now.IsZero() || completion.Size < 0 || completion.BlobID == "" || !validText(completion.BlobID, 100) ||
+	if completion.Size < 0 || completion.BlobID == "" || !validText(completion.BlobID, 100) ||
 		!validText(completion.ObjectKey, 1024) || !validText(completion.ContentType, 255) {
 		return Object{}, fmt.Errorf("%w: invalid completed blob metadata", ErrInvalid)
 	}
@@ -233,7 +246,7 @@ func (r *sqliteRepository) CompleteUpload(ctx context.Context, scope identity.Pr
 	if err != nil {
 		return Object{}, fmt.Errorf("generate object ID: %w", err)
 	}
-	tx, err := r.db.BeginTx(ctx, nil)
+	tx, now, err := r.beginUploadWrite(ctx)
 	if err != nil {
 		return Object{}, fmt.Errorf("begin upload completion: %w", err)
 	}

@@ -92,7 +92,8 @@ type ObjectCompletion struct {
 // Repository requires an authenticated project scope on every operation. Its
 // callers apply permissions and resource policy before invoking it. List
 // methods return up to limit entries in ascending ID order after afterID.
-// An empty afterID starts at the first entry.
+// An empty afterID starts at the first entry. Reservation creation and
+// completion evaluate time once they can write.
 type Repository interface {
 	CreateBucket(ctx context.Context, scope identity.ProjectScope, name string, now time.Time) (Bucket, error)
 	GetBucket(ctx context.Context, scope identity.ProjectScope, bucketID string) (Bucket, error)
@@ -102,9 +103,9 @@ type Repository interface {
 	ListObjects(ctx context.Context, scope identity.ProjectScope, bucketID, afterID string, limit int) ([]Object, error)
 	DeleteObject(ctx context.Context, scope identity.ProjectScope, bucketID, objectID string) (Object, error)
 
-	ReserveUpload(ctx context.Context, scope identity.ProjectScope, bucketID string, expectedSize int64, now time.Time) (Upload, error)
+	ReserveUpload(ctx context.Context, scope identity.ProjectScope, bucketID string, expectedSize int64) (Upload, error)
 	GetUpload(ctx context.Context, scope identity.ProjectScope, bucketID, uploadID string, now time.Time) (Upload, error)
-	CompleteUpload(ctx context.Context, scope identity.ProjectScope, bucketID, uploadID string, object ObjectCompletion, now time.Time) (Object, error)
+	CompleteUpload(ctx context.Context, scope identity.ProjectScope, bucketID, uploadID string, object ObjectCompletion) (Object, error)
 	ReleaseUpload(ctx context.Context, scope identity.ProjectScope, bucketID, uploadID string, now time.Time) (Upload, error)
 	CountActiveUploads(ctx context.Context, scope identity.ProjectScope, now time.Time) (int, error)
 }
