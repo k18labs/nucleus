@@ -142,6 +142,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// The hub closes the message channel when it drops a slow consumer or
 		// revokes the connection. Do not leave the peer's reader alive until
 		// its idle deadline after the writer has stopped.
+		cancel()
 		_ = conn.CloseNow()
 		readErr = <-readDone
 	}
@@ -211,7 +212,7 @@ type clientFrame struct {
 	RequestID      string          `json:"request_id,omitempty"`
 	SubscriptionID string          `json:"subscription_id,omitempty"`
 	CollectionID   string          `json:"collection_id,omitempty"`
-	Cursor         string          `json:"cursor,omitempty"`
+	Cursor         *string         `json:"cursor,omitempty"`
 	Filter         json.RawMessage `json:"filter,omitempty"`
 	EventID        string          `json:"event_id,omitempty"`
 }
@@ -266,7 +267,7 @@ func decodeClientFrame(raw []byte) (clientFrame, error) {
 			return clientFrame{}, fmt.Errorf("unexpected message field")
 		}
 	}
-	if frame.RequestID == "" || !validOptionalID(frame.RequestID) || !validOptionalID(frame.SubscriptionID) || !validOptionalID(frame.CollectionID) || len(frame.Cursor) > 64 || len(frame.EventID) > 64 {
+	if frame.RequestID == "" || !validOptionalID(frame.RequestID) || !validOptionalID(frame.SubscriptionID) || !validOptionalID(frame.CollectionID) || (frame.Cursor != nil && len(*frame.Cursor) > 64) || len(frame.EventID) > 64 {
 		return clientFrame{}, fmt.Errorf("invalid identifier")
 	}
 	switch frame.Type {
@@ -301,7 +302,7 @@ func (h *Handler) handleMessage(ctx context.Context, c *realtime.Connection, m c
 			}
 			filter = &decoded
 		}
-		if err := c.Subscribe(ctx, m.SubscriptionID, m.CollectionID, m.Cursor, filter); err != nil {
+		if err := c.SubscribeCursor(ctx, m.SubscriptionID, m.CollectionID, m.Cursor, filter); err != nil {
 			requests.delete(m.SubscriptionID)
 			return err
 		}

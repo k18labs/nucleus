@@ -33,7 +33,7 @@ type ticketFixture struct {
 	sessionID   string
 }
 
-func newTicketFixture(t *testing.T) ticketFixture {
+func newTicketFixture(t testing.TB) ticketFixture {
 	t.Helper()
 	ctx := context.Background()
 	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "nucleus.db"))

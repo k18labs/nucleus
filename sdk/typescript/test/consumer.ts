@@ -6,6 +6,7 @@ import {
   type Filter,
   type ProjectClient,
   type RealtimeCursor,
+  type RealtimeMessage,
 } from "@k18labs/nucleus";
 import type { paths } from "@k18labs/nucleus/openapi";
 import {
@@ -35,6 +36,8 @@ const database: ProjectClient = client;
 type BrowserProjectClient = ReturnType<typeof createBrowserClient>;
 type BrowserHasRealtime = BrowserProjectClient extends { connectRealtime: (...args: never[]) => unknown } ? true : false;
 const browserHasRealtime: BrowserHasRealtime = true;
+type ResyncSequence = Extract<RealtimeMessage, { type: "resync_required" }>["sequence"];
+const losslessResyncSequence: ResyncSequence = new LosslessNumber("1");
 async function example() {
   const row = await database.getRecord<{ price: LosslessNumber }>("c", "r");
   await database.updateRecord("c", "r", row.version, { price: row.data.price });
@@ -47,6 +50,7 @@ async function example() {
   realtime.ping();
   realtime.close();
   void browserHasRealtime;
+  void losslessResyncSequence;
 }
 const proto: Pick<ProtoRecord, "version" | "dataJson"> = {
   version: 9223372036854775807n,

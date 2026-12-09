@@ -1,5 +1,25 @@
 // Generated from api/openapi.yaml. Run npm run generate:sdk.
 export interface paths {
+    "/v1/projects/{project_id}/realtime/tickets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a short-lived single-use WebSocket ticket
+         * @description The returned ticket is a credential. Send it only as the nucleus.auth.<ticket> WebSocket subprotocol; never place it in a URL or log it.
+         */
+        post: operations["createRealtimeTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health/live": {
         parameters: {
             query?: never;
@@ -756,6 +776,12 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        RealtimeTicket: {
+            /** @description Single-use base64url credential; do not store or log. */
+            ticket: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
         RequestError: {
             /** @enum {string} */
             code: "INVALID_ARGUMENT" | "UNAUTHENTICATED" | "PERMISSION_DENIED" | "NOT_FOUND" | "ABORTED" | "RESOURCE_EXHAUSTED" | "UNAVAILABLE";
@@ -1246,6 +1272,42 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    createRealtimeTicket: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required for cookie mutations. */
+                Origin?: components["parameters"]["BrowserOrigin"];
+                /** @description Required for cookie mutations. */
+                "X-Nucleus-CSRF"?: components["parameters"]["BrowserCSRF"];
+            };
+            path: {
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["Project"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ticket created. Expires within 60 seconds and can be consumed once. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RealtimeTicket"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     getLiveness: {
         parameters: {
             query?: never;

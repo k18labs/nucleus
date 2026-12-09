@@ -143,7 +143,17 @@ func (c *Connection) identitySnapshot() ConnectionIdentity {
 }
 func validID(s string) bool { return len(s) > 0 && len(s) <= 128 }
 func (c *Connection) Subscribe(ctx context.Context, id, collection, cursor string, filter *policy.Expression) error {
-	if !validID(id) || !validID(collection) || len(cursor) > 64 {
+	if cursor == "" {
+		return c.SubscribeCursor(ctx, id, collection, nil, filter)
+	}
+	return c.SubscribeCursor(ctx, id, collection, &cursor, filter)
+}
+
+// SubscribeCursor distinguishes an omitted cursor from an explicit empty
+// watermark. An omitted cursor starts after the latest outbox event, while an
+// empty cursor resumes at sequence zero and replays all retained events.
+func (c *Connection) SubscribeCursor(ctx context.Context, id, collection string, cursor *string, filter *policy.Expression) error {
+	if !validID(id) || !validID(collection) || (cursor != nil && len(*cursor) > 64) {
 		return outbox.ErrInvalid
 	}
 	scope, err := c.hub.currentScope(ctx, c.identitySnapshot())
@@ -159,16 +169,18 @@ func (c *Connection) Subscribe(ctx context.Context, id, collection, cursor strin
 	}
 	after := int64(0)
 	watermark := Message{Type: "subscribed", SubscriptionID: id}
-	if cursor != "" {
-		seq, e := c.hub.events.FindSequence(ctx, scope, cursor)
-		if e == nil {
-			after = seq
-		} else {
-			watermark = Message{Type: "resync_required", SubscriptionID: id}
-			if hasLatest {
-				after = latest.Sequence
-				watermark.EventID = latest.EventID
-				watermark.Sequence = latest.Sequence
+	if cursor != nil {
+		if *cursor != "" {
+			seq, e := c.hub.events.FindSequence(ctx, scope, *cursor)
+			if e == nil {
+				after = seq
+			} else {
+				watermark = Message{Type: "resync_required", SubscriptionID: id}
+				if hasLatest {
+					after = latest.Sequence
+					watermark.EventID = latest.EventID
+					watermark.Sequence = latest.Sequence
+				}
 			}
 		}
 	} else if hasLatest {

@@ -52,7 +52,7 @@ type hubHarness struct {
 	collection database.Collection
 }
 
-func newHubHarness(t *testing.T, cfg Config) *hubHarness {
+func newHubHarness(t testing.TB, cfg Config) *hubHarness {
 	t.Helper()
 	f := newTicketFixture(t)
 	principal, err := f.auth.ValidateAccess(t.Context(), f.accessToken)
@@ -89,7 +89,7 @@ func newHubHarness(t *testing.T, cfg Config) *hubHarness {
 	return &hubHarness{f: f, hub: hub, id: id, scope: scope, dbService: dbService, records: records, events: events, collection: coll}
 }
 
-func (h *hubHarness) open(t *testing.T) *Connection {
+func (h *hubHarness) open(t testing.TB) *Connection {
 	t.Helper()
 	c, err := h.hub.Open(t.Context(), h.id)
 	if err != nil {
@@ -97,7 +97,7 @@ func (h *hubHarness) open(t *testing.T) *Connection {
 	}
 	return c
 }
-func (h *hubHarness) record(t *testing.T, label string) database.Record {
+func (h *hubHarness) record(t testing.TB, label string) database.Record {
 	t.Helper()
 	r, err := h.records.CreateRecord(t.Context(), h.scope, h.collection.ID, map[string]json.RawMessage{"label": json.RawMessage(`"` + label + `"`)})
 	if err != nil {
@@ -105,7 +105,7 @@ func (h *hubHarness) record(t *testing.T, label string) database.Record {
 	}
 	return r
 }
-func (h *hubHarness) append(t *testing.T, record database.Record, eventType outbox.EventType) outbox.Event {
+func (h *hubHarness) append(t testing.TB, record database.Record, eventType outbox.EventType) outbox.Event {
 	t.Helper()
 	_ = eventType // The SQLite record repository appends the outbox event in the mutation transaction.
 	e, ok, err := h.events.Latest(t.Context(), h.scope)
@@ -117,7 +117,7 @@ func (h *hubHarness) append(t *testing.T, record database.Record, eventType outb
 	}
 	return e
 }
-func (h *hubHarness) subscribe(t *testing.T, c *Connection, id, cursor string, filter *policy.Expression) Message {
+func (h *hubHarness) subscribe(t testing.TB, c *Connection, id, cursor string, filter *policy.Expression) Message {
 	t.Helper()
 	if err := c.Subscribe(t.Context(), id, h.collection.ID, cursor, filter); err != nil {
 		t.Fatal(err)
@@ -139,7 +139,7 @@ func insertTestCollection(t *testing.T, db *sql.DB, projectID string) database.C
 	}
 	return database.Collection{ID: id, ProjectID: projectID}
 }
-func readMessage(t *testing.T, c *Connection) Message {
+func readMessage(t testing.TB, c *Connection) Message {
 	t.Helper()
 	select {
 	case m, ok := <-c.Messages():

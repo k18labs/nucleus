@@ -83,9 +83,24 @@ remain outstanding. The console's upload cap is fixed at 64 MiB even when the
 operator configures a larger server limit. Recovery currently scans all
 non-completed upload rows at startup, so startup work grows with their history.
 The local object adapter has not been assessed for physical power-loss behavior
-on Windows. Realtime, queues, secrets, functions, PostgreSQL and S3 are later
-milestones. See the [v0.5 compatibility guide](docs/compatibility/v0.5.md) and
-[measured local storage results](docs/performance/v0.5-local-storage.md).
+on Windows.
+
+Realtime record-change events are available over `GET /v1/realtime` after an
+authenticated ticket request. Tickets are single-use, expire within 60 seconds,
+are held in process memory, and must be requested again after a server restart.
+Browser handshakes require the exact configured public `Origin`; the socket
+rejects credentials in URL parameters, cookies and Authorization headers.
+Messages contain minimal record identifiers and versions, not record bodies.
+The server rechecks session, project membership and current record policy and
+uses bounded connections, subscriptions, frames and queues. Delivery is at
+least once, ordered only within a project, and limited by outbox retention;
+clients must deduplicate event IDs and fetch a REST snapshot after a resync
+marker. Custom channels are not exposed. These controls do not replace TLS,
+operator controls, backups or independent security review. PostgreSQL, S3,
+queues, secrets and functions remain later milestones. See the
+[v0.6 compatibility guide](docs/compatibility/v0.6.md),
+[realtime protocol](docs/api/realtime.md), [v0.5 compatibility guide](docs/compatibility/v0.5.md)
+and [measured performance results](docs/performance/v0.6-realtime.md).
 
 The fresh-install test uses ephemeral local passwords and real terminal enrollment. CI uses read-only repository permissions and checks runtime module license digests against the tracked inventory. Independent security assessment, restore drills and signed releases are pending.
 

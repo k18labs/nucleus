@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	ws "github.com/coder/websocket"
+	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/outbox"
 )
 
 func TestRealtimeTicketAuthAndWebSocketProtocol(t *testing.T) {
@@ -114,6 +117,299 @@ func TestRealtimeTicketAuthAndWebSocketProtocol(t *testing.T) {
 	conn.Close(ws.StatusNormalClosure, "done")
 	if _, err := dialSocket(t, f.app.Addr().String(), ticket, nil); err == nil {
 		t.Fatal("replayed websocket ticket succeeded")
+	}
+}
+
+func TestRealtimeReplaysMutationFromExplicitEmptyWatermarkAfterRestart(t *testing.T) {
+	f := newRESTFixture(t)
+	f.login()
+	f.grant()
+	collection := f.call("POST", projectPath+"/collections", `{"name":"empty-watermark","schema":{"fields":{"n":{"type":"integer"}}}}`, nil, 201, "")["id"].(string)
+	serve := func() (context.CancelFunc, chan error) {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- f.app.Serve(ctx) }()
+		return cancel, done
+	}
+	read := func(conn *ws.Conn, timeout time.Duration) map[string]any {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		_, raw, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var message map[string]any
+		if err := json.Unmarshal(raw, &message); err != nil {
+			t.Fatal(err)
+		}
+		return message
+	}
+	write := func(conn *ws.Conn, frame any) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		raw, _ := json.Marshal(frame)
+		if err := conn.Write(ctx, ws.MessageText, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cancel, done := serve()
+	ticket := f.call("POST", projectPath+"/realtime/tickets", "", nil, 201, "")["ticket"].(string)
+	conn, err := dialSocket(t, f.app.Addr().String(), ticket, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(conn, map[string]any{"type": "subscribe", "request_id": "initial", "subscription_id": "s0", "collection_id": collection})
+	initial := read(conn, time.Second)
+	if initial["type"] != "subscribed" || initial["event_id"] != nil || initial["sequence"] != nil {
+		t.Fatalf("empty-project watermark = %v, want subscribed without event_id/sequence", initial)
+	}
+	snapshot := f.call("GET", projectPath+"/collections/"+collection+"/records?limit=10", "", nil, 200, "")
+	if got := len(snapshot["items"].([]any)); got != 0 {
+		t.Fatalf("snapshot items=%d before first mutation, want zero", got)
+	}
+	row := f.call("POST", projectPath+"/collections/"+collection+"/records", `{"data":{"n":7}}`, nil, 201, "")
+	if err := conn.Close(ws.StatusNormalClosure, "reconnect with empty watermark"); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(6 * time.Second):
+		t.Fatal("server did not stop before restart")
+	}
+
+	app, err := Start(context.Background(), f.cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.app = app
+	restartCancel, restartDone := serve()
+	defer func() {
+		restartCancel()
+		select {
+		case <-restartDone:
+		case <-time.After(6 * time.Second):
+			t.Error("restarted server did not stop")
+		}
+	}()
+	ticket = f.call("POST", projectPath+"/realtime/tickets", "", nil, 201, "")["ticket"].(string)
+	conn, err = dialSocket(t, f.app.Addr().String(), ticket, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ws.StatusNormalClosure, "test complete")
+	write(conn, map[string]any{"type": "subscribe", "request_id": "resume", "subscription_id": "s1", "collection_id": collection, "cursor": ""})
+	if got := read(conn, time.Second); got["type"] != "subscribed" {
+		t.Fatalf("resume watermark = %v", got)
+	}
+	event := read(conn, 2*time.Second)
+	if event["type"] != "event" || event["event_type"] != "record.created" || event["resource_id"] != row["id"] {
+		t.Fatalf("empty-cursor replay = %v; want mutation for record %v", event, row["id"])
+	}
+	firstEventID := event["event_id"]
+	if err := conn.Close(ws.StatusNormalClosure, "replay same cursor"); err != nil {
+		t.Fatal(err)
+	}
+	ticket = f.call("POST", projectPath+"/realtime/tickets", "", nil, 201, "")["ticket"].(string)
+	conn, err = dialSocket(t, f.app.Addr().String(), ticket, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(conn, map[string]any{"type": "subscribe", "request_id": "duplicate", "subscription_id": "s2", "collection_id": collection, "cursor": ""})
+	_ = read(conn, time.Second)
+	duplicate := read(conn, 2*time.Second)
+	if duplicate["type"] != "event" || duplicate["event_id"] != firstEventID {
+		t.Fatalf("replaying the same cursor = %v, want duplicate event_id %v", duplicate, firstEventID)
+	}
+	_ = conn.Close(ws.StatusNormalClosure, "done")
+}
+
+func TestRealtimeExpiredCursorResyncsBeforeSnapshot(t *testing.T) {
+	f := newRESTFixture(t)
+	f.login()
+	f.grant()
+	collection := f.call("POST", projectPath+"/collections", `{"name":"expired-cursor","schema":{"fields":{"n":{"type":"integer"}}}}`, nil, 201, "")["id"].(string)
+	first := f.call("POST", projectPath+"/collections/"+collection+"/records", `{"data":{"n":1}}`, nil, 201, "")
+	_, err := f.app.db.Exec(`UPDATE outbox SET created_at=? WHERE project_id='alpha'`, time.Now().Add(-2*time.Hour).UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := f.call("POST", projectPath+"/collections/"+collection+"/records", `{"data":{"n":2}}`, nil, 201, "")
+	_, err = f.app.db.Exec(`UPDATE outbox SET created_at=? WHERE project_id='alpha' AND resource_id=?`, time.Now().Add(-2*time.Hour).UTC().Format(time.RFC3339Nano), second["id"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expiredCursor string
+	if err := f.app.db.QueryRow(`SELECT event_id FROM outbox WHERE project_id='alpha' AND resource_id=?`, first["id"]).Scan(&expiredCursor); err != nil {
+		t.Fatal(err)
+	}
+	serviceScope, err := identity.NewServiceScope("realtime-integration-retention", "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := outbox.NewSQLiteRepository(f.app.db).Prune(t.Context(), serviceScope, time.Now().Add(-time.Hour), outbox.MaxPruneBatch); err != nil || n != 2 {
+		t.Fatalf("pruned=%d, err=%v; want both old events removed", n, err)
+	}
+	third := f.call("POST", projectPath+"/collections/"+collection+"/records", `{"data":{"n":3}}`, nil, 201, "")
+	var watermark string
+	if err := f.app.db.QueryRow(`SELECT event_id FROM outbox WHERE project_id='alpha' AND resource_id=?`, third["id"]).Scan(&watermark); err != nil {
+		t.Fatal(err)
+	}
+	ticket := f.call("POST", projectPath+"/realtime/tickets", "", nil, 201, "")["ticket"].(string)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- f.app.Serve(ctx) }()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(6 * time.Second):
+			t.Error("server did not stop")
+		}
+	}()
+	conn, err := dialSocket(t, f.app.Addr().String(), ticket, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ws.StatusNormalClosure, "done")
+	ctxRead, cancelRead := context.WithTimeout(ctx, time.Second)
+	defer cancelRead()
+	if err := conn.Write(ctxRead, ws.MessageText, []byte(`{"type":"subscribe","request_id":"expired","subscription_id":"s","collection_id":"`+collection+`","cursor":"`+expiredCursor+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	read := func() map[string]any {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, raw, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var frame map[string]any
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatal(err)
+		}
+		return frame
+	}
+	resync := read()
+	if resync["type"] != "resync_required" || resync["event_id"] != watermark {
+		t.Fatalf("expired cursor resync = %v", resync)
+	}
+	snapshot := f.call("GET", projectPath+"/collections/"+collection+"/records?limit=10", "", nil, 200, "")
+	if got := len(snapshot["items"].([]any)); got != 3 {
+		t.Fatalf("post-resync snapshot rows=%d, want 3", got)
+	}
+}
+
+func TestRealtimeActiveConnectionClosesAfterSessionOrMembershipRevocation(t *testing.T) {
+	for _, revoke := range []string{"session", "membership"} {
+		t.Run(revoke, func(t *testing.T) {
+			f := newRESTFixture(t)
+			f.login()
+			f.grant()
+			collection := f.call("POST", projectPath+"/collections", `{"name":"revocation-`+revoke+`","schema":{"fields":{}}}`, nil, 201, "")["id"].(string)
+			if err := f.app.Close(); err != nil {
+				t.Fatal(err)
+			}
+			f.cfg.Realtime.IdentityCheckInterval = time.Second
+			app, err := Start(context.Background(), f.cfg, discardLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.app = app
+			ticket := f.call("POST", projectPath+"/realtime/tickets", "", nil, 201, "")["ticket"].(string)
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- f.app.Serve(ctx) }()
+			defer func() {
+				cancel()
+				select {
+				case <-done:
+				case <-time.After(6 * time.Second):
+					t.Error("server did not stop")
+				}
+			}()
+			conn, err := dialSocket(t, f.app.Addr().String(), ticket, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close(ws.StatusNormalClosure, "done")
+			ctxWrite, cancelWrite := context.WithTimeout(ctx, time.Second)
+			defer cancelWrite()
+			frame := `{"type":"subscribe","request_id":"revoke","subscription_id":"s","collection_id":"` + collection + `"}`
+			if err := conn.Write(ctxWrite, ws.MessageText, []byte(frame)); err != nil {
+				t.Fatal(err)
+			}
+			ctxRead, cancelRead := context.WithTimeout(ctx, time.Second)
+			_, _, err = conn.Read(ctxRead)
+			cancelRead()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if revoke == "session" {
+				f.call("POST", projectPath+"/auth/logout", "", nil, 204, "")
+			} else {
+				f.exec(`DELETE FROM memberships WHERE project_id='alpha' AND principal_type='user' AND principal_id='reader'`)
+			}
+			ctxRead, cancelRead = context.WithTimeout(ctx, 3*time.Second)
+			defer cancelRead()
+			if _, _, err := conn.Read(ctxRead); err == nil {
+				t.Fatalf("websocket remained open after %s revocation", revoke)
+			}
+		})
+	}
+}
+
+func TestRealtimeLiveHubDropsBoundedSlowConsumer(t *testing.T) {
+	f := newRESTFixture(t)
+	f.login()
+	f.grant()
+	collection := f.call("POST", projectPath+"/collections", `{"name":"bounded-slow","schema":{"fields":{"n":{"type":"integer"}}}}`, nil, 201, "")["id"].(string)
+	if err := f.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.Realtime.QueueEvents = 1
+	f.cfg.Realtime.PollInterval = 10 * time.Millisecond
+	app, err := Start(context.Background(), f.cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.app = app
+	ticket := f.call("POST", projectPath+"/realtime/tickets", "", nil, 201, "")["ticket"].(string)
+	connectionID, err := f.app.tickets.Consume(t.Context(), ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection, err := f.app.realtimeHub.Open(t.Context(), connectionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.Subscribe(t.Context(), "slow", collection, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if marker := <-connection.Messages(); marker.Type != "subscribed" {
+		t.Fatalf("subscription marker=%+v", marker)
+	}
+	for i := 0; i < 4; i++ {
+		f.call("POST", projectPath+"/collections/"+collection+"/records", `{"data":{"n":`+fmt.Sprint(i)+`}}`, nil, 201, "")
+	}
+	deadline := time.After(2 * time.Second)
+	for f.app.realtimeHub.Stats().DroppedConnections == 0 {
+		select {
+		case <-deadline:
+			t.Fatal("hub did not drop a consumer whose one-event queue filled")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if got := f.app.realtimeHub.Stats().Connections; got != 0 {
+		t.Fatalf("connections after slow-consumer drop=%d, want zero", got)
+	}
+	marker, ok := <-connection.Messages()
+	if !ok || marker.Type != "resync_required" {
+		t.Fatalf("slow-consumer marker=%+v, open=%t; want bounded resync marker", marker, ok)
 	}
 }
 
@@ -334,10 +630,14 @@ func TestRealtimeHubDropClosesWebSocketReaderPromptly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	closedAt := time.Now()
 	readCtx, readCancel = context.WithTimeout(ctx, time.Second)
 	defer readCancel()
 	if _, _, err := conn.Read(readCtx); err == nil {
 		t.Fatal("websocket reader stayed open after hub dropped its connection")
+	}
+	if elapsed := time.Since(closedAt); elapsed > 500*time.Millisecond {
+		t.Fatalf("hub drop took %s to close websocket read, want under 500ms", elapsed)
 	}
 	_ = conn.Close(ws.StatusNormalClosure, "done")
 }

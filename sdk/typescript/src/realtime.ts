@@ -22,7 +22,7 @@ export type RealtimeMessage =
   | { type: "subscribed"; request_id?: string; subscription_id: string; event_id?: string; sequence?: LosslessNumber }
   | { type: "event"; event_type: string; request_id?: string; subscription_id: string; event_id: string; sequence: LosslessNumber; collection_id: string; resource_id: string; version: LosslessNumber }
   | { type: "pong"; request_id: string }
-  | { type: "resync_required"; request_id?: string; subscription_id: string; event_id?: string; sequence?: number }
+  | { type: "resync_required"; request_id?: string; subscription_id: string; event_id?: string; sequence?: LosslessNumber }
   | { type: "unsubscribed"; request_id?: string; subscription_id: string }
   | { type: "error"; request_id?: string; subscription_id?: string; code: string; message: string };
 

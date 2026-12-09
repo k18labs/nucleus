@@ -53,8 +53,10 @@ that subscription. A stale, foreign, or expired cursor returns
 
 `request_id` correlates a response with a client request when applicable.
 When no outbox watermark exists, `event_id` and `sequence` are omitted from
-`subscribed` or `resync_required`; clients may use an empty cursor to request
-that initial snapshot position. `subscription_id` is included on policy errors.
+`subscribed` or `resync_required`. An omitted `cursor` starts at the latest
+watermark for compatibility; an explicit empty `cursor` means sequence zero
+and requests replay from the beginning. The empty watermark remains valid when
+fetching the initial REST snapshot. `subscription_id` is included on policy errors.
 After `subscribed` or `resync_required`, fetch an authorized REST snapshot at
 the reported watermark, then process later events. Delivery is at least once;
 deduplicate with `event_id`. Ordering is per project only. Payloads include

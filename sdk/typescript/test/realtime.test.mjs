@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createNodeClient, MemoryTokenProvider } from "../dist/node.js";
 import { createBrowserClient } from "../dist/browser.js";
+import { LosslessNumber } from "../dist/index.js";
 
 const credentials = {
   access_token: "access",
@@ -226,6 +227,19 @@ test("realtime sequence and version values preserve int64 precision", async (t) 
   const result = await connection[Symbol.asyncIterator]().next();
   assert.equal(result.value.sequence.toString(), "9223372036854775807");
   assert.equal(result.value.version.toString(), "9223372036854775807");
+  connection.close();
+});
+
+test("resync_required sequence is exposed as a lossless int64", async (t) => {
+  const client = setup(t);
+  await client.login("a@example.test", "pw");
+  const connection = await client.connectRealtime();
+  const socket = FakeSocket.instances[0];
+  socket.message('{"type":"resync_required","subscription_id":"s","sequence":9223372036854775807}');
+  const message = (await connection[Symbol.asyncIterator]().next()).value;
+  assert.equal(message.type, "resync_required");
+  assert.ok(message.sequence instanceof LosslessNumber);
+  assert.equal(message.sequence.toString(), "9223372036854775807");
   connection.close();
 });
 
