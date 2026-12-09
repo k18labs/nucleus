@@ -1,0 +1,447 @@
+// Package policy evaluates bounded, typed project authorization policies.
+// It does not execute SQL or interpret user supplied code.
+package policy
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/k18labs/nucleus/internal/identity"
+)
+
+const (
+	MaxDepth       = 8
+	MaxNodes       = 64
+	MaxPolicyBytes = 16 * 1024
+	maxSetValues   = 32
+	maxTextBytes   = 1024
+	maxFieldBytes  = 256
+)
+
+type Kind string
+
+const (
+	KindString  Kind = "string"
+	KindInteger Kind = "integer"
+	KindBoolean Kind = "boolean"
+)
+
+// Value is a tagged scalar. Exactly the field named by Kind must be present.
+type Value struct {
+	Kind    Kind    `json:"kind"`
+	String  *string `json:"string,omitempty"`
+	Integer *int64  `json:"integer,omitempty"`
+	Boolean *bool   `json:"boolean,omitempty"`
+}
+
+func String(value string) Value { return Value{Kind: KindString, String: &value} }
+func Integer(value int64) Value { return Value{Kind: KindInteger, Integer: &value} }
+func Boolean(value bool) Value  { return Value{Kind: KindBoolean, Boolean: &value} }
+
+type Op string
+
+const (
+	OpAnd                Op = "and"
+	OpOr                 Op = "or"
+	OpNot                Op = "not"
+	OpTrue               Op = "true"
+	OpFalse              Op = "false"
+	OpEqual              Op = "eq"
+	OpNotEqual           Op = "neq"
+	OpIn                 Op = "in"
+	OpGreaterThan        Op = "gt"
+	OpGreaterThanOrEqual Op = "gte"
+	OpLessThan           Op = "lt"
+	OpLessThanOrEqual    Op = "lte"
+)
+
+// Expression is a JSON-compatible expression tree. Comparisons use Field and
+// exactly one of Value or CompareField. Membership uses Values.
+type Expression struct {
+	Op           Op           `json:"op"`
+	Field        string       `json:"field,omitempty"`
+	Value        *Value       `json:"value,omitempty"`
+	CompareField string       `json:"compare_field,omitempty"`
+	Values       []Value      `json:"values,omitempty"`
+	Children     []Expression `json:"children,omitempty"`
+}
+
+type Effect string
+
+const (
+	EffectAllow Effect = "allow"
+	EffectDeny  Effect = "deny"
+)
+
+type Rule struct {
+	ProjectID    string
+	ResourceType string
+	ResourceID   string // empty matches any resource of ResourceType
+	Action       string
+	Effect       Effect
+	Condition    Expression
+}
+
+type Request struct {
+	Scope         identity.ProjectScope
+	ResourceType  string
+	ResourceID    string
+	Action        string
+	AllowedFields map[string]Kind
+	Values        map[string]Value
+}
+
+// Decode parses a stored policy expression and validates its shape and field
+// types before any request can evaluate it.
+func Decode(data []byte, allowedFields map[string]Kind) (Expression, error) {
+	if len(data) == 0 || len(data) > MaxPolicyBytes {
+		return Expression{}, fmt.Errorf("policy JSON must be between 1 and %d bytes", MaxPolicyBytes)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var expression Expression
+	if err := decoder.Decode(&expression); err != nil {
+		return Expression{}, fmt.Errorf("decode policy: %w", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return Expression{}, fmt.Errorf("decode policy: multiple JSON values")
+		}
+		return Expression{}, fmt.Errorf("decode policy trailing data: %w", err)
+	}
+	if err := Validate(expression, allowedFields); err != nil {
+		return Expression{}, err
+	}
+	return expression, nil
+}
+
+// Validate rejects unsupported fields, operators, types, and oversized trees.
+func Validate(expression Expression, allowedFields map[string]Kind) error {
+	nodes := 0
+	return validateNode(expression, allowedFields, 1, &nodes)
+}
+
+func validateNode(expression Expression, allowedFields map[string]Kind, depth int, nodes *int) error {
+	*nodes++
+	if depth > MaxDepth {
+		return fmt.Errorf("policy expression exceeds maximum depth %d", MaxDepth)
+	}
+	if *nodes > MaxNodes {
+		return fmt.Errorf("policy expression exceeds maximum node count %d", MaxNodes)
+	}
+	switch expression.Op {
+	case OpTrue, OpFalse:
+		if expression.Field != "" || expression.Value != nil || expression.CompareField != "" || len(expression.Values) != 0 || len(expression.Children) != 0 {
+			return fmt.Errorf("policy %q does not accept operands", expression.Op)
+		}
+		return nil
+	case OpAnd, OpOr:
+		if expression.Field != "" || expression.Value != nil || expression.CompareField != "" || len(expression.Values) != 0 || len(expression.Children) == 0 {
+			return fmt.Errorf("policy %q requires child expressions only", expression.Op)
+		}
+		for _, child := range expression.Children {
+			if err := validateNode(child, allowedFields, depth+1, nodes); err != nil {
+				return err
+			}
+		}
+		return nil
+	case OpNot:
+		if expression.Field != "" || expression.Value != nil || expression.CompareField != "" || len(expression.Values) != 0 || len(expression.Children) != 1 {
+			return fmt.Errorf("policy not requires exactly one child expression")
+		}
+		return validateNode(expression.Children[0], allowedFields, depth+1, nodes)
+	case OpEqual, OpNotEqual, OpGreaterThan, OpGreaterThanOrEqual, OpLessThan, OpLessThanOrEqual:
+		if len(expression.Children) != 0 || len(expression.Values) != 0 {
+			return fmt.Errorf("policy %q accepts only a field comparison", expression.Op)
+		}
+		fieldKind, err := fieldKind(expression.Field, allowedFields)
+		if err != nil {
+			return err
+		}
+		if (expression.Value == nil) == (expression.CompareField == "") {
+			return fmt.Errorf("policy %q requires exactly one right-hand operand", expression.Op)
+		}
+		rightKind := fieldKind
+		if expression.Value != nil {
+			if err := validateValue(*expression.Value); err != nil {
+				return err
+			}
+			rightKind = expression.Value.Kind
+		} else {
+			rightKind, err = fieldKindFor(expression.CompareField, allowedFields)
+			if err != nil {
+				return err
+			}
+		}
+		if fieldKind != rightKind {
+			return fmt.Errorf("policy comparison has mismatched operand types %q and %q", fieldKind, rightKind)
+		}
+		if isOrdered(expression.Op) && fieldKind == KindBoolean {
+			return fmt.Errorf("policy ordered comparison does not support boolean fields")
+		}
+		return nil
+	case OpIn:
+		if expression.Field == "" || expression.Value != nil || expression.CompareField != "" || len(expression.Children) != 0 || len(expression.Values) == 0 || len(expression.Values) > maxSetValues {
+			return fmt.Errorf("policy in requires a field and between 1 and %d values", maxSetValues)
+		}
+		kind, err := fieldKind(expression.Field, allowedFields)
+		if err != nil {
+			return err
+		}
+		for _, value := range expression.Values {
+			if err := validateValue(value); err != nil {
+				return err
+			}
+			if value.Kind != kind {
+				return fmt.Errorf("policy membership value type %q does not match field type %q", value.Kind, kind)
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported policy operator %q", expression.Op)
+	}
+}
+
+func fieldKind(name string, allowedFields map[string]Kind) (Kind, error) {
+	if name == "" || len(name) > maxFieldBytes || strings.TrimSpace(name) != name {
+		return "", fmt.Errorf("policy field name must be non-empty, unpadded, and at most %d bytes", maxFieldBytes)
+	}
+	if !strings.HasPrefix(name, "record.") && !strings.HasPrefix(name, "principal.") {
+		return "", fmt.Errorf("policy field %q is outside the record and principal namespaces", name)
+	}
+	kind, ok := allowedFields[name]
+	if !ok {
+		return "", fmt.Errorf("policy field %q is not allowed", name)
+	}
+	if !validKind(kind) {
+		return "", fmt.Errorf("policy field %q has unsupported type %q", name, kind)
+	}
+	return kind, nil
+}
+
+func fieldKindFor(name string, allowedFields map[string]Kind) (Kind, error) {
+	return fieldKind(name, allowedFields)
+}
+
+func validateValue(value Value) error {
+	valid := false
+	switch value.Kind {
+	case KindString:
+		valid = value.String != nil && value.Integer == nil && value.Boolean == nil && len(*value.String) <= maxTextBytes
+	case KindInteger:
+		valid = value.String == nil && value.Integer != nil && value.Boolean == nil
+	case KindBoolean:
+		valid = value.String == nil && value.Integer == nil && value.Boolean != nil
+	}
+	if !valid {
+		return fmt.Errorf("invalid policy value for type %q", value.Kind)
+	}
+	return nil
+}
+
+func validKind(kind Kind) bool {
+	return kind == KindString || kind == KindInteger || kind == KindBoolean
+}
+
+func isOrdered(op Op) bool {
+	return op == OpGreaterThan || op == OpGreaterThanOrEqual || op == OpLessThan || op == OpLessThanOrEqual
+}
+
+// Evaluate validates and evaluates one expression. Missing fields, malformed
+// values, or type mismatches return an error so callers can fail closed.
+func Evaluate(expression Expression, allowedFields map[string]Kind, values map[string]Value) (bool, error) {
+	if err := Validate(expression, allowedFields); err != nil {
+		return false, err
+	}
+	return evaluateNode(expression, values)
+}
+
+func evaluateNode(expression Expression, values map[string]Value) (bool, error) {
+	switch expression.Op {
+	case OpTrue:
+		return true, nil
+	case OpFalse:
+		return false, nil
+	case OpAnd:
+		for _, child := range expression.Children {
+			match, err := evaluateNode(child, values)
+			if err != nil || !match {
+				return false, err
+			}
+		}
+		return true, nil
+	case OpOr:
+		for _, child := range expression.Children {
+			match, err := evaluateNode(child, values)
+			if err != nil {
+				return false, err
+			}
+			if match {
+				return true, nil
+			}
+		}
+		return false, nil
+	case OpNot:
+		match, err := evaluateNode(expression.Children[0], values)
+		return !match, err
+	case OpIn:
+		actual, err := valueAt(expression.Field, values)
+		if err != nil {
+			return false, err
+		}
+		for _, candidate := range expression.Values {
+			if equal(actual, candidate) {
+				return true, nil
+			}
+		}
+		return false, nil
+	default:
+		left, err := valueAt(expression.Field, values)
+		if err != nil {
+			return false, err
+		}
+		var right Value
+		if expression.Value != nil {
+			right = *expression.Value
+		} else {
+			right, err = valueAt(expression.CompareField, values)
+			if err != nil {
+				return false, err
+			}
+		}
+		return compare(expression.Op, left, right)
+	}
+}
+
+func valueAt(name string, values map[string]Value) (Value, error) {
+	value, ok := values[name]
+	if !ok {
+		return Value{}, fmt.Errorf("policy field %q has no value", name)
+	}
+	if err := validateValue(value); err != nil {
+		return Value{}, err
+	}
+	return value, nil
+}
+
+func equal(left, right Value) bool {
+	if left.Kind != right.Kind {
+		return false
+	}
+	switch left.Kind {
+	case KindString:
+		return *left.String == *right.String
+	case KindInteger:
+		return *left.Integer == *right.Integer
+	case KindBoolean:
+		return *left.Boolean == *right.Boolean
+	default:
+		return false
+	}
+}
+
+func compare(op Op, left, right Value) (bool, error) {
+	if left.Kind != right.Kind {
+		return false, fmt.Errorf("policy evaluated operand type mismatch %q and %q", left.Kind, right.Kind)
+	}
+	if op == OpEqual {
+		return equal(left, right), nil
+	}
+	if op == OpNotEqual {
+		return !equal(left, right), nil
+	}
+	var order int
+	switch left.Kind {
+	case KindInteger:
+		switch {
+		case *left.Integer < *right.Integer:
+			order = -1
+		case *left.Integer > *right.Integer:
+			order = 1
+		}
+	case KindString:
+		switch {
+		case *left.String < *right.String:
+			order = -1
+		case *left.String > *right.String:
+			order = 1
+		}
+	default:
+		return false, fmt.Errorf("policy ordered comparison does not support type %q", left.Kind)
+	}
+	switch op {
+	case OpGreaterThan:
+		return order > 0, nil
+	case OpGreaterThanOrEqual:
+		return order >= 0, nil
+	case OpLessThan:
+		return order < 0, nil
+	case OpLessThanOrEqual:
+		return order <= 0, nil
+	default:
+		return false, fmt.Errorf("unsupported policy comparison %q", op)
+	}
+}
+
+// Authorize combines an already-resolved project role with the project's
+// record rules. A role permission is necessary but never sufficient; a
+// matching policy allow is also required. Rules from another project are
+// ignored, deny rules override allows, and no matching allow means denial.
+func Authorize(request Request, rules []Rule) (bool, error) {
+	if !request.Scope.Valid() {
+		return false, fmt.Errorf("authorization requires a valid project scope")
+	}
+	if request.ResourceType == "" || request.ResourceID == "" || request.Action == "" {
+		return false, fmt.Errorf("authorization resource and action must not be empty")
+	}
+	if !request.Scope.HasPermission(request.Action) {
+		return false, nil
+	}
+	allowedFields := make(map[string]Kind, len(request.AllowedFields)+4)
+	for name, kind := range request.AllowedFields {
+		if !strings.HasPrefix(name, "record.") {
+			return false, fmt.Errorf("only validated record fields may be supplied by the caller")
+		}
+		allowedFields[name] = kind
+	}
+	for name := range map[string]struct{}{"principal.id": {}, "principal.type": {}, "principal.project_id": {}, "record.project_id": {}} {
+		allowedFields[name] = KindString
+	}
+	values := make(map[string]Value, len(request.Values)+4)
+	for name, value := range request.Values {
+		if !strings.HasPrefix(name, "record.") {
+			return false, fmt.Errorf("caller supplied a reserved policy field %q", name)
+		}
+		values[name] = value
+	}
+	principal := request.Scope.Principal()
+	values["principal.id"] = String(principal.ID())
+	values["principal.type"] = String(string(principal.Type()))
+	values["principal.project_id"] = String(request.Scope.ProjectID())
+	values["record.project_id"] = String(request.Scope.ProjectID())
+
+	allowed := false
+	for _, rule := range rules {
+		if rule.ProjectID != request.Scope.ProjectID() || rule.ResourceType != request.ResourceType || rule.Action != request.Action || (rule.ResourceID != "" && rule.ResourceID != request.ResourceID) {
+			continue
+		}
+		if rule.Effect != EffectAllow && rule.Effect != EffectDeny {
+			return false, fmt.Errorf("unsupported policy effect %q", rule.Effect)
+		}
+		matches, err := Evaluate(rule.Condition, allowedFields, values)
+		if err != nil {
+			return false, err
+		}
+		if matches && rule.Effect == EffectDeny {
+			return false, nil
+		}
+		if matches && rule.Effect == EffectAllow {
+			allowed = true
+		}
+	}
+	return allowed, nil
+}
