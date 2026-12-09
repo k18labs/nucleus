@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -154,5 +155,80 @@ func TestConsumeChecksExpiryAfterWaitingForWriter(t *testing.T) {
 	got := <-completed
 	if got.err != nil || got.consumed {
 		t.Fatalf("token expired before the write lock became available: %+v", got)
+	}
+}
+
+func TestEnsureReplacesExposedTokenAndInvalidatesOldDigest(t *testing.T) {
+	ctx := t.Context()
+	db := openBootstrapDB(t)
+	path := filepath.Join(t.TempDir(), "bootstrap.token")
+	if _, err := Ensure(ctx, db, path, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	prior, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exposeTokenFile(t, path)
+	if _, err := ReadTokenFile(path); !errors.Is(err, ErrInsecureTokenFile) {
+		t.Errorf("reading exposed token: %v", err)
+	}
+	if _, err := Ensure(ctx, db, path, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	after, err := ReadTokenFile(path)
+	if err != nil || after == string(prior) {
+		t.Fatalf("exposed token was not replaced: %v", err)
+	}
+	if consumed, err := Consume(ctx, db, string(prior)); err != nil || consumed {
+		t.Fatalf("old digest remained live: %v, %v", consumed, err)
+	}
+	if consumed, err := Consume(ctx, db, after); err != nil || !consumed {
+		t.Fatalf("new private credential could not be redeemed: %v, %v", consumed, err)
+	}
+}
+
+func TestReadEnrollmentTokenInvalidatesExposedDigestWithoutReplacement(t *testing.T) {
+	ctx := t.Context()
+	db := openBootstrapDB(t)
+	path := filepath.Join(t.TempDir(), "bootstrap.token")
+	if _, err := Ensure(ctx, db, path, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exposeTokenFile(t, path)
+	if got, err := ReadEnrollmentToken(ctx, db, path); got != "" || !errors.Is(err, ErrInsecureTokenFile) {
+		t.Fatalf("reading an exposed token: %v", err)
+	}
+	if consumed, err := Consume(ctx, db, string(raw)); err != nil || consumed {
+		t.Fatalf("old digest remained live after a rejected read: %v, %v", consumed, err)
+	}
+}
+
+func TestExposedTokenStaysInvalidWhenReplacementFails(t *testing.T) {
+	ctx := t.Context()
+	db := openBootstrapDB(t)
+	path := filepath.Join(t.TempDir(), "bootstrap.token")
+	if _, err := Ensure(ctx, db, path, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Ensure(ctx, db, path, time.Hour); err == nil {
+		t.Fatal("issuance overwrote an unexpected nonregular destination")
+	}
+	if consumed, err := Consume(ctx, db, string(raw)); err != nil || consumed {
+		t.Fatalf("failed replacement left the old digest live: %v, %v", consumed, err)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/bootstrap"
@@ -25,17 +26,47 @@ func bootstrapTokenPath(cfg config.Config) string {
 }
 
 func terminalPasswordReader(stdin io.Reader) func() (string, error) {
-	return func() (string, error) {
+	return func() (password string, err error) {
 		file, ok := stdin.(*os.File)
 		if !ok || !term.IsTerminal(int(file.Fd())) {
 			return "", fmt.Errorf("password entry requires an interactive terminal")
 		}
-		password, err := term.ReadPassword(int(file.Fd()))
-		defer clear(password)
+		fd := int(file.Fd())
+		state, err := term.MakeRaw(fd)
 		if err != nil {
-			return "", fmt.Errorf("read password from terminal: %w", err)
+			return "", fmt.Errorf("prepare hidden password input: %w", err)
 		}
-		return string(password), nil
+		defer func() {
+			if restoreErr := term.Restore(fd, state); restoreErr != nil {
+				err = errors.Join(err, fmt.Errorf("restore terminal: %w", restoreErr))
+			}
+		}()
+
+		// In raw mode Ctrl+C is input, so the read can return and restore
+		// terminal echo without waiting for Enter or an OS signal.
+		var input []byte
+		defer func() { clear(input[:cap(input)]) }()
+		var next [1]byte
+		for {
+			if _, err := io.ReadFull(file, next[:]); err != nil {
+				return "", fmt.Errorf("read password from terminal: %w", err)
+			}
+			switch next[0] {
+			case '\r', '\n':
+				return string(input), nil
+			case 3:
+				return "", fmt.Errorf("password entry interrupted")
+			case 4:
+				return "", io.EOF
+			case '\b', 127:
+				if len(input) > 0 {
+					_, size := utf8.DecodeLastRune(input)
+					input = input[:len(input)-size]
+				}
+			default:
+				input = append(input, next[0])
+			}
+		}
 	}
 }
 
@@ -142,7 +173,7 @@ func runOperator(parent context.Context, args []string, stdin io.Reader, stdout,
 
 	if command == "enroll" {
 		tokenPath := bootstrapTokenPath(cfg)
-		rawToken, err := bootstrap.ReadTokenFile(tokenPath)
+		rawToken, err := bootstrap.ReadEnrollmentToken(ctx, db, tokenPath)
 		if err != nil {
 			return err
 		}

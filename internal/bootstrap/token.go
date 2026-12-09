@@ -13,7 +13,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"time"
 )
 
@@ -22,6 +21,8 @@ const (
 	encodedTokenLength = 43
 	timestampLayout    = "2006-01-02T15:04:05.000000000Z"
 )
+
+var ErrInsecureTokenFile = errors.New("bootstrap token file permissions are unsafe")
 
 // Ensure preserves a verifiable active enrollment token or creates a new one.
 // The token file contains the raw URL-safe token; SQLite stores only SHA-256.
@@ -36,57 +37,103 @@ func Ensure(ctx context.Context, db *sql.DB, tokenFile string, lifetime time.Dur
 	if lifetime <= 0 {
 		return time.Time{}, fmt.Errorf("ensure bootstrap token: lifetime must be positive")
 	}
+	for {
+		expires, retry, err := ensureAttempt(ctx, db, tokenFile, lifetime)
+		if !retry {
+			return expires, err
+		}
+	}
+}
 
+func ensureAttempt(ctx context.Context, db *sql.DB, tokenFile string, lifetime time.Duration) (time.Time, bool, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("begin bootstrap issuance: %w", err)
+		return time.Time{}, false, fmt.Errorf("begin bootstrap issuance: %w", err)
 	}
 	defer tx.Rollback()
 	if err := lockEnrollmentWrites(ctx, tx); err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	var closed bool
 	if err := tx.QueryRowContext(ctx, `SELECT closed OR EXISTS (SELECT 1 FROM operators) FROM bootstrap_enrollment WHERE id = 1`).Scan(&closed); err != nil {
-		return time.Time{}, fmt.Errorf("read bootstrap enrollment state: %w", err)
+		return time.Time{}, false, fmt.Errorf("read bootstrap enrollment state: %w", err)
 	}
 	if closed {
-		return time.Time{}, nil
+		return time.Time{}, false, nil
 	}
 
 	now := time.Now().UTC()
 	storedHash, expires, found, err := activeToken(ctx, tx, now)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	if found {
 		raw, err := ReadTokenFile(tokenFile)
+		if errors.Is(err, ErrInsecureTokenFile) {
+			if err := retireExposedTokens(ctx, tx); err != nil {
+				return time.Time{}, false, err
+			}
+			return time.Time{}, true, nil
+		}
 		if err != nil {
-			return time.Time{}, fmt.Errorf("verify active bootstrap token file: %w", err)
+			return time.Time{}, false, fmt.Errorf("verify active bootstrap token file: %w", err)
 		}
 		fileHash := sha256.Sum256([]byte(raw))
 		if len(storedHash) != sha256.Size || subtle.ConstantTimeCompare(storedHash, fileHash[:]) != 1 {
-			return time.Time{}, fmt.Errorf("verify active bootstrap token file: token does not match stored hash")
+			return time.Time{}, false, fmt.Errorf("verify active bootstrap token file: token does not match stored hash")
 		}
-		return expires, nil
+		return expires, false, nil
 	}
 
 	random := make([]byte, tokenBytes)
 	if _, err := rand.Read(random); err != nil {
-		return time.Time{}, fmt.Errorf("generate bootstrap token: %w", err)
+		return time.Time{}, false, fmt.Errorf("generate bootstrap token: %w", err)
 	}
 	raw := base64.RawURLEncoding.EncodeToString(random)
 	hash := sha256.Sum256([]byte(raw))
 	expires = now.Add(lifetime)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO bootstrap_tokens(token_hash, created_at, expires_at, consumed_at) VALUES (?, ?, ?, NULL)`, hash[:], formatTimestamp(now), formatTimestamp(expires)); err != nil {
-		return time.Time{}, fmt.Errorf("store bootstrap token: %w", err)
+		return time.Time{}, false, fmt.Errorf("store bootstrap token: %w", err)
 	}
 	if err := writeTokenFile(tokenFile, []byte(raw)); err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return time.Time{}, fmt.Errorf("commit bootstrap issuance: %w", err)
+		return time.Time{}, false, fmt.Errorf("commit bootstrap issuance: %w", err)
 	}
-	return expires, nil
+	return expires, false, nil
+}
+
+// ReadEnrollmentToken reads the CLI credential and retires the stored digests
+// if the file fails the confidentiality check.
+func ReadEnrollmentToken(ctx context.Context, db *sql.DB, tokenFile string) (string, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("begin bootstrap file check: %w", err)
+	}
+	defer tx.Rollback()
+	if err := lockEnrollmentWrites(ctx, tx); err != nil {
+		return "", err
+	}
+	raw, err := ReadTokenFile(tokenFile)
+	if errors.Is(err, ErrInsecureTokenFile) {
+		if retireErr := retireExposedTokens(ctx, tx); retireErr != nil {
+			return "", errors.Join(err, retireErr)
+		}
+	}
+	return raw, err
+}
+
+func retireExposedTokens(ctx context.Context, tx *sql.Tx) error {
+	// Commit invalidation before a replacement attempt so that a filesystem
+	// failure cannot restore the authority of a credential that may have leaked.
+	if _, err := tx.ExecContext(ctx, `UPDATE bootstrap_tokens SET consumed_at = ? WHERE consumed_at IS NULL`, formatTimestamp(time.Now())); err != nil {
+		return fmt.Errorf("invalidate exposed bootstrap credentials: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit exposed bootstrap credential invalidation: %w", err)
+	}
+	return nil
 }
 
 // Consume atomically consumes a matching, unexpired enrollment token.
@@ -182,13 +229,19 @@ func activeToken(ctx context.Context, tx *sql.Tx, now time.Time) ([]byte, time.T
 // ReadTokenFile accepts only a regular file containing one encoded token.
 func ReadTokenFile(path string) (string, error) {
 	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrPermission) {
+		return "", fmt.Errorf("%w: %v", ErrInsecureTokenFile, err)
+	}
 	if err != nil {
 		return "", fmt.Errorf("inspect bootstrap token file: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("inspect bootstrap token file: not a regular file")
+		return "", fmt.Errorf("%w: not a regular file", ErrInsecureTokenFile)
 	}
 	file, err := os.Open(path)
+	if errors.Is(err, os.ErrPermission) {
+		return "", fmt.Errorf("%w: %v", ErrInsecureTokenFile, err)
+	}
 	if err != nil {
 		return "", fmt.Errorf("open bootstrap token file: %w", err)
 	}
@@ -198,12 +251,10 @@ func ReadTokenFile(path string) (string, error) {
 		return "", fmt.Errorf("inspect opened bootstrap token file: %w", err)
 	}
 	if !os.SameFile(info, opened) || !opened.Mode().IsRegular() {
-		return "", fmt.Errorf("bootstrap token file changed while opening")
+		return "", fmt.Errorf("%w: file changed while opening", ErrInsecureTokenFile)
 	}
-	if runtime.GOOS != "windows" && opened.Mode().Perm() != 0o600 {
-		if err := file.Chmod(0o600); err != nil {
-			return "", fmt.Errorf("secure bootstrap token file: %w", err)
-		}
+	if err := verifyPrivateTokenFile(file, opened); err != nil {
+		return "", err
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, encodedTokenLength+1))
 	if err != nil {
@@ -225,7 +276,7 @@ func writeTokenFile(path string, contents []byte) error {
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("inspect bootstrap token file: %w", err)
 	}
-	temp, err := os.CreateTemp(parent, ".bootstrap-token-*")
+	temp, err := createPrivateTokenFile(parent)
 	if err != nil {
 		return fmt.Errorf("create temporary bootstrap token: %w", err)
 	}
@@ -237,9 +288,6 @@ func writeTokenFile(path string, contents []byte) error {
 			_ = os.Remove(tempPath)
 		}
 	}()
-	if err := temp.Chmod(0o600); err != nil {
-		return fmt.Errorf("secure temporary bootstrap token: %w", err)
-	}
 	if _, err := temp.Write(contents); err != nil {
 		return fmt.Errorf("write temporary bootstrap token: %w", err)
 	}

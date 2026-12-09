@@ -11,6 +11,8 @@ import (
 	"github.com/k18labs/nucleus/internal/identity"
 )
 
+const platformPasswordProofLifetime = 5 * time.Minute
+
 type platformSessionReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
@@ -21,33 +23,53 @@ func (s *Service) ResolvePlatformScope(ctx context.Context, authenticated Authen
 	if s == nil || s.db == nil {
 		return identity.PlatformScope{}, ErrInvalidCredentials
 	}
-	return s.resolvePlatformScope(ctx, s.db, authenticated)
+	return s.resolvePlatformScope(ctx, s.db, authenticated, 0)
 }
 
-func (s *Service) resolvePlatformScope(ctx context.Context, reader platformSessionReader, authenticated AuthenticatedPrincipal) (identity.PlatformScope, error) {
+func (s *Service) resolvePlatformScope(ctx context.Context, reader platformSessionReader, authenticated AuthenticatedPrincipal, maxPasswordAge time.Duration) (identity.PlatformScope, error) {
 	if authenticated.sessionID == "" || !authenticated.principal.Valid() ||
 		authenticated.principal.Type() != identity.PrincipalOperator || authenticated.projectID != "" {
 		return identity.PlatformScope{}, ErrInvalidCredentials
 	}
 	var role identity.PlatformRole
-	var expiry string
-	err := reader.QueryRowContext(ctx, `SELECT o.platform_role, s.access_expires_at
+	var expiry, createdAt string
+	err := reader.QueryRowContext(ctx, `SELECT o.platform_role, s.access_expires_at, s.created_at
 		FROM sessions AS s JOIN operators AS o ON o.id = s.principal_id
 		WHERE s.id = ? AND s.access_hash = ? AND s.principal_id = ?
 		  AND s.principal_type = 'operator' AND s.project_id IS NULL AND s.revoked_at IS NULL
-		  AND o.status = 'active'`, authenticated.sessionID, authenticated.accessHash[:], authenticated.principal.ID()).Scan(&role, &expiry)
+		  AND o.status = 'active'`, authenticated.sessionID, authenticated.accessHash[:], authenticated.principal.ID()).Scan(&role, &expiry, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return identity.PlatformScope{}, ErrInvalidCredentials
 	}
 	if err != nil {
 		return identity.PlatformScope{}, fmt.Errorf("read platform session and role: %w", err)
 	}
+	now := s.now().UTC()
 	expires, err := time.Parse(authTimeLayout, expiry)
-	if err != nil || !expires.After(s.now().UTC()) {
+	if err != nil || !expires.After(now) {
 		return identity.PlatformScope{}, ErrInvalidCredentials
 	}
 	scope, err := identity.NewPlatformScopeWithRole(authenticated.principal, role)
 	if err != nil {
+		return identity.PlatformScope{}, ErrPlatformAccessDenied
+	}
+	if maxPasswordAge > 0 {
+		// Operator sessions are created only after password verification.
+		// Refresh rotates tokens without updating the session creation time.
+		passwordVerifiedAt, err := time.Parse(authTimeLayout, createdAt)
+		if err != nil || passwordVerifiedAt.After(now) || now.Sub(passwordVerifiedAt) > maxPasswordAge {
+			return identity.PlatformScope{}, ErrRecentPasswordRequired
+		}
+	}
+	return scope, nil
+}
+
+func (s *Service) authorizeOperatorManagement(ctx context.Context, reader platformSessionReader, authenticated AuthenticatedPrincipal) (identity.PlatformScope, error) {
+	scope, err := s.resolvePlatformScope(ctx, reader, authenticated, platformPasswordProofLifetime)
+	if err != nil {
+		return identity.PlatformScope{}, err
+	}
+	if !scope.HasPermission(identity.PlatformPermissionOperatorManage) {
 		return identity.PlatformScope{}, ErrPlatformAccessDenied
 	}
 	return scope, nil
@@ -56,12 +78,11 @@ func (s *Service) resolvePlatformScope(ctx context.Context, reader platformSessi
 // AddOperator creates a platform account and records the actor and target in
 // one transaction. Only a live operator session with management access can add it.
 func (s *Service) AddOperator(ctx context.Context, authenticated AuthenticatedPrincipal, role identity.PlatformRole, email, password string) (identity.Principal, error) {
-	scope, err := s.ResolvePlatformScope(ctx, authenticated)
-	if err != nil {
-		return identity.Principal{}, err
+	if s == nil || s.db == nil {
+		return identity.Principal{}, ErrInvalidCredentials
 	}
-	if !scope.HasPermission(identity.PlatformPermissionOperatorManage) {
-		return identity.Principal{}, ErrPlatformAccessDenied
+	if _, err := s.authorizeOperatorManagement(ctx, s.db, authenticated); err != nil {
+		return identity.Principal{}, err
 	}
 	if !role.Valid() {
 		return identity.Principal{}, fmt.Errorf("platform role must be operator or auditor")
@@ -94,12 +115,9 @@ func (s *Service) AddOperator(ctx context.Context, authenticated AuthenticatedPr
 	if err := lockOperatorWrites(ctx, tx); err != nil {
 		return identity.Principal{}, err
 	}
-	scope, err = s.resolvePlatformScope(ctx, tx, authenticated)
+	scope, err := s.authorizeOperatorManagement(ctx, tx, authenticated)
 	if err != nil {
 		return identity.Principal{}, err
-	}
-	if !scope.HasPermission(identity.PlatformPermissionOperatorManage) {
-		return identity.Principal{}, ErrPlatformAccessDenied
 	}
 	if err := insertOperator(ctx, tx, operatorID, normalized, passwordHash, role, s.now().UTC()); err != nil {
 		return identity.Principal{}, err

@@ -115,7 +115,7 @@ func TestPlatformScopeUsesLiveRoleAndNoImplicitProjectMembership(t *testing.T) {
 	if _, err := service.AddOperator(ctx, auditorAuth, identity.PlatformRoleOperator, "denied@example.test", "a second long test password"); !errors.Is(err, ErrPlatformAccessDenied) {
 		t.Fatalf("auditor add: %v", err)
 	}
-	if err := service.DisableOperator(ctx, auditScope, operator.ID()); !errors.Is(err, ErrPlatformAccessDenied) {
+	if err := service.DisableOperator(ctx, auditorAuth, operator.ID()); !errors.Is(err, ErrPlatformAccessDenied) {
 		t.Fatalf("auditor disable: %v", err)
 	}
 	createTestProject(t, db, "alpha")
@@ -129,7 +129,7 @@ func TestPlatformScopeUsesLiveRoleAndNoImplicitProjectMembership(t *testing.T) {
 	if err != nil || updated.Role() != "auditor" || updated.HasPermission("operator.manage") {
 		t.Fatalf("role change was ignored: %v, %v", updated.Role(), err)
 	}
-	if err := service.DisableOperator(ctx, scope, auditor.ID()); !errors.Is(err, ErrPlatformAccessDenied) {
+	if err := service.DisableOperator(ctx, authenticated, auditor.ID()); !errors.Is(err, ErrPlatformAccessDenied) {
 		t.Fatalf("stale operator scope still disables accounts: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, "UPDATE operators SET status='disabled' WHERE id=?", auditor.ID()); err != nil {

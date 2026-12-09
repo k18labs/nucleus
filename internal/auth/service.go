@@ -31,11 +31,13 @@ const (
 )
 
 var (
-	ErrInvalidCredentials   = errors.New("invalid credentials")
-	ErrInvalidEnrollment    = errors.New("invalid or expired enrollment credential")
-	ErrOperatorNotFound     = errors.New("operator not found")
-	ErrProjectAccessDenied  = errors.New("project access denied")
-	ErrPlatformAccessDenied = errors.New("platform access denied")
+	ErrInvalidCredentials     = errors.New("invalid credentials")
+	ErrInvalidEnrollment      = errors.New("invalid or expired enrollment credential")
+	ErrOperatorNotFound       = errors.New("operator not found")
+	ErrProjectAccessDenied    = errors.New("project access denied")
+	ErrPlatformAccessDenied   = errors.New("platform access denied")
+	ErrRecentPasswordRequired = errors.New("a recent operator password login is required")
+	ErrLastActiveOperator     = errors.New("cannot disable the last active operator")
 )
 
 const dummyPassword = "nucleus dummy account verification password"
@@ -565,9 +567,9 @@ func (s *Service) Revoke(ctx context.Context, rawToken string) error {
 }
 
 // DisableOperator disables one platform operator and revokes every session.
-func (s *Service) DisableOperator(ctx context.Context, scope identity.PlatformScope, operatorID string) error {
-	if s == nil || s.db == nil || !scope.HasPermission(identity.PlatformPermissionOperatorManage) {
-		return ErrPlatformAccessDenied
+func (s *Service) DisableOperator(ctx context.Context, authenticated AuthenticatedPrincipal, operatorID string) error {
+	if s == nil || s.db == nil {
+		return ErrInvalidCredentials
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -577,13 +579,27 @@ func (s *Service) DisableOperator(ctx context.Context, scope identity.PlatformSc
 	if err := lockOperatorWrites(ctx, tx); err != nil {
 		return err
 	}
-	var activeOperator bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM operators WHERE id = ? AND status = 'active' AND platform_role = ?)`,
-		scope.Principal().ID(), identity.PlatformRoleOperator).Scan(&activeOperator); err != nil {
-		return fmt.Errorf("check operator management access: %w", err)
+	scope, err := s.authorizeOperatorManagement(ctx, tx, authenticated)
+	if err != nil {
+		return err
 	}
-	if !activeOperator {
-		return ErrPlatformAccessDenied
+	var role identity.PlatformRole
+	err = tx.QueryRowContext(ctx, `SELECT platform_role FROM operators WHERE id = ? AND status = 'active'`, operatorID).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrOperatorNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("read target operator role: %w", err)
+	}
+	if role == identity.PlatformRoleOperator {
+		var replacement bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM operators WHERE id <> ? AND status = 'active' AND platform_role = ?)`,
+			operatorID, identity.PlatformRoleOperator).Scan(&replacement); err != nil {
+			return fmt.Errorf("check for a remaining active operator: %w", err)
+		}
+		if !replacement {
+			return ErrLastActiveOperator
+		}
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE operators SET status = 'disabled' WHERE id = ? AND status = 'active'`, operatorID)
 	if err != nil {

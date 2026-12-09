@@ -235,11 +235,10 @@ func TestDisableOperatorRevokesAllSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	platformScope, err := service.ResolvePlatformScope(ctx, authenticated)
-	if err != nil {
+	if _, err := service.AddOperator(ctx, authenticated, identity.PlatformRoleOperator, "second@example.test", "a long passphrase for tests"); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.DisableOperator(ctx, platformScope, principal.ID()); err != nil {
+	if err := service.DisableOperator(ctx, authenticated, principal.ID()); err != nil {
 		t.Fatalf("DisableOperator() error = %v", err)
 	}
 	if _, err := service.ValidateAccess(ctx, credentials.AccessToken); !errors.Is(err, ErrInvalidCredentials) {
