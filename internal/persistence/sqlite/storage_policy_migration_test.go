@@ -50,3 +50,17 @@ func TestStoragePolicyUpgradeSeedsWildcardAndPreservesCustomRoles(t *testing.T) 
 		t.Fatalf("migration 0011 checksum %x, want %s", sum, pinned)
 	}
 }
+
+func TestGlobalUploadIDsMigrationChecksum(t *testing.T) {
+	db := openDatabase(t)
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	var sum []byte
+	if err := db.QueryRow("SELECT checksum FROM schema_migrations WHERE version=12").Scan(&sum); err != nil {
+		t.Fatal(err)
+	}
+	if got := hex.EncodeToString(sum); got != "47369ae6a16eb656642084de6f6b49741a5f9075b806c125a418e94e79d21da0" {
+		t.Fatal("migration 0012 checksum", got)
+	}
+}

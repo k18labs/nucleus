@@ -167,3 +167,23 @@ func randomUUID() (string, error) {
 	value[8] = (value[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", value[0:4], value[4:6], value[6:8], value[8:10], value[10:16]), nil
 }
+
+func (r *sqliteRepository) ListIDs(ctx context.Context, afterID string, limit int) ([]string, error) {
+	if r.db == nil || limit < 1 || limit > maxListLimit {
+		return nil, ErrInvalidProject
+	}
+	rows, err := r.db.QueryContext(ctx, "SELECT id FROM projects WHERE id>? ORDER BY id LIMIT ?", afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}

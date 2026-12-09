@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/config"
 	"github.com/k18labs/nucleus/internal/identity"
@@ -19,6 +18,8 @@ import (
 type AuditWriter interface {
 	AppendProject(context.Context, identity.ProjectScope, audit.Metadata) (audit.Event, error)
 }
+
+type streamKey struct{ project, bucket, upload string }
 
 type Service struct {
 	repo     Repository
@@ -32,7 +33,7 @@ type Service struct {
 
 	// Counts active streams even when a reservation expires during a blocked read.
 	mu      sync.Mutex
-	live    map[string]struct{}
+	live    map[streamKey]struct{}
 	streams map[string]int
 }
 
@@ -44,7 +45,7 @@ func NewService(repo Repository, blobs BlobStore, policies policy.Repository, au
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{repo: repo, blobs: blobs, policies: policies, audit: auditWriter, limits: limits, origin: origin, now: time.Now, live: make(map[string]struct{}), streams: make(map[string]int)}
+	s := &Service{repo: repo, blobs: blobs, policies: policies, audit: auditWriter, limits: limits, origin: origin, now: time.Now, live: make(map[streamKey]struct{}), streams: make(map[string]int)}
 	if _, err := rand.Read(s.key[:]); err != nil {
 		return nil, err
 	}
@@ -154,27 +155,27 @@ func (s *Service) CreateUpload(ctx context.Context, scope identity.ProjectScope,
 	return s.repo.ReserveUpload(ctx, scope, bucket, size, m)
 }
 
-func (s *Service) startStream(project, id string) error {
+func (s *Service) startStream(key streamKey) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.live[id]; ok {
+	if _, ok := s.live[key]; ok {
 		return ErrConflict
 	}
-	if s.streams[project] >= s.limits.MaxConcurrentUploads {
+	if s.streams[key.project] >= s.limits.MaxConcurrentUploads {
 		return ErrConcurrentUploads
 	}
-	s.live[id] = struct{}{}
-	s.streams[project]++
+	s.live[key] = struct{}{}
+	s.streams[key.project]++
 	return nil
 }
 
-func (s *Service) endStream(project, id string) {
+func (s *Service) endStream(key streamKey) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.live, id)
-	s.streams[project]--
-	if s.streams[project] == 0 {
-		delete(s.streams, project)
+	delete(s.live, key)
+	s.streams[key.project]--
+	if s.streams[key.project] == 0 {
+		delete(s.streams, key.project)
 	}
 }
 
@@ -182,6 +183,13 @@ func (s *Service) CompleteUpload(ctx context.Context, scope identity.ProjectScop
 	if err := s.authorize(ctx, scope, "object", "object.create", bucket); err != nil {
 		return Object{}, err
 	}
+	// Claim the scoped stream before reading reservation state. A competing
+	// completion must not reuse a reserved snapshot after the winner finishes.
+	keyID := streamKey{scope.ProjectID(), bucket, id}
+	if err := s.startStream(keyID); err != nil {
+		return Object{}, err
+	}
+	defer s.endStream(keyID)
 	u, err := s.repo.GetUpload(ctx, scope, bucket, id, s.now())
 	if err != nil {
 		return Object{}, err
@@ -193,16 +201,13 @@ func (s *Service) CompleteUpload(ctx context.Context, scope identity.ProjectScop
 	default:
 		return Object{}, ErrConflict
 	}
-	if err = s.startStream(scope.ProjectID(), id); err != nil {
-		return Object{}, err
-	}
-	defer s.endStream(scope.ProjectID(), id)
 	var discardStage StagedBlob
 	m, err := metadata(ctx, "object.create", "object")
 	if err != nil {
 		return Object{}, err
 	}
-	var removeID string
+	removePublished := false
+	releaseReservation := true
 	defer func() {
 		if err == nil {
 			return
@@ -212,8 +217,14 @@ func (s *Service) CompleteUpload(ctx context.Context, scope identity.ProjectScop
 		if discardStage != nil {
 			err = errors.Join(err, s.blobs.Discard(cleanup, discardStage))
 		}
-		if removeID != "" {
-			err = errors.Join(err, s.blobs.Remove(cleanup, removeID))
+		if removePublished {
+			if removeErr := s.blobs.Remove(cleanup, id); removeErr != nil {
+				err = errors.Join(err, removeErr)
+				return
+			}
+		}
+		if !releaseReservation {
+			return
 		}
 		release := m
 		release.Action = "upload.release"
@@ -246,20 +257,37 @@ func (s *Service) CompleteUpload(ctx context.Context, scope identity.ProjectScop
 	if err = s.authorize(streamCtx, scope, "object", "object.create", bucket); err != nil {
 		return Object{}, err
 	}
-	blobID, err := uuid.NewRandom()
-	if err != nil {
-		return Object{}, err
-	}
-	if err = s.blobs.Commit(streamCtx, staged, blobID.String()); err != nil {
+	if err = s.blobs.Commit(streamCtx, staged, id); err != nil {
 		var failure *CommitError
-		if !errors.Is(err, ErrConflict) && errors.As(err, &failure) && failure.Published {
-			removeID = blobID.String()
-		}
+		removePublished = !errors.Is(err, ErrConflict) && errors.As(err, &failure) && failure.Published
 		return Object{}, err
 	}
 	discardStage = nil
-	removeID = blobID.String()
-	return s.repo.CompleteUpload(streamCtx, scope, bucket, id, ObjectCompletion{PolicyVersion: b.PolicyVersion, ObjectKey: key, BlobID: removeID, Size: staged.Size(), Digest: staged.Digest(), ContentType: "application/octet-stream"}, m)
+	o, err := s.repo.CompleteUpload(streamCtx, scope, bucket, id, ObjectCompletion{PolicyVersion: b.PolicyVersion, ObjectKey: key, BlobID: id, Size: staged.Size(), Digest: staged.Digest(), ContentType: "application/octet-stream"}, m)
+	if err == nil {
+		return o, nil
+	}
+	// A lost acknowledgement can follow a durable metadata and audit commit.
+	// Only compensate after reading the persisted result on a fresh context.
+	releaseReservation = false
+	resolve, cancelResolve := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelResolve()
+	state, stateErr := s.repo.GetUpload(resolve, scope, bucket, id, s.now())
+	if stateErr != nil {
+		return Object{}, errors.Join(err, stateErr)
+	}
+	switch state.State {
+	case UploadCompleted:
+		committed, lookupErr := s.repo.GetObjectByBlobID(resolve, scope, bucket, id)
+		if lookupErr != nil {
+			return Object{}, errors.Join(err, lookupErr)
+		}
+		return committed, nil
+	case UploadReserved, UploadExpired, UploadReleased:
+		removePublished = true
+		releaseReservation = true
+	}
+	return Object{}, err
 }
 
 func (s *Service) ListObjectsPage(ctx context.Context, scope identity.ProjectScope, bucket, after string, limit int) ([]Object, string, bool, error) {

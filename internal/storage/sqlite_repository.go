@@ -27,13 +27,14 @@ const (
 )
 
 type sqliteRepository struct {
-	db     *sql.DB
-	limits Limits
-	now    func() time.Time
+	db       *sql.DB
+	limits   Limits
+	now      func() time.Time
+	uploadID func() (uuid.UUID, error)
 }
 
 func NewSQLiteRepository(db *sql.DB, limits Limits) Repository {
-	return &sqliteRepository{db: db, limits: limits, now: time.Now}
+	return &sqliteRepository{db: db, limits: limits, now: time.Now, uploadID: uuid.NewRandom}
 }
 
 func (r *sqliteRepository) CreateBucket(ctx context.Context, scope identity.ProjectScope, name string, now time.Time, metadata audit.Metadata) (Bucket, error) {
@@ -168,7 +169,7 @@ func (r *sqliteRepository) ReserveUpload(ctx context.Context, scope identity.Pro
 		limits.MaxConcurrentUploads <= 0 || limits.ReservationTTL <= 0 {
 		return Upload{}, fmt.Errorf("%w: invalid reservation size or limits", ErrInvalid)
 	}
-	id, err := uuid.NewRandom()
+	id, err := r.uploadID()
 	if err != nil {
 		return Upload{}, fmt.Errorf("generate upload ID: %w", err)
 	}
@@ -178,6 +179,15 @@ func (r *sqliteRepository) ReserveUpload(ctx context.Context, scope identity.Pro
 	}
 	defer tx.Rollback()
 
+	// Older completed objects used blob IDs independent of their reservations.
+	// Check that globally unique namespace while holding the SQLite writer lock.
+	var occupied bool
+	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM objects WHERE blob_id=?)", id.String()).Scan(&occupied); err != nil {
+		return Upload{}, err
+	}
+	if occupied {
+		return Upload{}, ErrConflict
+	}
 	// Persist expired states before reassigning capacity.
 	if _, err := tx.ExecContext(ctx, `UPDATE uploads SET state = 'expired'
 		WHERE project_id = ? AND state = 'reserved' AND expires_at <= ?`, scope.ProjectID(), timestamp(now)); err != nil {
@@ -189,6 +199,9 @@ func (r *sqliteRepository) ReserveUpload(ctx context.Context, scope identity.Pro
 		(project_id, bucket_id, id, expected_size, expires_at, state, created_at)
 		VALUES (?, ?, ?, ?, ?, 'reserved', ?) RETURNING `+uploadColumns,
 		scope.ProjectID(), bucketID, id.String(), expectedSize, timestamp(now.Add(limits.ReservationTTL)), timestamp(now)), now)
+	if sqliteErrorCode(err) == sqlite3.SQLITE_CONSTRAINT_UNIQUE || sqliteErrorCode(err) == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY {
+		return Upload{}, ErrConflict
+	}
 	if sqliteErrorCode(err) == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY {
 		return Upload{}, ErrNotFound
 	}
@@ -278,6 +291,9 @@ func (r *sqliteRepository) CompleteUpload(ctx context.Context, scope identity.Pr
 	if completion.Size < 0 || completion.BlobID == "" || !validText(completion.BlobID, 100) ||
 		!validText(completion.ObjectKey, 1024) || !validText(completion.ContentType, 255) {
 		return Object{}, fmt.Errorf("%w: invalid completed blob metadata", ErrInvalid)
+	}
+	if completion.BlobID != uploadID {
+		return Object{}, ErrConflict
 	}
 	id, err := uuid.NewRandom()
 	if err != nil {
@@ -455,10 +471,11 @@ func scanObject(row rowScanner) (Object, error) {
 	return object, err
 }
 
-func scanUpload(row rowScanner, now time.Time) (Upload, error) {
+func scanUpload(row rowScanner, now time.Time, extra ...any) (Upload, error) {
 	var upload Upload
 	var expires, created string
-	if err := row.Scan(&upload.ProjectID, &upload.BucketID, &upload.ID, &upload.ExpectedSize, &expires, &upload.State, &created); err != nil {
+	columns := []any{&upload.ProjectID, &upload.BucketID, &upload.ID, &upload.ExpectedSize, &expires, &upload.State, &created}
+	if err := row.Scan(append(columns, extra...)...); err != nil {
 		return Upload{}, err
 	}
 	var err error
@@ -493,7 +510,17 @@ func queryAll[T any](ctx context.Context, db *sql.DB, scan func(rowScanner) (T, 
 
 func (r *sqliteRepository) commitAudited(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope, metadata audit.Metadata, targetID string) error {
 	metadata.TargetID = targetID
-	if _, err := audit.NewRepository(r.db).AppendProjectTx(ctx, tx, scope, metadata); err != nil {
+	writer := audit.NewRepository(r.db)
+	if scope.Principal().Type() == identity.PrincipalService {
+		if metadata.Action != "upload.recover" || metadata.TargetType != "upload" {
+			return ErrDenied
+		}
+		// An internal recovery has no authenticated operator or user. Its explicit
+		// project, action, and target identify the system transition in the audit log.
+		if _, err := writer.AppendProjectAttemptTx(ctx, tx, scope.ProjectID(), nil, metadata); err != nil {
+			return err
+		}
+	} else if _, err := writer.AppendProjectTx(ctx, tx, scope, metadata); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -521,4 +548,29 @@ func (r *sqliteRepository) ListVisibleBuckets(ctx context.Context, scope identit
 		filter = " NOT IN "
 	}
 	return queryAll(ctx, r.db, scanBucket, `SELECT `+bucketColumns+` FROM buckets WHERE project_id=? AND id>? AND id`+filter+`(SELECT value FROM json_each(?)) ORDER BY id LIMIT ?`, scope.ProjectID(), after, string(ids), limit)
+}
+
+func (r *sqliteRepository) GetObjectByBlobID(ctx context.Context, scope identity.ProjectScope, bucketID, blobID string) (Object, error) {
+	if err := r.checkScope(scope); err != nil {
+		return Object{}, err
+	}
+	o, err := scanObject(r.db.QueryRowContext(ctx, `SELECT `+objectColumns+` FROM objects WHERE project_id=? AND bucket_id=? AND blob_id=? AND status='ready'`, scope.ProjectID(), bucketID, blobID))
+	return o, lookupError("resolve published object", err)
+}
+func (r *sqliteRepository) ListRecoverableUploads(ctx context.Context, scope identity.ProjectScope, afterID string, limit int) ([]Upload, error) {
+	if err := r.checkScope(scope); err != nil {
+		return nil, err
+	}
+	if err := checkListLimit(limit); err != nil {
+		return nil, err
+	}
+	now := r.now()
+	scan := func(row rowScanner) (Upload, error) {
+		var referenced bool
+		u, err := scanUpload(row, now, &referenced)
+		u.hasReadyBlob = referenced
+		return u, err
+	}
+	return queryAll(ctx, r.db, scan, `SELECT `+uploadColumns+`,EXISTS(SELECT 1 FROM objects WHERE blob_id=uploads.id)
+ FROM uploads WHERE project_id=? AND id>? AND state <> 'completed' ORDER BY id LIMIT ?`, scope.ProjectID(), afterID, limit)
 }

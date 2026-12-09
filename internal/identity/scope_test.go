@@ -37,3 +37,16 @@ func TestProjectScopeAndPlatformScopeRejectInvalidPrincipals(t *testing.T) {
 		t.Fatal("NewPlatformScope accepted a project user")
 	}
 }
+
+func TestRecoveryScopeCannotBeIssuedByCredentialConstructor(t *testing.T) {
+	if _, err := NewPrincipal("storage-recovery", PrincipalService); err == nil {
+		t.Fatal("credential accepted service principal")
+	}
+	scope, err := NewStorageRecoveryScope("one")
+	if err != nil || !scope.Valid() || scope.ProjectID() != "one" || scope.Principal().Type() != PrincipalService || scope.HasPermission("object.read") {
+		t.Fatal(scope, err)
+	}
+	if _, err = NewPlatformScope(scope.Principal()); err == nil {
+		t.Fatal("service principal acquired platform scope")
+	}
+}

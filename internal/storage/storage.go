@@ -73,6 +73,9 @@ const (
 )
 
 type Upload struct {
+	// Historical blob IDs could overlap an unrelated reservation. Recovery must
+	// preserve bytes referenced by ready metadata anywhere in the installation.
+	hasReadyBlob bool
 	ProjectID    string
 	BucketID     string
 	ID           string
@@ -105,11 +108,13 @@ type Repository interface {
 	GetBucket(ctx context.Context, scope identity.ProjectScope, bucketID string) (Bucket, error)
 	ListBuckets(ctx context.Context, scope identity.ProjectScope, afterID string, limit int) ([]Bucket, error)
 
+	GetObjectByBlobID(ctx context.Context, scope identity.ProjectScope, bucketID, blobID string) (Object, error)
 	GetObject(ctx context.Context, scope identity.ProjectScope, bucketID, objectID string) (Object, error)
 	ListObjects(ctx context.Context, scope identity.ProjectScope, bucketID, afterID string, limit int) ([]Object, error)
 	DeleteObject(ctx context.Context, scope identity.ProjectScope, bucketID, objectID string, metadata audit.Metadata) (Object, error)
 
 	ReserveUpload(ctx context.Context, scope identity.ProjectScope, bucketID string, expectedSize int64, metadata audit.Metadata) (Upload, error)
+	ListRecoverableUploads(ctx context.Context, scope identity.ProjectScope, afterID string, limit int) ([]Upload, error)
 	GetUpload(ctx context.Context, scope identity.ProjectScope, bucketID, uploadID string, now time.Time) (Upload, error)
 	CompleteUpload(ctx context.Context, scope identity.ProjectScope, bucketID, uploadID string, object ObjectCompletion, metadata audit.Metadata) (Object, error)
 	ReleaseUpload(ctx context.Context, scope identity.ProjectScope, bucketID, uploadID string, now time.Time, metadata audit.Metadata) (Upload, error)

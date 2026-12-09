@@ -226,6 +226,10 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	if err != nil {
 		return nil, err
 	}
+	catalog := projects.NewSQLiteRepository(db)
+	if err := recoverUploads(ctx, catalog, files); err != nil {
+		return nil, fmt.Errorf("recover storage uploads: %w", err)
+	}
 	passwords, err := auth.NewDefaultPasswordManager(2)
 	if err != nil {
 		return nil, err
@@ -262,7 +266,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		grpcListener: grpcListener,
 		grpcServer:   grpcServer,
 		db:           db,
-		projects:     projects.NewSQLiteRepository(db),
+		projects:     catalog,
 		lock:         lock,
 		logger:       logger,
 	}

@@ -111,3 +111,30 @@ func newRepository(t *testing.T) projects.Repository {
 	}
 	return projects.NewSQLiteRepository(db)
 }
+
+func TestRecoveryCatalogPaginatesIDs(t *testing.T) {
+	ctx := t.Context()
+	db, err := nucleussqlite.Open(ctx, filepath.Join(t.TempDir(), "files.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := nucleussqlite.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO projects VALUES ('b','b','B','active','later'),('a','a','A','active','later'),('c','c','C','active','earlier')"); err != nil {
+		t.Fatal(err)
+	}
+	repo := projects.NewSQLiteRepository(db)
+	first, err := repo.ListIDs(ctx, "", 2)
+	if err != nil || len(first) != 2 || first[0] != "a" || first[1] != "b" {
+		t.Fatal(first, err)
+	}
+	last, err := repo.ListIDs(ctx, first[1], 2)
+	if err != nil || len(last) != 1 || last[0] != "c" {
+		t.Fatal(last, err)
+	}
+	if _, err = repo.ListIDs(ctx, "", 101); err == nil {
+		t.Fatal("unbounded page")
+	}
+}

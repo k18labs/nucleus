@@ -9,10 +9,11 @@ type PrincipalType string
 const (
 	PrincipalOperator PrincipalType = "operator"
 	PrincipalUser     PrincipalType = "user"
+	PrincipalService  PrincipalType = "service"
 )
 
-// Principal identifies an authenticated installation operator or project
-// user. Construct principals only after credential and account-state checks.
+// Principal identifies an authenticated operator or project user, or an
+// internal service performing trusted project maintenance.
 type Principal struct {
 	id    string
 	type_ PrincipalType
@@ -31,7 +32,7 @@ func NewPrincipal(id string, principalType PrincipalType) (Principal, error) {
 func (p Principal) ID() string          { return p.id }
 func (p Principal) Type() PrincipalType { return p.type_ }
 func (p Principal) Valid() bool {
-	return p.id != "" && (p.type_ == PrincipalOperator || p.type_ == PrincipalUser)
+	return p.id != "" && (p.type_ == PrincipalOperator || p.type_ == PrincipalUser || p.type_ == PrincipalService)
 }
 
 // ProjectScope carries the authenticated principal and the membership role
@@ -41,6 +42,12 @@ type ProjectScope struct {
 	projectID   string
 	roleIDs     []string
 	permissions map[string]struct{}
+}
+
+// NewStorageRecoveryScope creates a trusted internal principal with no user
+// permissions. Credential parsing through NewPrincipal cannot create it.
+func NewStorageRecoveryScope(projectID string) (ProjectScope, error) {
+	return NewProjectScope(Principal{id: "storage-recovery", type_: PrincipalService}, projectID, "storage-recovery", nil)
 }
 
 // NewProjectScope should be called only after checking that principal is
