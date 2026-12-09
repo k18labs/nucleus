@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { chromium } from "@playwright/test";
+import { createNodeClient, MemoryTokenProvider } from "../dist/node.js";
+import { LosslessNumber } from "../dist/index.js";
+
+const origin = process.env.NUCLEUS_SDK_TEST_ORIGIN;
+const email = "reader@example.test",
+  password = "a long test password";
+const tokens = new MemoryTokenProvider();
+const node = createNodeClient({ origin, projectId: "alpha", tokens });
+await node.login(email, password);
+assert.equal((await node.me()).principal_id, "reader");
+assert.deepEqual(
+  (await node.listProjects()).items.map((p) => p.id),
+  ["alpha"],
+);
+const collection = await node.createCollection("SDK ledger", {
+  fields: {
+    count: { type: "integer" },
+    amount: { type: "decimal", precision: 24, scale: 10 },
+  },
+});
+const min = await node.createRecord(collection.id, {
+  count: -9223372036854775808n,
+  amount: new LosslessNumber("12345678901234.1234567890"),
+});
+const max = await node.createRecord(collection.id, {
+  count: 9223372036854775807n,
+  amount: new LosslessNumber("0.0000000001"),
+});
+assert.equal(min.data.amount.toString(), "12345678901234.1234567890");
+assert.equal(max.data.count.toString(), "9223372036854775807");
+const ids = [];
+for await (const r of node.records(collection.id, { limit: 1 })) ids.push(r.id);
+assert.equal(new Set(ids).size, 2);
+const page = await node.listRecords(collection.id, {
+  filter: {
+    op: "eq",
+    field: "record.count",
+    value: { kind: "integer", integer: 9223372036854775807n },
+  },
+});
+assert.deepEqual(
+  page.items.map((r) => r.id),
+  [max.id],
+);
+const browser = await chromium.launch();
+try {
+  const context = await browser.newContext();
+  const tab = await context.newPage();
+  await tab.goto(origin + "/sdk-test/index");
+  const data = await tab.evaluate(
+    async ({ email, password, id, recordId }) => {
+      const { createBrowserClient } = await import("/sdk-test/dist/browser.js");
+      const client = createBrowserClient({ projectId: "alpha" });
+      if (await client.restore())
+        throw new Error("Expected signed-out browser");
+      await client.login(email, password);
+      const identity = await client.me();
+      const row = await client.getRecord(id, recordId);
+      const updated = await client.updateRecord(id, row.id, row.version, {
+        amount: row.data.amount,
+        count: row.data.count,
+      });
+      const current = createBrowserClient({ projectId: "alpha" });
+      if (!(await current.restore()))
+        throw new Error("Failed browser session restoration");
+      await current.stepUp(password);
+      await current.deleteRecord(id, row.id, updated.version);
+      await current.logout();
+      if (await client.restore()) throw new Error("Session was not revoked");
+      return {
+        project: identity.project_id,
+        amount: updated.data.amount.toString(),
+        count: updated.data.count.toString(),
+      };
+    },
+    { email, password, id: collection.id, recordId: min.id },
+  );
+  assert.deepEqual(data, {
+    project: "alpha",
+    amount: "12345678901234.1234567890",
+    count: "-9223372036854775808",
+  });
+} finally {
+  await browser.close();
+}
+await assert.rejects(
+  node.getRecord(collection.id, min.id),
+  (e) => e.status === 404 && Boolean(e.requestId),
+);
+await node.logout();
+assert.equal(tokens.read(origin + "/v1/projects/alpha/auth"), null);
+console.log(
+  "Real Node and Chromium SDK auth, project discovery, lossless CRUD, filters, conditional writes and pagination passed.",
+);

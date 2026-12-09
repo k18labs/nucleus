@@ -3,11 +3,17 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "console"
+    "console",
+    "sdk/typescript"
   ],
   "scripts": {
     "build:console": "npm run build -w @k18labs/nucleus-console",
-    "test:console": "node console/tests/browser.mjs"
+    "test:console": "node console/tests/browser.mjs",
+    "build:sdk": "npm run build -w @k18labs/nucleus",
+    "test:sdk": "npm test -w @k18labs/nucleus",
+    "generate:sdk": "npm run generate -w @k18labs/nucleus",
+    "test:sdk-consumer": "node sdk/typescript/test/pack.mjs",
+    "test:sdk-live": "npm run build:sdk && node sdk/typescript/test/live-runner.mjs"
   },
   "engines": {
     "node": ">=24.0.0"

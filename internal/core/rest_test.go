@@ -31,7 +31,15 @@ func newRESTFixture(t *testing.T) *restFixture {
 
 func newRESTFixtureWith(t *testing.T, logger *slog.Logger, now func() time.Time) *restFixture {
 	t.Helper()
+	return newRESTFixtureAt(t, logger, now, "")
+}
+
+func newRESTFixtureAt(t *testing.T, logger *slog.Logger, now func() time.Time, origin string) *restFixture {
+	t.Helper()
 	cfg := testConfig(t)
+	if origin != "" {
+		cfg.Server.PublicURL = origin
+	}
 	cfg.Limits.RequestBytes = 1024
 	app, err := start(context.Background(), cfg, logger, gateway.NewCredentialLimiter(now))
 	if err != nil {

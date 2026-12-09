@@ -1,0 +1,2691 @@
+// Generated from api/openapi.yaml. Run npm run generate:sdk.
+export interface paths {
+    "/health/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Liveness probe */
+        get: operations["getLiveness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/health/ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Readiness probe */
+        get: operations["getReadiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Authenticate a verified project user */
+        post: operations["login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/auth/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rotate a project refresh credential */
+        post: operations["refresh"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke the current session */
+        post: operations["logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/auth/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the current project identity */
+        get: operations["getMe"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/collections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List authorized collections */
+        get: operations["listCollections"];
+        put?: never;
+        /** Create a collection */
+        post: operations["createCollection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/collections/{id}/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List authorized records */
+        get: operations["listRecords"];
+        put?: never;
+        /** Create a record */
+        post: operations["createRecord"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/collections/{id}/records/{record_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a record */
+        get: operations["getRecord"];
+        put?: never;
+        post?: never;
+        /** Delete a record */
+        delete: operations["deleteRecord"];
+        options?: never;
+        head?: never;
+        /** Update a record */
+        patch: operations["updateRecord"];
+        trace?: never;
+    };
+    "/v1/auth/operator/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["operatorLogin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/operator/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["operatorRefresh"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/operator/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["operatorGetMe"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/operator/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["operatorLogout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/operator/step-up": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["operatorStepUp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/auth/step-up": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["userStepUp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/browser/csrf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getBrowserCSRF"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/browser/operator/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Supply a pre-authentication login cookie, or a stale session cookie pair, and its matching CSRF header. A current renewable session must sign out first. */
+        post: operations["browserOperatorLogin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/browser/operator/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["browserOperatorRefresh"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/browser/operator/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["browserOperatorLogout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/browser/operator/step-up": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["browserOperatorStepUp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/auth/browser/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Supply a pre-authentication login cookie, or a stale session cookie pair, and its matching CSRF header. A current renewable session must sign out first. */
+        post: operations["browserUserLogin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/auth/browser/session/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["browserUserRefresh"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/auth/browser/session/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["browserUserLogout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/auth/browser/session/step-up": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["browserUserStepUp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listProjects"];
+        put?: never;
+        post: operations["createProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/adopt-starter": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["adoptStarter"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listUsers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/invitations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["inviteUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/auth/invitations/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["completeInvitation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/users/{user_id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["disableUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/memberships": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listMemberships"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/memberships/grant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["grantRole"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/memberships/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["revokeRole"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listSessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/sessions/{session_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["revokeSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/collections/{id}/policies/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listPolicies"];
+        put: operations["replacePolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/collections/{id}/policies/{action}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["previewPolicy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listProjectAudit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listPlatformAudit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+}
+export type webhooks = Record<string, never>;
+export interface components {
+    schemas: {
+        Error: {
+            /** @enum {string} */
+            code: "INVALID_ARGUMENT" | "UNAUTHENTICATED" | "PERMISSION_DENIED" | "STEP_UP_REQUIRED" | "NOT_FOUND" | "ABORTED" | "RESOURCE_EXHAUSTED" | "UNAVAILABLE";
+            message: string;
+            /** Format: uuid */
+            request_id: string;
+        };
+        Login: {
+            email: string;
+            password: string;
+        };
+        Refresh: {
+            refresh_token: string;
+        };
+        Credentials: {
+            access_token: string;
+            refresh_token: string;
+            /** Format: date-time */
+            access_expires_at: string;
+            /** Format: date-time */
+            refresh_expires_at: string;
+            /** @constant */
+            token_type: "Bearer";
+        };
+        Identity: {
+            principal_id: string;
+            /** @enum {string} */
+            principal_type: "operator" | "user";
+            project_id: string;
+            role_ids: string[];
+        };
+        Field: {
+            /** @enum {string} */
+            type: "string" | "integer" | "decimal" | "boolean" | "timestamp" | "uuid" | "json" | "reference";
+            required?: boolean;
+            nullable?: boolean;
+            default?: unknown;
+            precision?: number;
+            scale?: number;
+            reference_collection?: string;
+            min_length?: number;
+            max_length?: number;
+            minimum?: unknown;
+            maximum?: unknown;
+            enum?: unknown[];
+        };
+        Index: {
+            name: string;
+            fields: string[];
+            /** @description SQLite stores this declaration as metadata and does not enforce uniqueness for record values. */
+            unique?: boolean;
+        };
+        /** @description Maximum 32768 UTF-8 bytes. The service validates field-specific constraints and index definitions. */
+        CollectionSchema: {
+            fields: {
+                [key: string]: components["schemas"]["Field"];
+            };
+            indexes?: components["schemas"]["Index"][];
+        };
+        CreateCollection: {
+            /** @description Trimmed Unicode collection name without NUL characters. */
+            name: string;
+            schema: components["schemas"]["CollectionSchema"];
+        };
+        Collection: {
+            id: string;
+            project_id: string;
+            name: string;
+            schema: components["schemas"]["CollectionSchema"];
+            schema_version: number;
+            /** Format: date-time */
+            created_at: string;
+        };
+        RecordData: {
+            data: {
+                [key: string]: unknown;
+            };
+        };
+        Record: {
+            id: string;
+            project_id: string;
+            collection_id: string;
+            data: {
+                [key: string]: unknown;
+            };
+            version: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        CollectionPage: {
+            items: components["schemas"]["Collection"][];
+            next_cursor: string | null;
+        };
+        RecordPage: {
+            items: components["schemas"]["Record"][];
+            next_cursor: string | null;
+        };
+        FilterValue: components["schemas"]["FilterString"] | components["schemas"]["FilterInteger"] | components["schemas"]["FilterBoolean"];
+        FilterString: {
+            /** @constant */
+            kind: "string";
+            /**
+             * Format: nucleus-filter-string
+             * @description At most 1024 UTF-8 bytes after JSON decoding. Multibyte characters count toward the byte limit.
+             */
+            string: string;
+        };
+        FilterInteger: {
+            /** @constant */
+            kind: "integer";
+            /** Format: int64 */
+            integer: number;
+        };
+        FilterBoolean: {
+            /** @constant */
+            kind: "boolean";
+            boolean: boolean;
+        };
+        FilterField: string;
+        /** @description At most 64 nodes, depth 8 and 16384 UTF-8 bytes. Fields must be declared and filterable in this collection. Comparison and membership operands must match the field's scalar type. Timestamp fields accept RFC3339 string literals and compare instants. Other ordered comparisons accept strings or integers. */
+        Filter: {
+            /** @enum {unknown} */
+            op: "true" | "false";
+        } | {
+            /** @enum {unknown} */
+            op: "and" | "or";
+            children: components["schemas"]["Filter"][];
+        } | {
+            /** @constant */
+            op: "not";
+            children: components["schemas"]["Filter"][];
+        } | ({
+            /** @enum {unknown} */
+            op: "eq" | "neq" | "gt" | "gte" | "lt" | "lte";
+            field: components["schemas"]["FilterField"];
+            value?: components["schemas"]["FilterValue"];
+            compare_field?: components["schemas"]["FilterField"];
+        } & (unknown | unknown)) | {
+            /** @constant */
+            op: "in";
+            field: components["schemas"]["FilterField"];
+            values: unknown[] & (unknown | unknown | unknown);
+        };
+        PasswordProof: {
+            password: string;
+        };
+        SessionCSRF: {
+            csrf_token: string;
+            session_id?: string;
+            project_id?: string;
+            access_current: boolean;
+            recent_password: boolean;
+        };
+        BrowserSession: {
+            session_id: string;
+            csrf_token: string;
+            /** Format: date-time */
+            access_expires_at: string;
+            /** Format: date-time */
+            refresh_expires_at: string;
+        };
+        OperatorIdentity: {
+            /** @constant */
+            principal_type: "operator";
+            principal_id: string;
+            /** @enum {unknown} */
+            platform_role: "operator" | "auditor";
+        };
+        NewProject: {
+            name: string;
+            slug: string;
+        };
+        ProjectInfo: {
+            id: string;
+            name: string;
+            slug: string;
+            status: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        ProjectPage: {
+            items: components["schemas"]["ProjectInfo"][];
+            next_cursor: string | null;
+        };
+        ProjectUser: {
+            id: string;
+            email: string;
+            status: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            verified_at: string | null;
+        };
+        UserPage: {
+            items: components["schemas"]["ProjectUser"][];
+            next_cursor: string | null;
+        };
+        InviteUser: {
+            email: string;
+        };
+        Invitation: {
+            user_id: string;
+            /** Format: uri */
+            verification_url: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        CompleteInvitation: {
+            token: string;
+            password: string;
+        };
+        RoleChange: {
+            principal_type: string;
+            principal_id: string;
+            role_name: string;
+        };
+        Membership: {
+            principal_type: string;
+            principal_id: string;
+            role_name: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        MembershipPage: {
+            items: components["schemas"]["Membership"][];
+            next_cursor: string | null;
+        };
+        ProjectSession: {
+            id: string;
+            user_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            access_expires_at: string;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: date-time */
+            revoked_at: string | null;
+        };
+        SessionPage: {
+            items: components["schemas"]["ProjectSession"][];
+            next_cursor: string | null;
+        };
+        PolicyRule: {
+            /** @enum {unknown} */
+            effect: "allow" | "deny";
+            expression: {
+                op: string;
+            };
+        };
+        InheritedPolicyRule: {
+            /** @enum {unknown} */
+            effect: "allow" | "deny";
+            expression: {
+                op: string;
+            };
+            /** @enum {unknown} */
+            scope: "project" | "record";
+            resource_id?: string;
+            version: number;
+        };
+        PolicySet: {
+            /** @enum {unknown} */
+            action: "record.read" | "record.write" | "record.delete";
+            version: number;
+            rules: components["schemas"]["PolicyRule"][];
+            inherited_rules?: components["schemas"]["InheritedPolicyRule"][];
+        };
+        ReplacePolicy: {
+            expected_version: number;
+            rules: components["schemas"]["PolicyRule"][];
+        };
+        PolicySample: {
+            expression: {
+                op: string;
+            };
+            sample_data: Record<string, never>;
+        };
+        PolicyPreview: {
+            matches: boolean;
+        };
+        AuditEvent: {
+            id: string;
+            project_id?: string;
+            actor_type?: string;
+            actor_id?: string;
+            action: string;
+            target_type: string;
+            target_id: string;
+            outcome: string;
+            request_id: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        AuditPage: {
+            items: components["schemas"]["AuditEvent"][];
+            next_cursor: string | null;
+        };
+    };
+    responses: {
+        /** @description INVALID_ARGUMENT. Malformed input, cursor, precondition or filter. */
+        BadRequest: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description UNAUTHENTICATED. Credentials are absent or invalid. */
+        Unauthenticated: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description PERMISSION_DENIED. The operation is denied by policy. */
+        Denied: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description NOT_FOUND. Resource is absent or concealed. */
+        NotFound: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description ABORTED. A uniqueness or referential constraint prevents the operation. */
+        Conflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description ABORTED. The record version has changed. */
+        Stale: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description RESOURCE_EXHAUSTED. Body exceeds limits.request_bytes. */
+        TooLarge: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description RESOURCE_EXHAUSTED. Login or refresh attempt limit, or tracked source limit reached. */
+        Limited: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description UNAVAILABLE. Service or dependency is unavailable. */
+        Unavailable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+    };
+    parameters: {
+        /** @description When using browser cookies this optional header restricts the response to that current session. */
+        BrowserSessionID: string;
+        /** @description Required for cookie mutations. */
+        BrowserOrigin: string;
+        /** @description Required for cookie mutations. */
+        BrowserCSRF: string;
+        /** @description Opaque project identifier. */
+        Project: string;
+        /** @description Opaque collection identifier. */
+        Collection: string;
+        /** @description Opaque record identifier. */
+        Record: string;
+        /** @description Maximum items requested. Values above 200 are capped at 200. */
+        Limit: number;
+        /** @description Encrypted and authenticated continuation bound to this project, principal, path, filter and effective limit. Expires after 15 minutes and on restart. */
+        Cursor: string;
+        /** @description Unpadded base64url encoding of a UTF-8 Filter expression, at most 16384 decoded bytes. */
+        Filter: string;
+        /** @description One quoted positive signed 64-bit version of the record. */
+        IfMatch: string;
+    };
+    requestBodies: never;
+    headers: never;
+    pathItems: never;
+}
+export type $defs = Record<string, never>;
+export interface operations {
+    getLiveness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Healthy. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+        };
+    };
+    getReadiness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Healthy. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description Unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+        };
+    };
+    login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["Project"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Login"];
+            };
+        };
+        responses: {
+            /** @description Authenticate a verified project user */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Credentials"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    refresh: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["Project"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Refresh"];
+            };
+        };
+        responses: {
+            /** @description Rotate a project refresh credential */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Credentials"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    logout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["Project"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoke the current session */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["TooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getMe: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+            };
+            path: {
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["Project"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read the current project identity */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Identity"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["TooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listCollections: {
+        parameters: {
+            query?: {
+                /** @description Maximum items requested. Values above 200 are capped at 200. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Encrypted and authenticated continuation bound to this project, principal, path, filter and effective limit. Expires after 15 minutes and on restart. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+            };
+            path: {
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["Project"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List authorized collections */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CollectionPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["TooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createCollection: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required for cookie mutations. */
+                Origin?: components["parameters"]["BrowserOrigin"];
+                /** @description Required for cookie mutations. */
+                "X-Nucleus-CSRF"?: components["parameters"]["BrowserCSRF"];
+            };
+            path: {
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["Project"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCollection"];
+            };
+        };
+        responses: {
+            /** @description Create a collection */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Collection"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listRecords: {
+        parameters: {
+            query?: {
+                /** @description Maximum items requested. Values above 200 are capped at 200. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Encrypted and authenticated continuation bound to this project, principal, path, filter and effective limit. Expires after 15 minutes and on restart. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Unpadded base64url encoding of a UTF-8 Filter expression, at most 16384 decoded bytes. */
+                filter?: components["parameters"]["Filter"];
+            };
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+            };
+            path: {
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["Project"];
+                /** @description Opaque collection identifier. */
+                id: components["parameters"]["Collection"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List authorized records */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["TooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createRecord: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required for cookie mutations. */
+                Origin?: components["parameters"]["BrowserOrigin"];
+                /** @description Required for cookie mutations. */
+                "X-Nucleus-CSRF"?: components["parameters"]["BrowserCSRF"];
+            };
+            path: {
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["Project"];
+                /** @description Opaque collection identifier. */
+                id: components["parameters"]["Collection"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordData"];
+            };
+        };
+        responses: {
+            /** @description Create a record */
+            201: {
+                headers: {
+                    /** @description Current quoted record version. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Record"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getRecord: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+            };
+            path: {
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["Project"];
+                /** @description Opaque collection identifier. */
+                id: components["parameters"]["Collection"];
+                /** @description Opaque record identifier. */
+                record_id: components["parameters"]["Record"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read a record */
+            200: {
+                headers: {
+                    /** @description Current quoted record version. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Record"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["TooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteRecord: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required for cookie mutations. */
+                Origin?: components["parameters"]["BrowserOrigin"];
+                /** @description Required for cookie mutations. */
+                "X-Nucleus-CSRF"?: components["parameters"]["BrowserCSRF"];
+                /** @description One quoted positive signed 64-bit version of the record. */
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path: {
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["Project"];
+                /** @description Opaque collection identifier. */
+                id: components["parameters"]["Collection"];
+                /** @description Opaque record identifier. */
+                record_id: components["parameters"]["Record"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delete a record */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateRecord: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required for cookie mutations. */
+                Origin?: components["parameters"]["BrowserOrigin"];
+                /** @description Required for cookie mutations. */
+                "X-Nucleus-CSRF"?: components["parameters"]["BrowserCSRF"];
+                /** @description One quoted positive signed 64-bit version of the record. */
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path: {
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["Project"];
+                /** @description Opaque collection identifier. */
+                id: components["parameters"]["Collection"];
+                /** @description Opaque record identifier. */
+                record_id: components["parameters"]["Record"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordData"];
+            };
+        };
+        responses: {
+            /** @description Update a record */
+            200: {
+                headers: {
+                    /** @description Current quoted record version. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Record"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    operatorLogin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Login"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Credentials"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    operatorRefresh: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Refresh"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Credentials"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    operatorGetMe: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorIdentity"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    operatorLogout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    operatorStepUp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordProof"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    userStepUp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordProof"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getBrowserCSRF: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionCSRF"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    browserOperatorLogin: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Required when using browser cookies. */
+                Origin: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Login"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserSession"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    browserOperatorRefresh: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Required when using browser cookies. */
+                Origin: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserSession"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    browserOperatorLogout: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Required when using browser cookies. */
+                Origin: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    browserOperatorStepUp: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required when using browser cookies. */
+                Origin: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordProof"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    browserUserLogin: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Required when using browser cookies. */
+                Origin: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF": string;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Login"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserSession"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    browserUserRefresh: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Required when using browser cookies. */
+                Origin: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF": string;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserSession"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    browserUserLogout: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Required when using browser cookies. */
+                Origin: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF": string;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    browserUserStepUp: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required when using browser cookies. */
+                Origin: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF": string;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordProof"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listProjects: {
+        parameters: {
+            query?: {
+                /** @description Maximum items requested. Values above 200 are capped at 200. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Encrypted and authenticated continuation bound to this project, principal, path, filter and effective limit. Expires after 15 minutes and on restart. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createProject: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required when using browser cookies. */
+                Origin?: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewProject"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectInfo"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    adoptStarter: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required when using browser cookies. */
+                Origin?: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF"?: string;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectInfo"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listUsers: {
+        parameters: {
+            query?: {
+                /** @description Maximum items requested. Values above 200 are capped at 200. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Encrypted and authenticated continuation bound to this project, principal, path, filter and effective limit. Expires after 15 minutes and on restart. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    inviteUser: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required when using browser cookies. */
+                Origin?: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF"?: string;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InviteUser"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Invitation"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    completeInvitation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompleteInvitation"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    disableUser: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required when using browser cookies. */
+                Origin?: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF"?: string;
+            };
+            path: {
+                project_id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listMemberships: {
+        parameters: {
+            query?: {
+                /** @description Maximum items requested. Values above 200 are capped at 200. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Encrypted and authenticated continuation bound to this project, principal, path, filter and effective limit. Expires after 15 minutes and on restart. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MembershipPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    grantRole: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required when using browser cookies. */
+                Origin?: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF"?: string;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleChange"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    revokeRole: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required when using browser cookies. */
+                Origin?: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF"?: string;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleChange"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listSessions: {
+        parameters: {
+            query?: {
+                /** @description Maximum items requested. Values above 200 are capped at 200. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Encrypted and authenticated continuation bound to this project, principal, path, filter and effective limit. Expires after 15 minutes and on restart. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    revokeSession: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required when using browser cookies. */
+                Origin?: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF"?: string;
+            };
+            path: {
+                project_id: string;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPolicies: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+            };
+            path: {
+                project_id: string;
+                id: string;
+                action: "record.read" | "record.write" | "record.delete";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicySet"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    replacePolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required when using browser cookies. */
+                Origin?: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF"?: string;
+            };
+            path: {
+                project_id: string;
+                id: string;
+                action: "record.read" | "record.write" | "record.delete";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplacePolicy"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicySet"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    previewPolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required when using browser cookies. */
+                Origin?: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF"?: string;
+            };
+            path: {
+                project_id: string;
+                id: string;
+                action: "record.read" | "record.write" | "record.delete";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PolicySample"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyPreview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listProjectAudit: {
+        parameters: {
+            query?: {
+                /** @description Maximum items requested. Values above 200 are capped at 200. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Encrypted and authenticated continuation bound to this project, principal, path, filter and effective limit. Expires after 15 minutes and on restart. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPlatformAudit: {
+        parameters: {
+            query?: {
+                /** @description Maximum items requested. Values above 200 are capped at 200. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Encrypted and authenticated continuation bound to this project, principal, path, filter and effective limit. Expires after 15 minutes and on restart. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["Stale"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+}

@@ -71,7 +71,7 @@ audit event with the schema or rolls both back. Audit rows have append-only appl
 and SQL controls, subject to host administrator access. Registration stays
 disabled until a verification delivery adapter exists. Operator MFA, production
 backup/restore, audit retention, per-project quotas and independent production
-security assessment remain outstanding. The embedded browser console is available on the development branch. The full TypeScript SDK is pending. Object storage, realtime, queues,
+security assessment remain outstanding. The embedded browser console is available on the development branch. The project-user TypeScript SDK uses same-origin cookies in browsers and an explicit per-account token provider in Node. Object storage, realtime, queues,
 secrets, functions, PostgreSQL and S3 are later milestones.
 
 See the [scope and persistence decisions](docs/adr/0005-standalone-database-api.md)
