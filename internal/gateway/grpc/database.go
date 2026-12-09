@@ -59,6 +59,9 @@ func (s *service) ListCollections(ctx context.Context, r *v1.ListCollectionsRequ
 	}
 	out := &v1.ListCollectionsResponse{NextCursor: next}
 	for _, item := range items {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		entry, err := collectionResponse(item, nil)
 		if err != nil {
 			return nil, err
@@ -85,6 +88,9 @@ func (s *service) ListRecords(ctx context.Context, r *v1.ListRecordsRequest) (*v
 	}
 	out := &v1.ListRecordsResponse{NextCursor: next}
 	for _, item := range items {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		entry, err := recordResponse(item, nil)
 		if err != nil {
 			return nil, err

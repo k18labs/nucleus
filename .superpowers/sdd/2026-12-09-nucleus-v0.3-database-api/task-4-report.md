@@ -138,3 +138,77 @@ F77D74C9844C9A7859B5C12D521ACD33208C20956A257C112D67FB04D6C784B3  database_grpc.
 The parity matrix exercises all seven database operations through the generated gRPC contract and REST routes. It checks missing authentication, concealed projects, role and policy denial, successful operations, stale mutations and immediate membership revocation. Foreign collection and record IDs are tested under an authorized local project. Further generated-client tests cover credential rotation, logout, strict JSON, precise 64-bit data and cross-transport continuation of a filtered list. The wire tests cover request size, duplicate authorization metadata and a shared login budget.
 
 HTTP/2 framing, oversize messages and decoding failures can end before unary dispatch, so those failures may lack the application request ID. Clients expecting multi-megabyte list responses can select a smaller page or set the client's receive-size limit. Later SDKs still need a page-size and response-budget default. The milestone-wide independent review and conformance gate belong to Task 5.
+
+## Review fix round 1 — server-owned gRPC deadlines
+
+The reviewer found that the unary guard could accept a successful handler result after its private deadline had elapsed. The client and the log both saw OK while the transport context remained live. The two database list handlers could also continue serializing rows after expiry.
+
+The guard in `internal/gateway/grpc/server.go` now checks its child context before returning a successful handler result. A canceled or expired call discards that result. The outer observer maps the context error to gRPC status and logs that same status. In `internal/gateway/grpc/database.go`, both ListRecords and ListCollections check cancellation before converting each item. A deadline reached during the final conversion is caught by the guard.
+
+The regression test in `internal/gateway/grpc/server_test.go` uses the Go standard library's simulated clock to advance the real server-owned deadline. The handler observes the child context expire, confirms that the parent context is still live, and returns a successful message. The test checks the returned payload, RPC status and logged outcome.
+
+### Reproduction before the fix
+
+`go test ./internal/gateway/grpc -run '^TestGuardRejectsSuccessAfterServerDeadline$' -count=1` exited 1.
+
+```text
+--- FAIL: TestGuardRejectsSuccessAfterServerDeadline (0.00s)
+    server_test.go:90: got result project_id:"alpha", status OK; want no result and DeadlineExceeded
+    server_test.go:97: logged outcome "OK", want DeadlineExceeded
+FAIL
+FAIL	github.com/k18labs/nucleus/internal/gateway/grpc	0.122s
+FAIL
+```
+
+### Verification after the fix
+
+All commands below exited 0.
+
+### `go test ./internal/gateway/grpc -run '^TestGuardRejectsSuccessAfterServerDeadline$' -count=1`
+
+```text
+ok  	github.com/k18labs/nucleus/internal/gateway/grpc	0.173s
+```
+
+### `go test -race ./internal/gateway/grpc ./internal/core -count=1`
+
+```text
+ok  	github.com/k18labs/nucleus/internal/gateway/grpc	1.232s
+ok  	github.com/k18labs/nucleus/internal/core	5.542s
+```
+
+### `go test ./... -count=1`
+
+```text
+?   	github.com/k18labs/nucleus/api/proto/nucleus/v1	[no test files]
+ok  	github.com/k18labs/nucleus/cmd/nucleus	0.498s
+ok  	github.com/k18labs/nucleus/internal/audit	0.455s
+ok  	github.com/k18labs/nucleus/internal/auth	1.343s
+ok  	github.com/k18labs/nucleus/internal/bootstrap	0.324s
+ok  	github.com/k18labs/nucleus/internal/config	0.178s
+ok  	github.com/k18labs/nucleus/internal/core	1.785s
+ok  	github.com/k18labs/nucleus/internal/database	0.648s
+ok  	github.com/k18labs/nucleus/internal/gateway	0.085s
+ok  	github.com/k18labs/nucleus/internal/gateway/grpc	0.164s
+ok  	github.com/k18labs/nucleus/internal/gateway/rest	0.114s
+ok  	github.com/k18labs/nucleus/internal/identity	0.084s
+ok  	github.com/k18labs/nucleus/internal/persistence/sqlite	0.260s
+ok  	github.com/k18labs/nucleus/internal/policy	0.520s
+ok  	github.com/k18labs/nucleus/internal/projects	0.109s
+```
+
+### `go vet ./...`
+
+Exit 0 with empty output.
+
+### `gofmt -l internal/gateway/grpc`
+
+Exit 0 with empty output.
+
+### `git -c core.safecrlf=false diff --check`
+
+Exit 0 with empty output.
+
+### Self-review
+
+The final check runs before the guard's deferred cancellation. An existing handler error continues to receive its established mapping. Both list conversion loops stop at the next item boundary, which bounds residual serialization work to the item already in progress. The two minor review observations remain tracked separately. This fix and its verification are committed together against parent `20a5f15`.

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	v1 "github.com/k18labs/nucleus/api/proto/nucleus/v1"
@@ -68,4 +69,32 @@ func TestOnlyEnabledServicesRegistered(t *testing.T) {
 	if len(services) != 2 || len(services["nucleus.v1.AuthService"].Methods) != 4 || len(services["nucleus.v1.DatabaseService"].Methods) != 7 {
 		t.Fatal(services)
 	}
+}
+
+func TestGuardRejectsSuccessAfterServerDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		s := service{maxBytes: 64, logger: slog.New(slog.NewJSONHandler(&log, nil))}
+		info := &grpc.UnaryServerInfo{FullMethod: v1.AuthService_GetMe_FullMethodName}
+		parent := grpc.NewContextWithServerTransportStream(t.Context(), new(captureStream))
+		result, err := s.observe(parent, &v1.ProjectRequest{ProjectId: "alpha"}, info, func(ctx context.Context, req any) (any, error) {
+			return s.guard(ctx, req, info, func(ctx context.Context, _ any) (any, error) {
+				<-ctx.Done()
+				if ctx.Err() != context.DeadlineExceeded || parent.Err() != nil {
+					t.Fatal("expected only the server-owned deadline to expire")
+				}
+				return &v1.Identity{ProjectId: "alpha"}, nil
+			})
+		})
+		if result != nil || status.Code(err) != codes.DeadlineExceeded {
+			t.Errorf("got result %v, status %v; want no result and DeadlineExceeded", result, status.Code(err))
+		}
+		var event struct{ Outcome string }
+		if err := json.Unmarshal(log.Bytes(), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Outcome != "DeadlineExceeded" {
+			t.Errorf("logged outcome %q, want DeadlineExceeded", event.Outcome)
+		}
+	})
 }

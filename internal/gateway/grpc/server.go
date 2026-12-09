@@ -101,7 +101,14 @@ func (s *service) guard(ctx context.Context, req any, info *grpc.UnaryServerInfo
 	if int64(proto.Size(req.(proto.Message))) > s.maxBytes {
 		return nil, gateway.ErrBodySize
 	}
-	return next(ctx, req)
+	result, err := next(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (s *service) authorize(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
