@@ -10,16 +10,40 @@ import (
 	"github.com/k18labs/nucleus/internal/persistence/sqlite"
 )
 
-func TestAuthorizeCreateMatchesOnlyWildcardRules(t *testing.T) {
+func TestAuthorizeRequiresConcreteResourceID(t *testing.T) {
 	req := Request{Scope: testScope(t), ResourceType: "record", Action: "record.read"}
-	rule := Rule{ProjectID: req.Scope.ProjectID(), ResourceType: "record", Action: req.Action, Effect: EffectAllow, Condition: Expression{Op: OpTrue}}
-	allowed, err := Authorize(req, []Rule{rule})
-	if err != nil || !allowed {
-		t.Fatalf("wildcard create = %v, %v", allowed, err)
+	allow := Rule{ProjectID: req.Scope.ProjectID(), ResourceType: "record", Action: req.Action, Effect: EffectAllow, Condition: Expression{Op: OpTrue}}
+	deny := allow
+	deny.ResourceID, deny.Effect = "target", EffectDeny
+	if allowed, err := Authorize(req, []Rule{allow, deny}); err == nil || allowed {
+		t.Fatalf("ordinary read without ID = %v, %v", allowed, err)
 	}
-	rule.ResourceID = "existing"
-	if allowed, err = Authorize(req, []Rule{rule}); err != nil || allowed {
-		t.Fatalf("targeted create = %v, %v", allowed, err)
+}
+
+func TestWildcardModeForCreateAndCollectionList(t *testing.T) {
+	base := testScope(t)
+	scope, err := identity.NewProjectScope(base.Principal(), base.ProjectID(), base.RoleID(), []string{"record.read", "record.write", "collection.create", "collection.read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ resource, action string }{{"record", "record.write"}, {"collection", "collection.create"}, {"collection", "collection.read"}} {
+		req := Request{Scope: scope, ResourceType: tc.resource, Action: tc.action, Wildcard: true}
+		rule := Rule{ProjectID: scope.ProjectID(), ResourceType: tc.resource, Action: tc.action, Effect: EffectAllow, Condition: Expression{Op: OpTrue}}
+		if yes, err := Authorize(req, []Rule{rule}); !yes || err != nil {
+			t.Fatalf("%s wildcard allow: %v %v", tc.action, yes, err)
+		}
+		rule.ResourceID = "existing"
+		if yes, err := Authorize(req, []Rule{rule}); yes || err != nil {
+			t.Fatalf("%s targeted allow affected baseline: %v %v", tc.action, yes, err)
+		}
+		req.ResourceID = "existing"
+		if yes, err := Authorize(req, []Rule{rule}); yes || err == nil {
+			t.Fatalf("%s wildcard with ID: %v %v", tc.action, yes, err)
+		}
+	}
+	req := Request{Scope: scope, ResourceType: "record", Action: "record.read", Wildcard: true}
+	if yes, err := Authorize(req, nil); yes || err == nil {
+		t.Fatalf("record.read wildcard mode: %v %v", yes, err)
 	}
 }
 
@@ -60,6 +84,13 @@ func TestSQLiteRulesScopedBoundedAndValidated(t *testing.T) {
 		t.Fatal("missing scope accepted")
 	}
 	for _, bad := range []string{
+		`{"op":"true","field":null}`,
+		`{"op":"true","field":""}`,
+		`{"op":"true","children":[]}`,
+		`{"op":"true","value":null}`,
+		`{"op":"true","values":null}`,
+		`{"op":"eq","field":"record.owner","compare_field":"principal.id","value":null}`,
+		`{"op":"eq","field":"record.owner","value":{"kind":"string","string":"a","boolean":null}}`,
 		`{"op":"unknown"}`,
 		`{"op":"false","op":"true"}`,
 		`{"Op":"true"}`,

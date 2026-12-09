@@ -22,8 +22,12 @@ func (r *sqliteRepository) ListRules(ctx context.Context, scope identity.Project
 	if !scope.Valid() || resourceType == "" || action == "" {
 		return nil, errors.New("policy lookup requires a project scope, resource type and action")
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT coalesce(resource_id,''), effect, expression_json, version FROM policies
- WHERE project_id=? AND resource_type=? AND action=? LIMIT ?`, scope.ProjectID(), resourceType, action, MaxRules+1)
+	// Keep an invalid row in the result so the entire rule set fails closed,
+	// while bounding the bytes SQLite returns to the application.
+	rows, err := r.db.QueryContext(ctx, `SELECT coalesce(resource_id,''), effect,
+		CASE WHEN length(CAST(expression_json AS BLOB)) BETWEEN 1 AND ? THEN expression_json END, version
+		FROM policies WHERE project_id=? AND resource_type=? AND action=? LIMIT ?`,
+		MaxPolicyBytes, scope.ProjectID(), resourceType, action, MaxRules+1)
 	if err != nil {
 		return nil, fmt.Errorf("load policy rules: %w", err)
 	}
@@ -38,6 +42,9 @@ func (r *sqliteRepository) ListRules(ctx context.Context, scope identity.Project
 		var version int64
 		if err := rows.Scan(&rule.ResourceID, &rule.Effect, &expression, &version); err != nil {
 			return nil, fmt.Errorf("read policy rule: %w", err)
+		}
+		if expression == nil {
+			return nil, errors.New("invalid persisted policy expression size")
 		}
 		if version < 1 || (rule.Effect != EffectAllow && rule.Effect != EffectDeny) {
 			return nil, errors.New("invalid persisted policy metadata")

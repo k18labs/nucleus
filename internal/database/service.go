@@ -37,10 +37,20 @@ func (s *Service) operation(ctx context.Context, scope identity.ProjectScope, re
 		return operation{}, ErrDenied
 	}
 	rules, err := s.policies.ListRules(ctx, scope, resourceType, action)
-	if err != nil || len(rules) == 0 || len(rules) > policy.MaxRules {
+	if err != nil || len(rules) > policy.MaxRules {
 		return operation{}, ErrDenied
 	}
-	return operation{request: policy.Request{Scope: scope, ResourceType: resourceType, Action: action}, rules: rules}, nil
+	for _, rule := range rules {
+		if rule.Effect == policy.EffectAllow && rule.ProjectID == scope.ProjectID() && rule.ResourceType == resourceType && rule.Action == action {
+			return operation{request: policy.Request{Scope: scope, ResourceType: resourceType, Action: action}, rules: rules}, nil
+		}
+	}
+	return operation{}, ErrDenied
+}
+
+func (op operation) wildcard() operation {
+	op.request.Wildcard = true
+	return op
 }
 
 func (op operation) allowed(id string, data map[string]json.RawMessage) (bool, error) {
@@ -58,6 +68,9 @@ func (op operation) allowed(id string, data map[string]json.RawMessage) (bool, e
 		}
 	}
 	allowed, err := policy.Authorize(req, op.rules)
+	if errors.Is(err, policy.ErrMissingValue) {
+		return false, nil
+	}
 	if err != nil {
 		return false, ErrDenied
 	}
@@ -77,7 +90,7 @@ func (s *Service) CreateCollection(ctx context.Context, scope identity.ProjectSc
 	if err != nil {
 		return Collection{}, err
 	}
-	if err := op.require("", nil); err != nil {
+	if err := op.wildcard().require("", nil); err != nil {
 		return Collection{}, err
 	}
 	return s.records.CreateCollection(ctx, scope, name, schema)
@@ -95,7 +108,7 @@ func (s *Service) ListCollections(ctx context.Context, scope identity.ProjectSco
 	// Collection rules depend only on the trusted scope and resource ID.
 	// Their wildcard decision and bounded list of exceptions let storage
 	// apply authorization before the page limit, regardless of project size.
-	wildcard, err := op.allowed("", nil)
+	wildcard, err := op.wildcard().allowed("", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -119,14 +132,11 @@ func (s *Service) ListCollections(ctx context.Context, scope identity.ProjectSco
 }
 
 func (s *Service) recordOperation(ctx context.Context, scope identity.ProjectScope, collectionID, action string) (operation, CollectionSchema, error) {
-	if !scope.Valid() || !scope.HasPermission(action) {
-		return operation{}, CollectionSchema{}, ErrDenied
-	}
-	c, err := s.records.GetCollection(ctx, scope, collectionID)
+	op, err := s.operation(ctx, scope, "record", action)
 	if err != nil {
 		return operation{}, CollectionSchema{}, err
 	}
-	op, err := s.operation(ctx, scope, "record", action)
+	c, err := s.records.GetCollection(ctx, scope, collectionID)
 	if err != nil {
 		return operation{}, CollectionSchema{}, err
 	}
@@ -143,7 +153,7 @@ func (s *Service) CreateRecord(ctx context.Context, scope identity.ProjectScope,
 	if err != nil {
 		return Record{}, err
 	}
-	if err := op.require("", proposed); err != nil {
+	if err := op.wildcard().require("", proposed); err != nil {
 		return Record{}, err
 	}
 	return s.records.CreateRecord(ctx, scope, collectionID, proposed)

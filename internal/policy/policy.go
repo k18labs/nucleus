@@ -5,6 +5,7 @@ package policy
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -24,6 +25,9 @@ const (
 	maxTextBytes   = 1024
 	maxFieldBytes  = 256
 )
+
+// ErrMissingValue identifies a declared operand with no value on this record.
+var ErrMissingValue = errors.New("missing policy operand")
 
 type Kind string
 
@@ -90,10 +94,12 @@ type Rule struct {
 }
 
 type Request struct {
-	Scope         identity.ProjectScope
-	ResourceType  string
-	ResourceID    string
-	Action        string
+	Scope        identity.ProjectScope
+	ResourceType string
+	ResourceID   string
+	Action       string
+	// Wildcard selects the baseline decision for a create or collection listing.
+	Wildcard      bool
 	AllowedFields map[string]Kind
 	Values        map[string]Value
 	// PrincipalAttributes must contain only validated, approved identity
@@ -119,7 +125,9 @@ func decode(data []byte, fields fieldSet) (Expression, error) {
 	}
 	// encoding/json otherwise accepts repeated keys and case-insensitive
 	// struct fields, allowing ambiguous stored authorization decisions.
-	if err := checkObjectKeys(json.NewDecoder(bytes.NewReader(data)), 0); err != nil {
+	shape := json.NewDecoder(bytes.NewReader(data))
+	shape.UseNumber()
+	if err := checkJSONValue(shape, "expression", 0); err != nil {
 		return Expression{}, fmt.Errorf("decode policy: %w", err)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -141,7 +149,7 @@ func decode(data []byte, fields fieldSet) (Expression, error) {
 	return expression, nil
 }
 
-func checkObjectKeys(dec *json.Decoder, depth int) error {
+func checkJSONValue(dec *json.Decoder, property string, depth int) error {
 	// A child expression contributes one array and one object. Scalar
 	// membership lists can add two more containers at the deepest node.
 	if depth > 2*MaxDepth+2 {
@@ -151,34 +159,63 @@ func checkObjectKeys(dec *json.Decoder, depth int) error {
 	if err != nil {
 		return err
 	}
-	delim, container := token.(json.Delim)
-	if !container {
-		return nil
-	}
-	keys := make(map[string]bool)
-	for dec.More() {
-		if delim == '{' {
-			key, err := dec.Token()
-			if err != nil {
-				return err
+	// Verify the wire type while presence is still visible. encoding/json
+	// otherwise treats a null operand as an omitted field.
+	switch property {
+	case "expression", "value":
+		if token == json.Delim('{') {
+			seen := make(map[string]bool)
+			for dec.More() {
+				key, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				name, ok := key.(string)
+				if !ok || seen[name] || name == "expression" {
+					return fmt.Errorf("invalid or repeated policy property")
+				}
+				seen[name] = true
+				if err := checkJSONValue(dec, name, depth+1); err != nil {
+					return err
+				}
 			}
-			name, ok := key.(string)
-			if !ok || keys[name] {
-				return fmt.Errorf("invalid or repeated policy property")
-			}
-			switch name {
-			case "op", "field", "compare_field", "value", "values", "children", "kind", "string", "integer", "boolean":
-				keys[name] = true
-			default:
-				return fmt.Errorf("unknown policy property %q", name)
-			}
-		}
-		if err := checkObjectKeys(dec, depth+1); err != nil {
+			_, err = dec.Token()
 			return err
 		}
+	case "values", "children":
+		if token == json.Delim('[') && dec.More() {
+			element := "value"
+			if property == "children" {
+				element = "expression"
+			}
+			for dec.More() {
+				if err := checkJSONValue(dec, element, depth+1); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		}
+	case "op", "kind", "field", "compare_field":
+		if v, ok := token.(string); ok && v != "" {
+			return nil
+		}
+	case "string":
+		if _, ok := token.(string); ok {
+			return nil
+		}
+	case "boolean":
+		if _, ok := token.(bool); ok {
+			return nil
+		}
+	case "integer":
+		if _, ok := token.(json.Number); ok {
+			return nil
+		}
+	default:
+		return fmt.Errorf("unknown policy property %q", property)
 	}
-	_, err = dec.Token()
-	return err
+	return fmt.Errorf("invalid JSON value for policy property %q", property)
 }
 
 // Validate rejects unsupported fields, operators, types, and oversized trees.
@@ -415,7 +452,7 @@ func evaluateNode(expression Expression, values map[string]Value) (bool, error) 
 func valueAt(name string, values map[string]Value) (Value, error) {
 	value, ok := values[name]
 	if !ok {
-		return Value{}, fmt.Errorf("policy field %q has no value", name)
+		return Value{}, fmt.Errorf("%w: %s", ErrMissingValue, name)
 	}
 	if err := validateValue(value); err != nil {
 		return Value{}, err
@@ -493,6 +530,15 @@ func Authorize(request Request, rules []Rule) (bool, error) {
 	if request.ResourceType == "" || request.Action == "" {
 		return false, fmt.Errorf("authorization resource and action must not be empty")
 	}
+	if request.Wildcard {
+		canUseBaseline := (request.ResourceType == "collection" && (request.Action == "collection.create" || request.Action == "collection.read")) ||
+			(request.ResourceType == "record" && request.Action == "record.write")
+		if request.ResourceID != "" || !canUseBaseline {
+			return false, fmt.Errorf("invalid wildcard authorization request")
+		}
+	} else if request.ResourceID == "" {
+		return false, fmt.Errorf("authorization requires a concrete resource ID")
+	}
 	if !request.Scope.HasPermission(request.Action) {
 		return false, nil
 	}
@@ -533,7 +579,8 @@ func Authorize(request Request, rules []Rule) (bool, error) {
 	values["principal.project_id"] = String(request.Scope.ProjectID())
 	values["record.project_id"] = String(request.Scope.ProjectID())
 
-	allowed := false
+	var allowed, denied bool
+	var missing error
 	for _, rule := range rules {
 		if rule.ProjectID != request.Scope.ProjectID() || rule.ResourceType != request.ResourceType || rule.Action != request.Action || (rule.ResourceID != "" && rule.ResourceID != request.ResourceID) {
 			continue
@@ -542,17 +589,23 @@ func Authorize(request Request, rules []Rule) (bool, error) {
 			return false, fmt.Errorf("unsupported policy effect %q", rule.Effect)
 		}
 		matches, err := Evaluate(rule.Condition, allowedFields, values)
+		if errors.Is(err, ErrMissingValue) {
+			// Deny this candidate, but still validate every other matching
+			// rule so malformed persisted policy fails the entire request.
+			missing = err
+			continue
+		}
 		if err != nil {
 			return false, err
 		}
 		if matches && rule.Effect == EffectDeny {
-			return false, nil
+			denied = true
 		}
 		if matches && rule.Effect == EffectAllow {
 			allowed = true
 		}
 	}
-	return allowed, nil
+	return allowed && !denied && missing == nil, missing
 }
 
 func validAttributeName(name string) bool {

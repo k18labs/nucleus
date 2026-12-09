@@ -153,6 +153,95 @@ func TestServiceListsAllowedCollectionBeyondFirstCandidateBatch(t *testing.T) {
 	}
 }
 
+func TestServiceChecksRulesBeforeCollectionLookup(t *testing.T) {
+	ctx := context.Background()
+	db, repo, a, _ := setupRepository(t)
+	a = grantScope(t, a, "record.read")
+	c := createTestCollection(t, repo, a, "docs", nil)
+	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	denied := func() {
+		t.Helper()
+		for _, id := range []string{c.ID, "absent"} {
+			_, _, _, _, err := svc.ListRecords(ctx, a, id, nil, time.Time{}, "", 1)
+			if !errors.Is(err, ErrDenied) {
+				t.Errorf("lookup with unavailable rules, collection %s: %v", id, err)
+			}
+		}
+	}
+	denied()
+	addRule(t, db, a, "record", "record.read", "", "deny", always)
+	denied()
+	addRule(t, db, a, "record", "record.read", "", "allow", `{"op":"unknown"}`)
+	denied()
+	if _, err := db.Exec("DELETE FROM policies WHERE effect='deny'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE policies SET expression_json=?", always); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err := svc.ListRecords(ctx, a, "absent", nil, time.Time{}, "", 1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("authorized missing collection: %v", err)
+	}
+}
+
+func TestServiceOptionalPolicyOperandsDenyOnlyAffectedCandidates(t *testing.T) {
+	ctx := context.Background()
+	db, repo, a, _ := setupRepository(t)
+	a = grantScope(t, a, "record.read")
+	c := createTestCollection(t, repo, a, "docs", map[string]Field{"owner": {Type: FieldTypeString, Nullable: true}})
+	addRule(t, db, a, "record", "record.read", "", "allow", owned)
+	// Stable timestamp and IDs put both forms of missing data between visible rows.
+	for _, row := range []struct{ id, data string }{
+		{"a", `{"owner":"principal"}`}, {"b", `{}`}, {"c", `{"owner":null}`}, {"d", `{"owner":"principal"}`}, {"e", `{"owner":"principal"}`},
+	} {
+		_, err := db.Exec(`INSERT INTO records(project_id,collection_id,id,data_json,version,created_at,updated_at) VALUES(?,?,?,?,1,?,?)`, a.ProjectID(), c.ID, row.id, row.data, sqliteTimestamp(c.CreatedAt), sqliteTimestamp(c.CreatedAt))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	items, _, id, more, err := svc.ListRecords(ctx, a, c.ID, nil, time.Time{}, "", 5)
+	if err != nil || len(items) != 3 || items[0].ID != "a" || items[1].ID != "d" || items[2].ID != "e" || id != "e" || more {
+		t.Fatalf("optional policy operands: %+v %s %v %v", items, id, more, err)
+	}
+	for _, id := range []string{"b", "c"} {
+		if _, err := svc.GetRecord(ctx, a, c.ID, id); !errors.Is(err, ErrDenied) {
+			t.Fatalf("get missing operand %s: %v", id, err)
+		}
+	}
+	// A bad persisted rule aborts the whole page even after valid rows.
+	addRule(t, db, a, "record", "record.read", "c", "allow", `{"op":"eq","field":"record.unknown","compare_field":"principal.id"}`)
+	if items, _, _, _, err := svc.ListRecords(ctx, a, c.ID, nil, time.Time{}, "", 5); !errors.Is(err, ErrDenied) || len(items) != 0 {
+		t.Fatalf("malformed policy: %+v %v", items, err)
+	}
+}
+
+func TestOversizedStoredRuleDisablesEntireAction(t *testing.T) {
+	ctx := context.Background()
+	db, repo, a, _ := setupRepository(t)
+	a = grantScope(t, a, "record.read")
+	c := createTestCollection(t, repo, a, "docs", nil)
+	r, err := repo.CreateRecord(ctx, a, c.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addRule(t, db, a, "record", "record.read", "", "allow", always)
+	rules := policy.NewSQLiteRepository(db)
+	svc := NewService(repo, rules)
+	if _, err := svc.GetRecord(ctx, a, c.ID, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	// This is below SQLite's character limit but above the policy byte limit.
+	expr := `{"op":"eq","field":"principal.id","value":{"kind":"string","string":"` + strings.Repeat("界", 6000) + `"}}`
+	addRule(t, db, a, "record", "record.read", "", "deny", expr)
+	if got, err := rules.ListRules(ctx, a, "record", "record.read"); err == nil || len(got) != 0 {
+		t.Fatalf("oversized rule: %+v %v", got, err)
+	}
+	if _, err := svc.GetRecord(ctx, a, c.ID, r.ID); !errors.Is(err, ErrDenied) {
+		t.Fatalf("oversized policy did not deny: %v", err)
+	}
+}
+
 type countingRules struct {
 	policy.Repository
 	calls int
