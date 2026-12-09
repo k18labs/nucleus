@@ -19,13 +19,29 @@ type RecoveryReport struct {
 	Preserved int
 }
 
+// CommitError describes a failed commit. Published is true only if the
+// failed call created the destination entry.
+type CommitError struct {
+	Published bool
+	Err       error
+}
+
+func (e *CommitError) Error() string {
+	if e.Err == nil {
+		return "commit blob failed"
+	}
+	return e.Err.Error()
+}
+
+func (e *CommitError) Unwrap() error { return e.Err }
+
 // BlobStore holds object bytes independently of project-scoped metadata.
 // Its upload and blob identifiers are opaque, server-generated UUIDs.
 type BlobStore interface {
 	Stage(ctx context.Context, uploadID string, src io.Reader, maxBytes int64) (StagedBlob, error)
-	// Commit returns ErrConflict when the destination already exists and
-	// preserves it. Other I/O errors can occur after publication, so callers
-	// must clean up their uniquely allocated blob ID on those errors.
+	// A destination collision detected by Commit returns an error matching
+	// ErrConflict. A failed commit authorizes removal of the destination only
+	// when its CommitError reports Published, which is false for collisions.
 	Commit(ctx context.Context, staged StagedBlob, blobID string) error
 	Open(ctx context.Context, blobID string) (io.ReadCloser, error)
 	Remove(ctx context.Context, blobID string) error

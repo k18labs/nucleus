@@ -249,12 +249,33 @@ func TestCommitCollisionPreservesOriginal(t *testing.T) {
 	first := stage(t, adapter, uploadA, "already saved")
 	second := stage(t, adapter, uploadB, "other contents")
 	commit(t, adapter, first, blobA)
-	if err := adapter.Commit(t.Context(), second, blobA); !errors.Is(err, storage.ErrConflict) {
+	err := adapter.Commit(t.Context(), second, blobA)
+	if !errors.Is(err, storage.ErrConflict) {
 		t.Fatalf("Commit() error = %v, want ErrConflict", err)
+	}
+	var failure *storage.CommitError
+	if !errors.As(err, &failure) || failure.Published {
+		t.Fatalf("Commit() error = %+v, want an unpublished conflict", err)
 	}
 	assertContents(t, adapter, blobA, "already saved")
 	commit(t, adapter, second, blobB)
 	assertContents(t, adapter, blobB, "other contents")
+}
+
+func TestCommitReportsPrepublicationFailureWithOccupiedDestination(t *testing.T) {
+	adapter, root := newAdapter(t)
+	commit(t, adapter, stage(t, adapter, uploadA, "already saved"), blobA)
+	second := stage(t, adapter, uploadB, "different upload")
+	if err := os.Remove(filepath.Join(root, "staging", uploadB)); err != nil {
+		t.Fatal(err)
+	}
+
+	err := adapter.Commit(t.Context(), second, blobA)
+	var failure *storage.CommitError
+	if !errors.As(err, &failure) || failure.Published || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Commit() with missing staging file = %+v, want an unpublished missing-file failure", err)
+	}
+	assertContents(t, adapter, blobA, "already saved")
 }
 
 func TestConcurrentCommitPublishesOneCompleteObject(t *testing.T) {

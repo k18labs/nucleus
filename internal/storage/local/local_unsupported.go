@@ -19,6 +19,6 @@ func unlinkFile(directory, string) error              { return errUnsupportedPla
 func openRegular(directory, string, bool) (*os.File, os.FileInfo, error) {
 	return nil, nil, errUnsupportedPlatform
 }
-func publish(directory, string, *os.File, os.FileInfo, directory, string) error {
-	return errUnsupportedPlatform
+func publish(directory, string, *os.File, os.FileInfo, directory, string) (bool, error) {
+	return false, errUnsupportedPlatform
 }

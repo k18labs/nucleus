@@ -29,10 +29,14 @@ func checkPlatform(path string) error {
 }
 
 func checkFilesystem(staging, objects directory) error {
-	var stage, object uint32
-	for dir, serial := range map[*os.File]*uint32{staging.file: &stage, objects.file: &object} {
+	var dirs [2]windows.ByHandleFileInformation
+	for i, dir := range []directory{staging, objects} {
+		handle := windows.Handle(dir.file.Fd())
+		if err := windows.GetFileInformationByHandle(handle, &dirs[i]); err != nil {
+			return err
+		}
 		var filesystem [16]uint16
-		err := windows.GetVolumeInformationByHandle(windows.Handle(dir.Fd()), nil, 0, serial, nil, nil, &filesystem[0], uint32(len(filesystem)))
+		err := windows.GetVolumeInformationByHandle(handle, nil, 0, nil, nil, nil, &filesystem[0], uint32(len(filesystem)))
 		if err != nil {
 			return err
 		}
@@ -40,8 +44,12 @@ func checkFilesystem(staging, objects directory) error {
 			return fmt.Errorf("local storage requires NTFS")
 		}
 	}
-	if stage != object {
+	stage, object := dirs[0], dirs[1]
+	if stage.VolumeSerialNumber != object.VolumeSerialNumber {
 		return fmt.Errorf("staging and objects must use the same filesystem")
+	}
+	if stage.FileIndexHigh == object.FileIndexHigh && stage.FileIndexLow == object.FileIndexLow {
+		return fmt.Errorf("staging and objects must be distinct directories")
 	}
 	return nil
 }
@@ -179,7 +187,7 @@ func openFileAt(dir directory, name string, access, disposition, options uint32,
 	return os.NewFile(uintptr(handle), name), nil
 }
 
-func publish(_ directory, _ string, staged *os.File, _ os.FileInfo, objects directory, blobID string) error {
+func publish(_ directory, _ string, staged *os.File, _ os.FileInfo, objects directory, blobID string) (bool, error) {
 	// The kernel renames the verified source handle into the pinned objects
 	// directory. A zero ReplaceIfExists flag preserves any destination.
 	info := struct {
@@ -194,12 +202,12 @@ func publish(_ directory, _ string, staged *os.File, _ os.FileInfo, objects dire
 	var status windows.IO_STATUS_BLOCK
 	err := dosError(windows.NtSetInformationFile(windows.Handle(staged.Fd()), &status, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), windows.FileRenameInformation))
 	if errors.Is(err, os.ErrExist) {
-		return storage.ErrConflict
+		return false, storage.ErrConflict
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	return staged.Sync()
+	return true, staged.Sync()
 }
 
 func unlinkFile(dir directory, name string) error {

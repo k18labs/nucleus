@@ -32,6 +32,9 @@ func checkFilesystem(staging, objects directory) error {
 	if stage.Dev != object.Dev {
 		return fmt.Errorf("staging and objects must use the same filesystem")
 	}
+	if stage.Ino == object.Ino {
+		return fmt.Errorf("staging and objects must be distinct directories")
+	}
 	return nil
 }
 
@@ -100,22 +103,22 @@ func fdPath(file *os.File) string {
 	return fmt.Sprintf("/proc/self/fd/%d", file.Fd())
 }
 
-func publish(staging directory, uploadID string, staged *os.File, info os.FileInfo, objects directory, blobID string) error {
+func publish(staging directory, uploadID string, staged *os.File, info os.FileInfo, objects directory, blobID string) (bool, error) {
 	// The source is the verified inode even if the staging name is
 	// concurrently replaced. linkat has no overwrite mode.
 	err := unix.Linkat(unix.AT_FDCWD, fdPath(staged), int(objects.file.Fd()), blobID, unix.AT_SYMLINK_FOLLOW)
 	if errors.Is(err, os.ErrExist) {
-		return storage.ErrConflict
+		return false, storage.ErrConflict
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := syncDirectory(objects); err != nil {
-		return err
+		return true, err
 	}
 	// The object is durable before we remove its staging name. Recovery can
 	// unlink the extra name if the process stops between these operations.
-	return removeStage(staging, uploadID, info)
+	return true, removeStage(staging, uploadID, info)
 }
 
 func unlinkFile(dir directory, name string) error {

@@ -304,9 +304,16 @@ func stream(ctx context.Context, dst io.Writer, src io.Reader, limit int64) (int
 }
 
 // Commit publishes the staged file under a fresh blob ID. A collision leaves
-// both the existing blob and the staged upload intact. An I/O error after
-// publication can leave an unreferenced blob for the service to clean up.
+// both the existing blob and the staged upload intact. CommitError reports
+// whether this call created the destination before returning an error.
 func (a *Adapter) Commit(ctx context.Context, staged storage.StagedBlob, blobID string) (err error) {
+	published := false
+	defer func() {
+		if err != nil {
+			err = &storage.CommitError{Published: published, Err: err}
+		}
+	}()
+
 	token, _ := staged.(*stageToken)
 	if !canonicalID(blobID) || token == nil || token.owner != a {
 		return storage.ErrInvalid
@@ -335,10 +342,13 @@ func (a *Adapter) Commit(ctx context.Context, staged storage.StagedBlob, blobID 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := publish(a.staging, token.name, file, info, a.objects, blobID); err != nil {
+	published, err = publish(a.staging, token.name, file, info, a.objects, blobID)
+	if published {
+		token.info = nil
+	}
+	if err != nil {
 		return fmt.Errorf("commit staged upload: %w", err)
 	}
-	token.info = nil
 	return nil
 }
 
