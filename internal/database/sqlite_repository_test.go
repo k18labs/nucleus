@@ -213,6 +213,35 @@ func TestRecordCandidatesUseTimestampAndIDKeyset(t *testing.T) {
 	}
 }
 
+func TestRepositoryEnforcesJSONNestingBeforePersistence(t *testing.T) {
+	_, repo, scope, _ := setupRepository(t)
+	ctx := context.Background()
+	collection := createTestCollection(t, repo, scope, "nested", map[string]Field{
+		"value": {Type: FieldTypeJSON, Default: nestedJSON(997)},
+	})
+	_, err := repo.CreateCollection(ctx, scope, "too deep", CollectionSchema{Fields: map[string]Field{
+		"value": {Type: FieldTypeJSON, Default: nestedJSON(998)},
+	}})
+	if !errors.Is(err, ErrInvalid) {
+		t.Errorf("CreateCollection beyond the JSON depth limit: got %v, want ErrInvalid", err)
+	}
+	record, err := repo.CreateRecord(ctx, scope, collection.ID, map[string]json.RawMessage{"value": nestedJSON(999)})
+	if err != nil {
+		t.Fatalf("CreateRecord at the JSON depth limit: %v", err)
+	}
+	deep := map[string]json.RawMessage{"value": nestedJSON(1000)}
+	if _, err := repo.CreateRecord(ctx, scope, collection.ID, deep); !errors.Is(err, ErrInvalid) {
+		t.Errorf("CreateRecord beyond the JSON depth limit: got %v, want ErrInvalid", err)
+	}
+	if _, err := repo.UpdateRecord(ctx, scope, collection.ID, record.ID, record.Version, deep); !errors.Is(err, ErrInvalid) {
+		t.Errorf("UpdateRecord beyond the JSON depth limit: got %v, want ErrInvalid", err)
+	}
+	stored, err := repo.GetRecord(ctx, scope, collection.ID, record.ID)
+	if err != nil || stored.Version != record.Version {
+		t.Errorf("rejected update changed record version: got %d, %v, want %d", stored.Version, err, record.Version)
+	}
+}
+
 func TestRecordReferencesAreScopedAndUpdatedAtomically(t *testing.T) {
 	db, repo, a, b := setupRepository(t)
 	ctx := context.Background()

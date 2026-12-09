@@ -25,6 +25,8 @@ const (
 	maxSchemaIndexes    = 32
 	maxDecimalPrecision = 1000
 	maxIdentifierBytes  = 64
+	// Match the nesting limit of the SQLite json_valid storage checks.
+	maxJSONDepth = 1000
 )
 
 type FieldType string
@@ -88,6 +90,9 @@ func decodeCollectionSchema(data []byte) (CollectionSchema, error) {
 	if len(data) > MaxSchemaBytes || !utf8.Valid(data) {
 		return CollectionSchema{}, fmt.Errorf("schema must be valid UTF-8 and at most %d bytes", MaxSchemaBytes)
 	}
+	if err := checkJSONDepth(data); err != nil {
+		return CollectionSchema{}, err
+	}
 	object, err := decodeObject(data, 2)
 	if err != nil {
 		return CollectionSchema{}, fmt.Errorf("decode schema: %w", err)
@@ -144,6 +149,37 @@ func decodeCollectionSchema(data []byte) (CollectionSchema, error) {
 		return CollectionSchema{}, err
 	}
 	return schema, nil
+}
+
+// checkJSONDepth counts containers in the whole document, including the
+// enclosing object. The decoder or encoder handles JSON syntax validation.
+func checkJSONDepth(raw []byte) error {
+	depth := 0
+	inString := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if inString {
+			switch c {
+			case '\\':
+				i++
+			case '"':
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '{', '[':
+			depth++
+			if depth > maxJSONDepth {
+				return fmt.Errorf("JSON exceeds %d nesting levels", maxJSONDepth)
+			}
+		case '}', ']':
+			depth--
+		}
+	}
+	return nil
 }
 
 func decodeObject(raw []byte, maxProperties int) (map[string]json.RawMessage, error) {
@@ -230,6 +266,9 @@ func encodeCollectionSchema(schema CollectionSchema) ([]byte, error) {
 	}
 	if len(data) > MaxSchemaBytes {
 		return nil, fmt.Errorf("%w: schema exceeds %d bytes", ErrInvalid, MaxSchemaBytes)
+	}
+	if err := checkJSONDepth(data); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	return data, nil
 }
@@ -368,6 +407,7 @@ func validateField(field Field) error {
 type fieldValue struct {
 	raw    json.RawMessage
 	number *big.Rat
+	text   string
 }
 
 func validateFieldValue(field Field, raw json.RawMessage) (fieldValue, error) {
@@ -387,19 +427,27 @@ func validateFieldValue(field Field, raw json.RawMessage) (fieldValue, error) {
 			return fieldValue{}, errors.New("value is outside the numeric bounds")
 		}
 	}
+	if len(field.Enum) == 0 {
+		return value, nil
+	}
+	candidate, err := comparableEnumValue(field.Type, value)
+	if err != nil {
+		return fieldValue{}, err
+	}
 	for _, option := range field.Enum {
 		allowed, err := parseFieldValue(field, option)
 		if err != nil {
 			return fieldValue{}, err
 		}
-		if equalFieldValues(field.Type, value, allowed) {
+		comparable, err := comparableEnumValue(field.Type, allowed)
+		if err != nil {
+			return fieldValue{}, err
+		}
+		if reflect.DeepEqual(candidate, comparable) {
 			return value, nil
 		}
 	}
-	if len(field.Enum) > 0 {
-		return fieldValue{}, errors.New("value is not in the enum")
-	}
-	return value, nil
+	return fieldValue{}, errors.New("value is not in the enum")
 }
 
 func numericBounds(field Field) (minimum, maximum *big.Rat, err error) {
@@ -447,6 +495,7 @@ func parseFieldValue(field Field, raw json.RawMessage) (fieldValue, error) {
 			}
 			// Preserve the input spelling for ordinary strings. Enums compare
 			// decoded values so equivalent escapes match.
+			value.text = text
 		case FieldTypeTimestamp:
 			instant, err := time.Parse(time.RFC3339Nano, text)
 			if err != nil || !timestampPattern.MatchString(text) {
@@ -496,23 +545,22 @@ func parseFieldValue(field Field, raw json.RawMessage) (fieldValue, error) {
 	return value, nil
 }
 
-func equalFieldValues(kind FieldType, first, second fieldValue) bool {
-	if first.number != nil && second.number != nil {
-		return first.number.Cmp(second.number) == 0
+func comparableEnumValue(kind FieldType, value fieldValue) (any, error) {
+	if bytes.Equal(value.raw, []byte("null")) {
+		return nil, nil
 	}
-	if bytes.Equal(first.raw, second.raw) {
-		return true
+	switch kind {
+	case FieldTypeString:
+		return value.text, nil
+	case FieldTypeInteger, FieldTypeDecimal:
+		return value.number.RatString(), nil
+	case FieldTypeJSON:
+		decoder := json.NewDecoder(bytes.NewReader(value.raw))
+		decoder.UseNumber()
+		var decoded any
+		err := decoder.Decode(&decoded)
+		return decoded, err
+	default:
+		return string(value.raw), nil
 	}
-	if kind == FieldTypeString || kind == FieldTypeJSON {
-		// Values reaching this comparison have already been validated.
-		decode := func(raw json.RawMessage) any {
-			decoder := json.NewDecoder(bytes.NewReader(raw))
-			decoder.UseNumber()
-			var value any
-			_ = decoder.Decode(&value)
-			return value
-		}
-		return reflect.DeepEqual(decode(first.raw), decode(second.raw))
-	}
-	return false
 }

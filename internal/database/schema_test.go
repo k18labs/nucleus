@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -143,6 +144,119 @@ func TestCollectionSchemaLimits(t *testing.T) {
 	schema.Fields["value"] = Field{Type: FieldType("string"), Default: json.RawMessage(`"` + strings.Repeat("x", 32*1024) + `"`)}
 	if err := ValidateCollectionSchema(schema); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("ValidateCollectionSchema accepted oversized typed schema: %v", err)
+	}
+}
+
+func TestSchemaAndRecordJSONNestingLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		depth   int
+		wantErr error
+	}{
+		{"largest accepted depth", 1000, nil},
+		{"first rejected depth", 1001, ErrInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A schema default is enclosed by the schema, fields, and field
+			// objects. A record value is enclosed by the record data object.
+			typed := CollectionSchema{Fields: map[string]Field{
+				"value": {Type: FieldTypeJSON, Default: nestedJSON(tc.depth - 3)},
+			}}
+			raw, err := json.Marshal(typed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := DecodeCollectionSchema(raw); !errors.Is(err, tc.wantErr) {
+				t.Errorf("DecodeCollectionSchema at depth %d: got %v, want %v", tc.depth, err, tc.wantErr)
+			}
+			if err := ValidateCollectionSchema(typed); !errors.Is(err, tc.wantErr) {
+				t.Errorf("ValidateCollectionSchema at depth %d: got %v, want %v", tc.depth, err, tc.wantErr)
+			}
+			_, err = NormalizeRecordData(typed, map[string]json.RawMessage{"value": nestedJSON(tc.depth - 1)})
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("NormalizeRecordData at depth %d: got %v, want %v", tc.depth, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func nestedJSON(depth int) json.RawMessage {
+	// Quoted containers and escaped quotes/backslashes do not add depth.
+	return json.RawMessage(strings.Repeat("[", depth) + `"\"{[\\ \\\"]}\""` + strings.Repeat("]", depth))
+}
+
+func TestNormalizeRecordEnumComparisons(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		field    Field
+		accepted json.RawMessage
+		rejected json.RawMessage
+	}{
+		{
+			"string escapes",
+			Field{Type: FieldTypeString, Nullable: true, Enum: []json.RawMessage{json.RawMessage(`null`), json.RawMessage(`"\u0062"`)}},
+			json.RawMessage(`"b"`),
+			json.RawMessage(`""`),
+		},
+		{
+			"JSON object equality",
+			Field{Type: FieldTypeJSON, Enum: []json.RawMessage{json.RawMessage(`{"a":1,"z":[true,"b"]}`)}},
+			json.RawMessage(`{"z":[true,"\u0062"],"a":1}`),
+			json.RawMessage(`{"a":1,"z":[true,"c"]}`),
+		},
+		{
+			"JSON number precision",
+			Field{Type: FieldTypeJSON, Enum: []json.RawMessage{json.RawMessage(`{"value":9007199254740992}`)}},
+			json.RawMessage(`{"value":9007199254740992}`),
+			json.RawMessage(`{"value":9007199254740993}`),
+		},
+		{
+			"exact decimal equality",
+			Field{Type: FieldTypeDecimal, Precision: 4, Scale: 2, Enum: []json.RawMessage{json.RawMessage(`1.0`)}},
+			json.RawMessage(`1.00`),
+			json.RawMessage(`1.01`),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schema := CollectionSchema{Fields: map[string]Field{"value": tc.field}}
+			if err := ValidateCollectionSchema(schema); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := NormalizeRecordData(schema, map[string]json.RawMessage{"value": tc.accepted}); err != nil {
+				t.Fatalf("valid enum comparison failed: %v", err)
+			}
+			if _, err := NormalizeRecordData(schema, map[string]json.RawMessage{"value": tc.rejected}); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("invalid enum comparison: %v", err)
+			}
+		})
+	}
+}
+
+func BenchmarkNormalizeRecordEnum(b *testing.B) {
+	for _, kind := range []FieldType{FieldTypeString, FieldTypeJSON} {
+		b.Run(string(kind), func(b *testing.B) {
+			toValue := func(value string) json.RawMessage {
+				if kind == FieldTypeJSON {
+					return json.RawMessage(`{"text":` + strconv.Quote(value) + `}`)
+				}
+				return json.RawMessage(strconv.Quote(value))
+			}
+			options := make([]json.RawMessage, 512)
+			for i := range options {
+				options[i] = toValue(strconv.Itoa(i))
+			}
+			schema := CollectionSchema{Fields: map[string]Field{"value": {Type: kind, Enum: options}}}
+			if err := ValidateCollectionSchema(schema); err != nil {
+				b.Fatal(err)
+			}
+			data := map[string]json.RawMessage{"value": toValue(strings.Repeat("x", 96*1024))}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := NormalizeRecordData(schema, data); !errors.Is(err, ErrInvalid) {
+					b.Fatalf("expected enum mismatch, got %v", err)
+				}
+			}
+		})
 	}
 }
 

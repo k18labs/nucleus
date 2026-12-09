@@ -102,5 +102,8 @@ func prepareRecordData(schema CollectionSchema, data map[string]json.RawMessage)
 	if len(encoded) > MaxRecordBytes {
 		return nil, nil, fmt.Errorf("%w: record exceeds %d bytes", ErrInvalid, MaxRecordBytes)
 	}
+	if err := checkJSONDepth(encoded); err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
 	return normalized, encoded, nil
 }
