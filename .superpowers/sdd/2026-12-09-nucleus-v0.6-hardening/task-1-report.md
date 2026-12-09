@@ -108,4 +108,66 @@ git diff --check
 (exit 0; no whitespace errors; Git printed LF-to-CRLF working-copy warnings for edited files)
 ```
 
-Writer validation and output share the connection lock. A socket write can therefore delay revocation completion up to the configured write timeout; after revocation completes, no additional frame write can begin.
+Writer validation and output share a per-connection write gate, while the connection state lock is released during I/O. A socket write can delay revocation completion up to the configured write timeout; after revocation completes, no additional frame write can begin.
+
+## Fix round 3
+
+Review findings addressed:
+
+- Ordinary/session/membership revocation now supersedes an earlier overflow close, clears pending overflow and terminal frames, closes the message stream, then waits for the per-connection write gate without holding either the state mutex or hub registry mutex.
+- Overflowed connections remain in the identity-check registry while resync markers are pending. The transport slow-consumer test checks this lifetime and removes the connection after marker drain/close.
+- Replaced socket-I/O-under-state-lock with a per-connection writer gate. Writers hold the gate across validation and output but release the connection state mutex before I/O. Other connections, Stats, and close/revoke operations continue while a socket write is paused.
+- Added a controlled overflow-then-revocation test: the writer gate is held while overflow queues terminal metadata, identity revoke invalidates it, and the simulated peer writer sees closure without receiving event/watermark metadata. The core transport test separately verifies peer-observed close/EOF on session and membership revocation.
+- Added a blocked writer A / active writer B test covering B delivery, Stats, and B revocation while A remains paused.
+
+Commands and observed output for fix round 3:
+
+```text
+go test ./internal/realtime ./internal/gateway/websocket
+ok   github.com/k18labs/nucleus/internal/realtime 1.302s
+ok   github.com/k18labs/nucleus/internal/gateway/websocket (cached)
+
+go test ./internal/core -run 'TestRealtimeLiveHubDropsBoundedSlowConsumer|TestRealtimeActiveConnectionClosesAfterSessionOrMembershipRevocation' -count=1
+ok   github.com/k18labs/nucleus/internal/core 2.551s
+
+go test ./internal/core
+ok   github.com/k18labs/nucleus/internal/core 74.314s
+
+go test -race ./internal/realtime ./internal/gateway/websocket ./internal/core
+ok   github.com/k18labs/nucleus/internal/realtime (cached)
+ok   github.com/k18labs/nucleus/internal/gateway/websocket (cached)
+ok   github.com/k18labs/nucleus/internal/core 88.308s
+
+go test ./internal/realtime -run '^TestHubLiveSubscriptionDoesNotWaitForAnotherSubscriptionsReplayBacklog$' -count=24
+ok   github.com/k18labs/nucleus/internal/realtime 0.749s
+
+go vet ./internal/realtime ./internal/gateway/websocket ./internal/core
+(exit 0; no output)
+
+git diff --check
+(exit 0; no whitespace errors; Git printed LF-to-CRLF working-copy warnings for edited Go files)
+```
+
+Race checks were also explicitly rerun for the realtime and WebSocket packages after the writer-gate changes: both passed (`realtime 17.048s`, WebSocket cached). A paused socket write can delay revocation completion up to the configured write timeout; the gate is per connection and no state or hub lock is held while waiting or writing.
+
+Policy revocation through `stopSubscription` also supersedes pending overflow markers, and unsubscribe invalidates markers for its exact subscription. Final rerun after these refinements:
+
+```text
+go test ./internal/realtime ./internal/gateway/websocket
+ok   github.com/k18labs/nucleus/internal/realtime 1.219s
+ok   github.com/k18labs/nucleus/internal/gateway/websocket (cached)
+
+go test ./internal/core
+ok   github.com/k18labs/nucleus/internal/core 74.391s
+
+go test -race ./internal/realtime ./internal/gateway/websocket ./internal/core
+ok   github.com/k18labs/nucleus/internal/realtime 18.509s
+ok   github.com/k18labs/nucleus/internal/gateway/websocket (cached)
+ok   github.com/k18labs/nucleus/internal/core 93.043s
+
+go vet ./internal/realtime ./internal/gateway/websocket ./internal/core
+(exit 0; no output)
+
+git diff --check
+(exit 0; no whitespace errors; Git printed LF-to-CRLF working-copy warnings for edited files)
+```

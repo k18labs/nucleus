@@ -411,6 +411,80 @@ func TestRevocationInvalidatesQueuedResyncButOverflowAllowsExactTerminal(t *test
 	if c2.IsMessageCurrent(forged) {
 		t.Fatalf("forged overflow metadata accepted: %+v", forged)
 	}
+	c2.Close()
+	// The overflow connection remains identity-checkable while a marker is pending.
+	c3 := h.open(t)
+	if err := c3.SubscribeCursorRequest(t.Context(), "overflow-then-revoke", h.collection.ID, nil, nil, "overflow-request"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c3)
+	c3.mu.Lock()
+	s3 := c3.subs["overflow-then-revoke"]
+	c3.mu.Unlock()
+	h.hub.overflow(c3, s3, outbox.Event{EventID: "private-watermark", Sequence: 11})
+	pending := Message{Type: "resync_required", SubscriptionID: s3.id, RequestID: s3.requestID, Generation: s3.generation, EventID: "private-watermark", Sequence: 11}
+	h.hub.mu.Lock()
+	_, tracked := h.hub.conns[c3]
+	h.hub.mu.Unlock()
+	if !tracked {
+		t.Fatal("overflow connection was removed before pending marker delivery")
+	}
+	// Hold the writer gate so the overflow marker is definitely queued, then let
+	// identity revocation mark the connection before the writer can validate it.
+	c3.writeMu.Lock()
+	dropDone := make(chan struct{})
+	go func() { defer close(dropDone); h.hub.drop(c3) }()
+	deadline := time.After(time.Second)
+	for c3.IsMessageCurrent(pending) {
+		select {
+		case <-deadline:
+			t.Fatal("revocation did not invalidate the pending overflow watermark")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	peer := make(chan Message, 1)
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		for queuedFrame := range c3.Messages() {
+			_, _ = c3.WriteMessageIfCurrent(queuedFrame, func() error { peer <- queuedFrame; return nil })
+		}
+	}()
+	c3.writeMu.Unlock()
+	select {
+	case <-dropDone:
+	case <-time.After(time.Second):
+		t.Fatal("identity revocation remained blocked after releasing writer gate")
+	}
+	select {
+	case <-writerDone:
+	case <-time.After(time.Second):
+		t.Fatal("writer did not observe revoked overflow connection closure")
+	}
+	select {
+	case leaked := <-peer:
+		t.Fatalf("peer sink received revoked overflow metadata: %+v", leaked)
+	default:
+	}
+
+	// Policy revocation uses stopSubscription; it must also supersede pending
+	// overflow markers even though the connection is already closed.
+	c4 := h.open(t)
+	if err := c4.SubscribeCursorRequest(t.Context(), "overflow-policy-revoke", h.collection.ID, nil, nil, "policy-request"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c4)
+	c4.mu.Lock()
+	s4 := c4.subs["overflow-policy-revoke"]
+	c4.mu.Unlock()
+	h.hub.overflow(c4, s4, outbox.Event{EventID: "policy-watermark", Sequence: 12})
+	policyMarker := Message{Type: "resync_required", SubscriptionID: s4.id, RequestID: s4.requestID, Generation: s4.generation, EventID: "policy-watermark", Sequence: 12}
+	h.hub.stopSubscription(c4, s4, outbox.Event{})
+	if c4.IsMessageCurrent(policyMarker) {
+		t.Fatalf("policy revocation left overflow watermark writable: %+v", policyMarker)
+	}
+	c4.Close()
 }
 
 func TestRevocationDoesNotReorderUnaffectedQueuedFrames(t *testing.T) {
@@ -486,6 +560,65 @@ func TestWriterAndRevocationHaveSingleLinearizationBoundary(t *testing.T) {
 		t.Fatalf("revoked frame passed writer boundary: written=%v err=%v", written, err)
 	}
 	c.Close()
+}
+
+func TestPausedWriterDoesNotBlockOtherConnectionsOrHubState(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	a, b := h.open(t), h.open(t)
+	h.subscribe(t, a, "writer-a", "", nil)
+	h.subscribe(t, b, "writer-b", "", nil)
+	a.mu.Lock()
+	sa := a.subs["writer-a"]
+	a.mu.Unlock()
+	b.mu.Lock()
+	sb := b.subs["writer-b"]
+	b.mu.Unlock()
+	ma := Message{Type: "record.updated", SubscriptionID: sa.id, RequestID: sa.requestID, Generation: sa.generation}
+	mb := Message{Type: "record.updated", SubscriptionID: sb.id, RequestID: sb.requestID, Generation: sb.generation}
+	entered, release := make(chan struct{}), make(chan struct{})
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		_, _ = a.WriteMessageIfCurrent(ma, func() error { close(entered); <-release; return nil })
+	}()
+	<-entered
+	progress := make(chan error, 1)
+	go func() {
+		written, err := b.WriteMessageIfCurrent(mb, func() error { return nil })
+		if err == nil && !written {
+			err = errors.New("second connection frame was not written")
+		}
+		progress <- err
+	}()
+	select {
+	case err := <-progress:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("blocked writer on connection A stalled delivery on connection B")
+	}
+	statsDone := make(chan struct{})
+	go func() { _ = h.hub.Stats(); close(statsDone) }()
+	select {
+	case <-statsDone:
+	case <-time.After(time.Second):
+		t.Fatal("blocked writer on connection A stalled hub Stats")
+	}
+	dropDone := make(chan struct{})
+	go func() { h.hub.drop(b); close(dropDone) }()
+	select {
+	case <-dropDone:
+	case <-time.After(time.Second):
+		t.Fatal("blocked writer on connection A stalled revoke/close on connection B")
+	}
+	close(release)
+	select {
+	case <-writerDone:
+	case <-time.After(time.Second):
+		t.Fatal("connection A writer did not finish")
+	}
+	h.hub.drop(a)
 }
 
 func TestOverflowForOldGenerationDoesNotDisconnectReplacement(t *testing.T) {

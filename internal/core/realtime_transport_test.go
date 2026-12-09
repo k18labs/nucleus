@@ -421,12 +421,16 @@ func TestRealtimeLiveHubDropsBoundedSlowConsumer(t *testing.T) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	if got := f.app.realtimeHub.Stats().Connections; got != 0 {
-		t.Fatalf("connections after slow-consumer drop=%d, want zero", got)
+	if got := f.app.realtimeHub.Stats().Connections; got != 1 {
+		t.Fatalf("connection disappeared before its terminal marker drained: connections=%d", got)
 	}
 	marker, ok := <-connection.Messages()
 	if !ok || marker.Type != "resync_required" {
 		t.Fatalf("slow-consumer marker=%+v, open=%t; want bounded resync marker", marker, ok)
+	}
+	connection.Close()
+	if got := f.app.realtimeHub.Stats().Connections; got != 0 {
+		t.Fatalf("connections after terminal marker drained and close=%d, want zero", got)
 	}
 }
 

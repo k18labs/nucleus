@@ -75,6 +75,7 @@ type Hub struct {
 }
 type Connection struct {
 	mu             sync.Mutex
+	writeMu        sync.Mutex
 	hub            *Hub
 	id             ConnectionIdentity
 	messages       chan Message
@@ -267,11 +268,19 @@ func (c *Connection) SubscribeCursorRequest(ctx context.Context, id, collection 
 }
 func (c *Connection) Unsubscribe(id string) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if _, ok := c.subs[id]; !ok {
+		c.mu.Unlock()
 		return outbox.ErrNotFound
 	}
 	delete(c.subs, id)
+	for marker := range c.overflowFrames {
+		if marker.SubscriptionID == id {
+			delete(c.overflowFrames, marker)
+		}
+	}
+	c.mu.Unlock()
+	c.writeMu.Lock()
+	c.writeMu.Unlock()
 	return nil
 }
 func (c *Connection) Ack(id, eventID string) error {
@@ -312,23 +321,33 @@ func (h *Hub) drop(c *Connection) {
 	h.closeConnection(c, true)
 }
 func (h *Hub) closeConnection(c *Connection, dropped bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if dropped && !c.dropped {
-		h.drops++
+	countDrop := dropped && !c.dropped
+	if countDrop {
 		c.dropped = true
 	}
-	if !c.closed {
-		c.closed = true
-		c.closeReason = closeReasonRevoked
-	}
-	delete(h.conns, c)
+	// Revocation supersedes overflow even if its resync frames are pending.
+	c.closed = true
+	c.closeReason = closeReasonRevoked
+	c.overflowFrames = map[Message]struct{}{}
+	c.terminal = map[Message]struct{}{}
 	if !c.channelClosed {
 		c.channelClosed = true
 		close(c.messages)
 	}
+	c.mu.Unlock()
+	// Mark state before waiting: writers queued behind the gate will observe
+	// revocation and skip output. The gate wait holds neither state nor hub lock.
+	c.writeMu.Lock()
+	c.writeMu.Unlock()
+
+	// Do not hold the hub registry lock while waiting for a write or doing I/O.
+	h.mu.Lock()
+	if countDrop {
+		h.drops++
+	}
+	delete(h.conns, c)
+	h.mu.Unlock()
 }
 func (h *Hub) Stats() Stats {
 	h.mu.Lock()
@@ -581,8 +600,9 @@ func (c *Connection) IsMessageCurrent(m Message) bool {
 // single connection-state operation. Revocation waits for a write already in
 // progress, and once revocation returns no queued frame can begin a write.
 func (c *Connection) WriteMessageIfCurrent(m Message, write func() error) (bool, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	valid := false
 	if c.closed {
 		_, valid = c.overflowFrames[m]
@@ -600,6 +620,7 @@ func (c *Connection) WriteMessageIfCurrent(m Message, write func() error) (bool,
 			}
 		}
 	}
+	c.mu.Unlock()
 	if !valid {
 		return false, nil
 	}
@@ -607,7 +628,24 @@ func (c *Connection) WriteMessageIfCurrent(m Message, write func() error) (bool,
 }
 func (h *Hub) stopSubscription(c *Connection, s *subscription, ev outbox.Event) {
 	c.mu.Lock()
-	if c.closed || c.subs[s.id] != s {
+	if c.closed {
+		// A policy revoke may arrive after overflow has closed the connection
+		// but before its queued resync markers are written. Revoke the whole
+		// overflow terminal set so none of those markers can expose a watermark.
+		supersedeOverflow := c.closeReason == closeReasonOverflow && c.subs[s.id] == s
+		if supersedeOverflow {
+			c.closeReason = closeReasonRevoked
+			c.overflowFrames = map[Message]struct{}{}
+			delete(c.subs, s.id)
+		}
+		c.mu.Unlock()
+		if supersedeOverflow {
+			c.writeMu.Lock()
+			c.writeMu.Unlock()
+		}
+		return
+	}
+	if c.subs[s.id] != s {
 		c.mu.Unlock()
 		return
 	}
@@ -619,6 +657,8 @@ func (h *Hub) stopSubscription(c *Connection, s *subscription, ev outbox.Event) 
 		c.terminal[m] = struct{}{}
 		delete(c.subs, s.id)
 		c.mu.Unlock()
+		c.writeMu.Lock()
+		c.writeMu.Unlock()
 	default:
 		c.mu.Unlock()
 		h.overflow(c, s, ev)
@@ -663,8 +703,23 @@ drained:
 	}
 	c.closed = true
 	c.closeReason = closeReasonOverflow
+	countDrop := !c.dropped
+	c.dropped = true
+	if !c.channelClosed {
+		c.channelClosed = true
+		close(c.messages)
+	}
 	c.mu.Unlock()
-	h.drop(c)
+	// Wait only after marking overflow state and releasing connection state.
+	c.writeMu.Lock()
+	c.writeMu.Unlock()
+	// Keep the connection in the identity-check registry while resync markers
+	// remain pending so later session or membership revocation can clear them.
+	h.mu.Lock()
+	if countDrop {
+		h.drops++
+	}
+	h.mu.Unlock()
 }
 func (h *Hub) checkIdentities(ctx context.Context) {
 	h.mu.Lock()
