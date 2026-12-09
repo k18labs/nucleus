@@ -261,6 +261,19 @@ func TestServiceOptionalPolicyOperandsDenyOnlyAffectedCandidates(t *testing.T) {
 	}
 }
 
+func TestServicePreservesPolicyReadFailure(t *testing.T) {
+	db, repo, scope, _ := setupRepository(t)
+	scope = grantScope(t, scope, "collection.read")
+	addRule(t, db, scope, "collection", "collection.read", "", "allow", always)
+	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	items, err := svc.ListCollections(ctx, scope, 10)
+	if len(items) != 0 || !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.Canceled) || errors.Is(err, ErrDenied) {
+		t.Fatalf("failed policy query returned %v, %v", items, err)
+	}
+}
+
 func TestOversizedStoredRuleDisablesEntireAction(t *testing.T) {
 	ctx := context.Background()
 	db, repo, a, _ := setupRepository(t)

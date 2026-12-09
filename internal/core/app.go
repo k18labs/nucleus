@@ -282,7 +282,12 @@ func (a *App) Close() error {
 }
 
 func healthHandler(healthy func() bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		if !healthy() {
 			http.Error(w, "not ready", http.StatusServiceUnavailable)

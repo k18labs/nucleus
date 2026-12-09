@@ -205,6 +205,24 @@ func TestRESTLoginUnknownProjectAndSafeServiceError(t *testing.T) {
 	}
 }
 
+func TestRESTPolicyStoreOutageAfterAuthentication(t *testing.T) {
+	f := newRESTFixture(t)
+	f.login()
+	f.grant()
+	f.call("GET", projectPath+"/collections", "", nil, 200, "")
+	f.exec("ALTER TABLE policies RENAME TO offline_policies")
+	f.call("GET", projectPath+"/auth/me", "", nil, 200, "")
+	res := f.call("POST", projectPath+"/collections", `{"name":"blocked","schema":{"fields":{}}}`, nil, 503, "UNAVAILABLE")
+	if len(res) != 3 || res["message"] != "Service unavailable." {
+		t.Fatalf("unexpected dependency error response: %v", res)
+	}
+	f.exec("ALTER TABLE offline_policies RENAME TO policies")
+	items := f.call("GET", projectPath+"/collections", "", nil, 200, "")["items"].([]any)
+	if len(items) != 0 {
+		t.Fatal("collection created while policy store was unavailable")
+	}
+}
+
 func TestRESTListBoundsAndStrictFilters(t *testing.T) {
 	f := newRESTFixture(t)
 	f.login()

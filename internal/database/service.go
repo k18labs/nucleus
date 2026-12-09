@@ -13,7 +13,10 @@ import (
 	"github.com/k18labs/nucleus/internal/policy"
 )
 
-var ErrDenied = errors.New("database access denied")
+var (
+	ErrDenied      = errors.New("database access denied")
+	ErrUnavailable = errors.New("database service dependency unavailable")
+)
 
 const maxScanCandidates = 1000
 
@@ -44,6 +47,9 @@ func (s *Service) operation(ctx context.Context, scope identity.ProjectScope, re
 		return operation{}, ErrDenied
 	}
 	rules, err := s.policies.ListRules(ctx, scope, resourceType, action)
+	if err != nil && !errors.Is(err, policy.ErrInvalidRules) {
+		return operation{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
 	if err != nil || len(rules) > policy.MaxRules {
 		return operation{}, ErrDenied
 	}

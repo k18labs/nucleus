@@ -173,6 +173,20 @@ func (c *contract) assertResponse(t *testing.T, method, path string, w *httptest
 	}
 }
 
+func TestHealthProbesRejectUndocumentedMethods(t *testing.T) {
+	f := newRESTFixture(t)
+	for _, path := range []string{"/health/live", "/health/ready"} {
+		for _, method := range []string{"HEAD", "POST", "DELETE", "OPTIONS"} {
+			t.Run(method+path, func(t *testing.T) {
+				response := f.request(method, path, "", nil)
+				if response.Code != 405 || response.Header().Get("Allow") != "GET" {
+					t.Fatalf("got status %d, Allow %q; want 405, GET", response.Code, response.Header().Get("Allow"))
+				}
+			})
+		}
+	}
+}
+
 func TestOpenAPIResponsesMatchServedRoutes(t *testing.T) {
 	c := loadContract(t)
 	f := newRESTFixture(t)

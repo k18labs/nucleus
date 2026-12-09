@@ -9,7 +9,11 @@ import (
 	"github.com/k18labs/nucleus/internal/identity"
 )
 
-// Repository loads the current rules once per scoped operation.
+// ErrInvalidRules means stored rules cannot form a valid authorization decision.
+var ErrInvalidRules = errors.New("invalid stored policy rules")
+
+// Repository loads the current rules once per scoped operation. Invalid rule
+// data returns ErrInvalidRules. Storage failures preserve their cause.
 type Repository interface {
 	ListRules(context.Context, identity.ProjectScope, string, string) ([]Rule, error)
 }
@@ -35,7 +39,7 @@ func (r *sqliteRepository) ListRules(ctx context.Context, scope identity.Project
 	var rules []Rule
 	for rows.Next() {
 		if len(rules) == MaxRules {
-			return nil, errors.New("project action exceeds policy rule limit")
+			return nil, fmt.Errorf("%w: project action exceeds policy rule limit", ErrInvalidRules)
 		}
 		rule := Rule{ProjectID: scope.ProjectID(), ResourceType: resourceType, Action: action}
 		var expression []byte
@@ -44,14 +48,14 @@ func (r *sqliteRepository) ListRules(ctx context.Context, scope identity.Project
 			return nil, fmt.Errorf("read policy rule: %w", err)
 		}
 		if expression == nil {
-			return nil, errors.New("invalid persisted policy expression size")
+			return nil, fmt.Errorf("%w: invalid expression size", ErrInvalidRules)
 		}
 		if version < 1 || (rule.Effect != EffectAllow && rule.Effect != EffectDeny) {
-			return nil, errors.New("invalid persisted policy metadata")
+			return nil, fmt.Errorf("%w: invalid metadata", ErrInvalidRules)
 		}
 		rule.Condition, err = decode(expression, fieldSet{unbound: true})
 		if err != nil {
-			return nil, fmt.Errorf("invalid persisted policy: %w", err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidRules, err)
 		}
 		rules = append(rules, rule)
 	}
