@@ -198,8 +198,8 @@ func TestMigrateAppliesCoreSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 19 {
-		t.Fatalf("migration count = %d, want 19", count)
+	if count != 20 {
+		t.Fatalf("migration count = %d, want 20", count)
 	}
 	for _, table := range []string{"outbox_sequence", "outbox", "record_tombstones", "outbox_legacy_delete_cutover", "outbox_replay_checkpoints", "outbox_replay_checkpoint_context"} {
 		var present int
@@ -258,8 +258,19 @@ func TestReplayCheckpointMigrationRollbackRetriesWithOriginalSourceVersion(t *te
 			if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES('retry-project','retry-project','Retry','active','2026-12-09T00:00:00Z')`); err != nil {
 				t.Fatal(err)
 			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO collections(id,project_id,name,schema_json,schema_version,created_at) VALUES('retry-items','retry-project','items','{"fields":{}}',1,'2000-01-01T00:00:00Z')`); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := db.ExecContext(ctx, `INSERT INTO outbox_sequence(project_id,last_sequence,last_event_id) VALUES('retry-project',4,'retry-head')`); err != nil {
 				t.Fatal(err)
+			}
+			if sourceVersion <= 15 {
+				for sequence := 1; sequence <= 4; sequence++ {
+					eventID := fmt.Sprintf("00000000-0000-4000-8000-%012d", sequence)
+					if _, err := db.ExecContext(ctx, `INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES('retry-project',?,?, 'record.updated','retry-items','row',1,'2000-01-01T00:00:00.000000000Z')`, sequence, eventID); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			if _, err := db.ExecContext(ctx, `CREATE TRIGGER inject_v19_failure BEFORE INSERT ON schema_migrations WHEN NEW.version=19 BEGIN SELECT RAISE(ABORT,'injected checkpoint migration failure'); END`); err != nil {
 				t.Fatal(err)
@@ -412,9 +423,14 @@ func TestSchema17MigrationBackfillsEveryProjectHead(t *testing.T) {
 	}
 }
 
-func TestSchema19PreservesInitializedSchema18CheckpointsAndNewProjects(t *testing.T) {
+func TestSchema20RepairsCorruptedSchema19CheckpointsAndPreservesLaterReplay(t *testing.T) {
 	ctx := context.Background()
-	db := openDatabase(t)
+	dbPath := filepath.Join(t.TempDir(), "schema19-corrupt.db")
+	db, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
 	if err := migrate(ctx, db, migrationFSThrough(t, 15)); err != nil {
 		t.Fatal(err)
 	}
@@ -424,11 +440,12 @@ func TestSchema19PreservesInitializedSchema18CheckpointsAndNewProjects(t *testin
 	if _, err := db.ExecContext(ctx, `INSERT INTO collections(id,project_id,name,schema_json,schema_version,created_at) VALUES('old-items','old','items','{"fields":{}}',1,'2026-12-09T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
+	eventCreatedAt := "2026-12-09T00:00:00.000000000Z"
 	insertEvents := func(project, collection string, start, end int) {
 		t.Helper()
 		for seq := start; seq <= end; seq++ {
 			eventID := fmt.Sprintf("00000000-0000-4000-8000-%012d", seq)
-			if _, err := db.ExecContext(ctx, `INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES(?,?,?,'record.updated',?,'row',1,'2026-12-09T00:00:00.000000000Z')`, project, seq, eventID, collection); err != nil {
+			if _, err := db.ExecContext(ctx, `INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES(?,?,?,'record.updated',?,'row',1,?)`, project, seq, eventID, collection, eventCreatedAt); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -441,7 +458,12 @@ func TestSchema19PreservesInitializedSchema18CheckpointsAndNewProjects(t *testin
 	if err := migrate(ctx, db, migrationFSThrough(t, 18)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES('new','new','New','active','2026-12-09T00:00:00Z')`); err != nil {
+	var schema18Applied string
+	if err := db.QueryRowContext(ctx, `SELECT applied_at FROM schema_migrations WHERE version=18`).Scan(&schema18Applied); err != nil {
+		t.Fatal(err)
+	}
+	eventCreatedAt = mustTimestampPlus(t, schema18Applied, time.Second)
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES('new','new','New','active',?)`, mustTimestampPlus(t, schema18Applied, time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO collections(id,project_id,name,schema_json,schema_version,created_at) VALUES('new-items','new','items','{"fields":{}}',1,'2026-12-09T00:00:00Z')`); err != nil {
@@ -451,6 +473,21 @@ func TestSchema19PreservesInitializedSchema18CheckpointsAndNewProjects(t *testin
 	insertEvents("new", "new-items", 1, 2)
 	if err := migrate(ctx, db, migrationFSThrough(t, 19)); err != nil {
 		t.Fatal(err)
+	}
+	// Simulate the superseded migration-19 behavior on a database that already
+	// applied schema 19, then reopen before the additive repair migration.
+	if _, err := db.ExecContext(ctx, `UPDATE outbox_replay_checkpoints SET sequence=20 WHERE project_id='old'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(ctx, db, migrationFSThrough(t, 20)); err != nil {
+		t.Fatalf("apply additive schema-20 repair after reopen: %v", err)
 	}
 	var checkpoint int64
 	if err := db.QueryRowContext(ctx, `SELECT sequence FROM outbox_replay_checkpoints WHERE project_id='old'`).Scan(&checkpoint); err != nil || checkpoint != 5 {
@@ -487,6 +524,15 @@ func sequences(events []outbox.Event) []int64 {
 		result[i] = event.Sequence
 	}
 	return result
+}
+
+func mustTimestampPlus(t *testing.T, value string, delta time.Duration) string {
+	t.Helper()
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parsed.Add(delta).UTC().Format(time.RFC3339Nano)
 }
 
 func TestSchema16TombstoneUpgradeCheckpointsOnlyPreEpochHistory(t *testing.T) {

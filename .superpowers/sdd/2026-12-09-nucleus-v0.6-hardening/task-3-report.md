@@ -84,11 +84,11 @@ aaa095988ea77f6a1f8bfe08d5145632c86a7ab7
 
 ## Known limits
 
-A database starting at schema 17 is conservatively checkpointed at the schema-16 migration epoch for every project; row-policy subscriptions before that epoch receive the generic snapshot cue and replay later history. This also covers schema-16 databases that were first upgraded from schema 15 and still contain pre-tombstone events. Migration 0019 persists and uses the original source version plus schema-16 applied timestamp, so retry does not change epoch policy.
+A database starting at schema 17 receives a full migration-18 head checkpoint for each project. Source 16 uses the schema-16 epoch to account for pre-tombstone retained history while allowing later tombstoned events to replay. Migration 0019 persists and uses the original source version plus schema-16 applied timestamp, so retry does not change epoch policy.
 
 ## Follow-up: staged schema-16 epoch and wire evidence
 
-The follow-up changes the schema-16 compatibility rule. Migration 0019 adds the persisted epoch timestamp and rebuilds project checkpoints using `max(pruned_through, max(sequence where created_at <= migration 0016 applied_at))` for source versions 16 and 17. The comparison is inclusive; timestamps are normalized to fixed-width UTC nanosecond precision so an event exactly at the epoch belongs to the checkpoint, while an event one nanosecond later remains replayable. Source 15 and older continue to checkpoint each project at its migration-time head. No event type or deletion metadata affects selection.
+Migration 0019 rebuilds only source-16 checkpoints using `max(pruned_through, max(sequence where created_at <= migration 0016 applied_at))`. The comparison is inclusive; timestamps are normalized to fixed-width UTC nanosecond precision so an event exactly at the epoch belongs to the checkpoint, while an event one nanosecond later remains replayable. Source 15 and older, and source 17, preserve the migration-18 full-head checkpoint. No event type or deletion metadata affects selection.
 
 Added migration tests for the exact timestamp boundary, an event one nanosecond after it, source-16 retained history, and the staged 15→16→current path. The populated paired-history WebSocket test stages two schema-15 databases through schema 16, differing only by a private update versus delete, reopens them, then upgrades. It subscribes using a row-restricted viewer cursor and compares complete decoded frames (acknowledgement, eventless checkpoint cue, and the shared post-epoch event frame including ID, sequence, type, request/subscription and resource/collection identifiers). The post-epoch event ID is assigned in the same transaction as append, preventing the dispatcher from observing a random intermediate ID. The existing populated-upgrade test continues to verify owner snapshot refresh and an unrelated owner's eventless cue.
 
@@ -131,7 +131,7 @@ go test ./internal/persistence/sqlite -run '^TestSchema19PreservesInitializedSch
 FAIL
 ```
 
-Migration 0019 now preserves the rows initialized by migration 0018 for source versions other than 16. Source 16 is the one staged path where migration 0018 left no checkpoint; it still rebuilds at the schema-16 epoch. The regression upgrades source 15 to schema 18 at head 5, appends events 6–20, adds a second project with events 1–2, then applies 19. It verifies checkpoint 5 remains, cursor-12 replay yields events 13–20, and the new project has no checkpoint and replays events 1–2 normally.
+Migration 0019 preserves the rows initialized by migration 0018 for source versions other than 16. Source 16 is the staged path where migration 0018 left no checkpoint; it rebuilds at the schema-16 epoch. The regression upgrades source 15 to schema 18 at head 5, appends events 6–20, adds a second project with events 1–2, then applies 19. It verifies checkpoint 5 remains, cursor-12 replay yields events 13–20, and the new project has no checkpoint and replays events 1–2 normally.
 
 The populated paired WebSocket comparison is parameterized for both direct schema 15 → current and staged schema 15 → 16 → current upgrades. Both compare full decoded traces from update-only and private-delete histories. Existing schema-16 tests include an event timestamp exactly equal to the epoch (included in the checkpoint) and one nanosecond later (left for replay). Epoch reconstruction relies on outbox timestamps and the schema migration catalog using correctly ordered clocks; if the host clock moves backward, a pre-epoch event may have a later creation timestamp and fall outside the inferred prefix. This is an operational limitation of reconstructing the historical boundary from timestamps; this fix documents it rather than changing the already-deployed schema-16 representation.
 
@@ -155,6 +155,62 @@ ok   github.com/k18labs/nucleus/internal/persistence/sqlite 15.698s
 ok   github.com/k18labs/nucleus/internal/realtime 37.527s
 ok   github.com/k18labs/nucleus/internal/database 12.938s
 ok   github.com/k18labs/nucleus/internal/gateway/websocket 2.578s
+
+go vet ./internal/persistence/sqlite ./internal/realtime ./internal/database ./internal/gateway/websocket
+(exit 0; no output)
+
+git diff --check
+(exit 0; only LF-to-CRLF working-copy notices)
+```
+
+Final focused rerun and migration identity checks:
+
+```text
+go test ./internal/persistence/sqlite -run '^Test(Schema20RepairsCorruptedSchema19CheckpointsAndPreservesLaterReplay|Schema19PreservesInitializedSchema18CheckpointsAndNewProjects|PopulatedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete|Schema16TombstoneUpgradeCheckpointsOnlyPreEpochHistory|StagedSchema15To16CheckpointIgnoresPrivateEventType|ReplayCheckpointMigrationRollbackRetriesWithOriginalSourceVersion|MigrateAppliesCoreSchemaAndIsIdempotent)$' -count=1 -timeout=120s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 0.521s
+
+go test -race -count=1 ./internal/persistence/sqlite ./internal/realtime ./internal/database ./internal/gateway/websocket
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 13.356s
+ok   github.com/k18labs/nucleus/internal/realtime 30.909s
+ok   github.com/k18labs/nucleus/internal/database 10.866s
+ok   github.com/k18labs/nucleus/internal/gateway/websocket 2.172s
+
+git diff 9d256db --quiet -- internal/persistence/sqlite/migrations/0019_realtime_checkpoint_epoch.sql
+(exit 0; 0019 unchanged from superseded migration commit)
+
+git diff d698e84 --quiet -- internal/persistence/sqlite/migrations/0014_realtime_retention_watermark.sql internal/persistence/sqlite/migrations/0017_realtime_legacy_delete_cutover.sql
+(exit 0; 0014 and 0017 unchanged)
+```
+
+## Forward repair: migration 0020
+
+Because migration 0019 may already have been applied to a local database, added migration 0020 without changing 0019. The repair reads the persisted original source schema version and schema-18 applied timestamp. For source versions through 15 and source 17, it rebuilds checkpoint rows only for projects whose parsed creation timestamp is at or before the original schema-18 boundary, using the highest retained event sequence at or before that timestamp and the current retention floor. It omits projects created later, preserving their ordinary replay. Source 16 keeps its correctly reconstructed schema-16 epoch rows. If a project creation timestamp cannot be parsed, the migration fails transactionally rather than silently dropping its checkpoint.
+
+The test creates a populated source-15 database with checkpoint 5, upgrades it through schema 19, appends sequences 6–20, creates a project after the schema-18 timestamp with sequences 1–2, corrupts the old checkpoint to 20 to reproduce superseded 0019, closes and reopens, then applies 0020. It verifies the original checkpoint is restored, cursor 12 still reads sequences 13–20, and the later project has no checkpoint and reads 1–2 normally. The retry fixture now supplies retained event rows so its expected boundary is derivable from migration-time metadata.
+
+The migration-0020 regression was red against the superseded migration behavior:
+
+```text
+go test ./internal/persistence/sqlite -run '^TestSchema20RepairsCorruptedSchema19CheckpointsAndPreservesLaterReplay$' -count=1 -timeout=60s
+--- FAIL: TestSchema20RepairsCorruptedSchema19CheckpointsAndPreservesLaterReplay
+    migrations_test.go:481: existing schema-18 checkpoint=20 err=<nil>, want preserved migration boundary 5
+FAIL
+```
+
+Final verification after migration 0020:
+
+```text
+go test ./internal/persistence/sqlite -run '^TestSchema20RepairsCorruptedSchema19CheckpointsAndPreservesLaterReplay$' -count=1 -timeout=60s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 0.131s
+
+go test ./internal/persistence/sqlite -count=1
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 1.260s
+
+go test ./internal/persistence/sqlite ./internal/realtime ./internal/database ./internal/gateway/websocket -count=1
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 1.366s
+ok   github.com/k18labs/nucleus/internal/realtime 3.542s
+ok   github.com/k18labs/nucleus/internal/database 0.942s
+ok   github.com/k18labs/nucleus/internal/gateway/websocket 0.462s
 
 go vet ./internal/persistence/sqlite ./internal/realtime ./internal/database ./internal/gateway/websocket
 (exit 0; no output)

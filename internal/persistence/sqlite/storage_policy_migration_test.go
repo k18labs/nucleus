@@ -16,7 +16,7 @@ func TestStoragePolicyUpgradeSeedsWildcardAndPreservesCustomRoles(t *testing.T) 
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
-		"INSERT INTO projects VALUES ('p','p','p','active','before'),('q','q','q','active','before')",
+		"INSERT INTO projects VALUES ('p','p','p','active','2000-01-01T00:00:00Z'),('q','q','q','active','2000-01-01T00:00:00Z')",
 		`INSERT INTO roles VALUES ('p','old','developer','["collection.read"]',2),('q','custom','developer','["unknown.permission"]',7)`,
 		`INSERT INTO policies(project_id,id,resource_type,resource_id,action,effect,expression_json,version,created_at) VALUES ('p','old','bucket','one','bucket.read','deny','{"op":"true"}',1,'before')`,
 	} {

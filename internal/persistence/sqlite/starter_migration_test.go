@@ -23,8 +23,8 @@ func TestStarterProjectMigrationPreservesReservation(t *testing.T) {
 				t.Fatal(err)
 			}
 			statements := []string{
-				"INSERT INTO projects VALUES ('legacy-id', 'starter', 'Starter Project', 'active', 'previously')",
-				"INSERT INTO projects VALUES ('other-id', 'other', 'Starter Project', 'active', 'previously')",
+				"INSERT INTO projects VALUES ('legacy-id', 'starter', 'Starter Project', 'active', '2000-01-01T00:00:00Z')",
+				"INSERT INTO projects VALUES ('other-id', 'other', 'Starter Project', 'active', '2000-01-01T00:00:00Z')",
 			}
 			if tc.assigned {
 				statements = append(statements,

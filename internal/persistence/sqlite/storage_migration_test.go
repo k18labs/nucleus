@@ -16,7 +16,7 @@ func TestStorageMigrationUpgradesV9AndRejectsChecksumChanges(t *testing.T) {
 	if err := migrate(ctx, db, migrationPrefix(t, "migrations/000[1-9]_*.sql")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("INSERT INTO projects VALUES ('existing','existing','Existing','active','before')"); err != nil {
+	if _, err := db.Exec("INSERT INTO projects VALUES ('existing','existing','Existing','active','2000-01-01T00:00:00Z')"); err != nil {
 		t.Fatal(err)
 	}
 	if err := Migrate(ctx, db); err != nil {
@@ -53,7 +53,7 @@ func TestStorageMigrationEnforcesCompositeForeignKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, query := range []string{
-		"INSERT INTO projects VALUES ('a','a','A','active','before'), ('b','b','B','active','before')",
+		"INSERT INTO projects VALUES ('a','a','A','active','2000-01-01T00:00:00Z'), ('b','b','B','active','2000-01-01T00:00:00Z')",
 		"INSERT INTO buckets(project_id,id,name,quota_bytes,policy_version,created_at) VALUES ('a','bucket','Files',10,1,'after')",
 	} {
 		if _, err := db.Exec(query); err != nil {

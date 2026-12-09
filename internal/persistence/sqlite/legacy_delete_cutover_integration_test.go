@@ -544,7 +544,7 @@ func TestPopulatedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t 
 	for _, upgrade := range []struct {
 		name   string
 		staged bool
-	}{{name: "direct-15-to-current"}, {name: "staged-15-through-16" , staged: true}} {
+	}{{name: "direct-15-to-current"}, {name: "staged-15-through-16", staged: true}} {
 		t.Run(upgrade.name, func(t *testing.T) {
 			updateTrace := buildTrace(t, outbox.EventRecordUpdated, upgrade.staged)
 			deleteTrace := buildTrace(t, outbox.EventRecordDeleted, upgrade.staged)

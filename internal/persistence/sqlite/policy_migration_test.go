@@ -9,7 +9,7 @@ func TestPolicyMigrationPreservesLegacyRowsAndEnforcesCollectionScope(t *testing
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
-		"INSERT INTO projects VALUES ('p','first','First','active','before'),('q','second','Second','active','before')",
+		"INSERT INTO projects VALUES ('p','first','First','active','2000-01-01T00:00:00Z'),('q','second','Second','active','2000-01-01T00:00:00Z')",
 		"INSERT INTO collections VALUES ('p','c','notes','{\"fields\":{}}',1,'before')",
 		`INSERT INTO policies VALUES ('p','all','record',NULL,'record.read','allow','{ "op": "true" }',7,'first'),
 			('p','one','record','r','record.read','deny','{"op":"true"}',9,'second')`,

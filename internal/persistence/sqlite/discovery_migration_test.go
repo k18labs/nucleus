@@ -9,7 +9,7 @@ func TestDiscoveryMigrationOnlyBackfillsKnownDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"created", "adopted", "custom", "older"} {
-		if _, err := db.Exec("INSERT INTO projects VALUES (?,?,?,'active','before')", id, id, id); err != nil {
+		if _, err := db.Exec("INSERT INTO projects VALUES (?,?,?,'active','2000-01-01T00:00:00Z')", id, id, id); err != nil {
 			t.Fatal(err)
 		}
 		if id != "older" {
