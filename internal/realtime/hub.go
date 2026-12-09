@@ -761,11 +761,24 @@ func (h *Hub) dispatchSubscriptionEvent(ctx context.Context, c *Connection, s *s
 	}
 	c.mu.Unlock()
 	if ev.CollectionID == s.collection {
-		if ev.Type == outbox.EventRecordDeleted && s.filter != nil {
+		legacyDelete := ev.Type == outbox.EventRecordDeleted && len(ev.DeleteSnapshot) == 0
+		if ev.Type == outbox.EventRecordDeleted && (s.filter != nil || legacyDelete) {
 			// The old row cannot be tested against the filter. Authorize its actual
-			// resource, then send only a collection-authorized, eventless snapshot cue.
-			allowed, err := h.authorizeOutboxEvent(ctx, scope, ev, s.filter)
-			if errors.Is(err, database.ErrDenied) {
+			// resource when a tombstone exists, then send only an eventless cue. For
+			// a legacy delete without a tombstone, require unconditional collection
+			// read access before sending a generic eventless cue.
+			allowed := false
+			var err error
+			if legacyDelete {
+				err = h.db.AuthorizeLegacyDeleteResync(ctx, scope, s.collection, ev.ResourceID)
+				allowed = err == nil
+			} else {
+				allowed, err = h.authorizeOutboxEvent(ctx, scope, ev, s.filter)
+			}
+			if errors.Is(err, database.ErrLegacyDeleteHidden) {
+				h.advanceSubscription(c, s, ev.Sequence)
+				return false
+			} else if errors.Is(err, database.ErrDenied) {
 				h.stopSubscription(c, s, ev)
 				return false
 			} else if err != nil && !errors.Is(err, database.ErrNotFound) {
@@ -927,6 +940,14 @@ func (c *Connection) WriteMessageIfCurrent(m Message, write func() error) (bool,
 // WriteMessageIfCurrentContext revalidates identity and collection access
 // before sending overflow watermarks, which may have waited in the queue.
 func (c *Connection) WriteMessageIfCurrentContext(ctx context.Context, m Message, write func() error) (bool, error) {
+	return c.WriteAuthorizedMessageIfCurrentContext(ctx, m, func(Message) error { return write() })
+}
+
+// WriteAuthorizedMessageIfCurrentContext passes the exact message admitted
+// after identity and policy revalidation to the transport writer. A queued
+// marker can be downgraded during validation, so transports must serialize the
+// callback argument rather than a value captured before authorization.
+func (c *Connection) WriteAuthorizedMessageIfCurrentContext(ctx context.Context, m Message, write func(Message) error) (bool, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	queuedMessage := m
@@ -970,18 +991,12 @@ func (c *Connection) WriteMessageIfCurrentContext(ctx context.Context, m Message
 	if overflowMarker {
 		// Access can change after overflow queued this marker. Resolve any
 		// event-bearing watermark and authorize the actual resource before output.
-		scope, err := c.hub.currentScope(ctx, id)
-		if err == nil && sub == nil {
-			err = database.ErrDenied
-		}
-		if err == nil {
-			m, err = c.hub.authorizeQueuedMarker(ctx, scope, sub, m)
-		}
+		_, admitted, err := c.hub.revalidateQueuedMarker(ctx, id, sub, m)
 		if err != nil {
-			if errors.Is(err, database.ErrDenied) || errors.Is(err, database.ErrNotFound) {
+			if errors.Is(err, database.ErrDenied) || errors.Is(err, database.ErrNotFound) || errors.Is(err, ErrInvalidTicket) {
 				c.hub.dropAsync(c)
 			}
-			return false, nil
+			return false, err
 		}
 		if c.beforeAdmission != nil {
 			c.beforeAdmission()
@@ -992,7 +1007,7 @@ func (c *Connection) WriteMessageIfCurrentContext(ctx context.Context, m Message
 			valid = false
 		}
 		if valid {
-			admitted := m
+			m = admitted
 			c.admittedFrame = &admitted
 		}
 		c.mu.Unlock()
@@ -1000,15 +1015,12 @@ func (c *Connection) WriteMessageIfCurrentContext(ctx context.Context, m Message
 			return false, nil
 		}
 	} else if ordinaryMarker {
-		scope, err := c.hub.currentScope(ctx, id)
-		if errors.Is(err, ErrInvalidTicket) {
-			c.hub.dropAsync(c)
-			return false, nil
-		}
-		if err == nil {
-			m, err = c.hub.authorizeQueuedMarker(ctx, scope, sub, m)
-		}
+		scope, admitted, err := c.hub.revalidateQueuedMarker(ctx, id, sub, m)
 		if err != nil {
+			if errors.Is(err, ErrInvalidTicket) {
+				c.hub.dropAsync(c)
+				return false, nil
+			}
 			if errors.Is(err, database.ErrDenied) || errors.Is(err, database.ErrNotFound) {
 				c.hub.stopSubscription(c, sub, outbox.Event{})
 				return false, nil
@@ -1018,8 +1030,8 @@ func (c *Connection) WriteMessageIfCurrentContext(ctx context.Context, m Message
 		c.mu.Lock()
 		valid = !c.closed && c.subs[m.SubscriptionID] == sub && sub.generation == m.Generation && sub.requestID == m.RequestID
 		if valid {
+			m = admitted
 			c.id.scope = scope
-			admitted := m
 			c.admittedFrame = &admitted
 		}
 		c.mu.Unlock()
@@ -1030,7 +1042,7 @@ func (c *Connection) WriteMessageIfCurrentContext(ctx context.Context, m Message
 	if c.afterAdmission != nil {
 		c.afterAdmission()
 	}
-	err := write()
+	err := write(m)
 	c.mu.Lock()
 	if c.admittedFrame != nil && *c.admittedFrame == m {
 		c.admittedFrame = nil
@@ -1054,9 +1066,7 @@ func (h *Hub) authorizeQueuedMarker(ctx context.Context, scope identity.ProjectS
 	}
 	result, err := h.authorizeEventCursorDetails(ctx, scope, sub.collection, sub.filter, m.EventID, m.Sequence)
 	if err != nil && !errors.Is(err, database.ErrDenied) && !errors.Is(err, database.ErrNotFound) {
-		if collectionErr := h.db.AuthorizeCollectionResync(ctx, scope, sub.collection); collectionErr != nil {
-			return Message{}, collectionErr
-		}
+		return Message{}, err
 	}
 	if err == nil && result.allowed && result.eventBearing {
 		return m, nil
@@ -1067,6 +1077,33 @@ func (h *Hub) authorizeQueuedMarker(ctx context.Context, scope identity.ProjectS
 	m.Type = "resync_required"
 	m.EventID, m.Sequence, m.CollectionID, m.ResourceID, m.Version = "", 0, "", "", 0
 	return m, nil
+}
+
+func (h *Hub) revalidateQueuedMarker(ctx context.Context, id ConnectionIdentity, sub *subscription, m Message) (identity.ProjectScope, Message, error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		scope, err := h.currentScope(ctx, id)
+		if err == nil && sub == nil {
+			err = database.ErrDenied
+		}
+		admitted := m
+		if err == nil {
+			admitted, err = h.authorizeQueuedMarker(ctx, scope, sub, m)
+		}
+		if err == nil || errors.Is(err, database.ErrDenied) || errors.Is(err, database.ErrNotFound) || errors.Is(err, ErrInvalidTicket) || errors.Is(err, outbox.ErrInvalid) {
+			return scope, admitted, err
+		}
+		if attempt == 2 {
+			return identity.ProjectScope{}, Message{}, err
+		}
+		timer := time.NewTimer(time.Duration(attempt+1) * 10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return identity.ProjectScope{}, Message{}, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return identity.ProjectScope{}, Message{}, errors.New("unreachable queued marker authorization retry")
 }
 func (h *Hub) stopSubscription(c *Connection, s *subscription, ev outbox.Event) {
 	c.mu.Lock()

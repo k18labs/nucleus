@@ -321,42 +321,84 @@ go vet ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./int
 git diff --check
 (exit 0; only LF-to-CRLF working-copy notices)
 
-go test -race -count=1 ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
-(running at report update)
-```
+Round-3 race output previously recorded below this point was duplicated and stale; final-head verification for the current fix round is recorded in the round-4 section. End of prior verification block.
 
-The final race run uses `-count=1`:
+## Independent re-review fix round 4
+
+### Findings and changes
+
+- Added `WriteAuthorizedMessageIfCurrentContext`, which passes the actual post-revalidation `Message` to the transport callback. The ordinary and overflow paths assign the returned sanitized value back to the outer message; this avoids shadowing it and accidentally serializing the pre-authorization value. The WebSocket handler now serializes only the callback argument.
+- Added real client WebSocket tests that decode ordinary and overflow frames after a row-specific deny is installed at a deterministic writer barrier. The overflow case checks the dropped-connection counter before releasing the marker. The ordinary case sends a follow-up ping to prove the authorized connection remains usable.
+- Updated the `outbox.Event` comment: `DeleteSnapshot` is internal authorization-only metadata and contains only active record-read policy fields. It must never be serialized or delivered.
+- For a retained pre-migration delete with no tombstone, only an unconditional collection-wide read allow can produce a generic eventless cue. A known row-specific deny, row-dependent deny, or row-dependent-only allow suppresses the activity and preserves the subscription. No missing old row fields are invented or inferred.
+- Queued marker revalidation now propagates transient event and collection lookup failures through a bounded three-attempt retry. It does not turn indeterminate failures into a successful downgrade or access denial. Invalid identity still revokes, and explicit collection denial follows the existing stop/drop path.
+
+### Test-first red evidence
+
+The actual peer WebSocket tests failed before the admitted-message assignment fix: both ordinary and overflow downgrade frames still contained the denied event ID.
 
 ```text
-go test -race -count=1 ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
-ok   github.com/k18labs/nucleus/internal/realtime 24.917s
-ok   github.com/k18labs/nucleus/internal/outbox 10.119s
-ok   github.com/k18labs/nucleus/internal/persistence/sqlite 8.851s
-ok   github.com/k18labs/nucleus/internal/database 10.828s
-ok   github.com/k18labs/nucleus/internal/core 93.701s
+go test ./internal/gateway/websocket -run 'Test(Ordinary|Overflow)PolicyDowngradeIsSerializedAsEventlessWebSocketFrame' -count=1 -timeout=30s
+--- FAIL: TestOrdinaryPolicyDowngradeIsSerializedAsEventlessWebSocketFrame
+    handler_test.go:188: decoded websocket frame leaked denied event_id "1ad201d2-c07d-4006-a751-20d28e99e547" (expected "1ad201d2-c07d-4006-a751-20d28e99e547" to remain private): map[string]interface {}{"event_id":"1ad201d2-c07d-4006-a751-20d28e99e547", "request_id":"wire-request", "sequence":1, "subscription_id":"wire-sub", "type":"subscribed"}
+--- FAIL: TestOverflowPolicyDowngradeIsSerializedAsEventlessWebSocketFrame
+    handler_test.go:245: decoded overflow websocket frame leaked denied event_id "8da58403-fbfd-4c6c-b8f0-5574419ac259"
+FAIL
 ```
 
-After adding the explicit expired/unknown cursor status, the affected packages were rerun uncached:
+The legacy replay test failed before the missing-tombstone recovery branch, and all four queued-marker transient cases failed before bounded retry was added:
 
 ```text
-go test -race -count=1 ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database
-ok   github.com/k18labs/nucleus/internal/realtime 22.883s
-ok   github.com/k18labs/nucleus/internal/outbox 8.938s
-ok   github.com/k18labs/nucleus/internal/persistence/sqlite 7.998s
-ok   github.com/k18labs/nucleus/internal/database 9.770s
+go test ./internal/realtime -run '^TestLegacyDeleteWithoutTombstoneProducesSafeReplayCue$' -count=1 -timeout=10s
+--- FAIL: TestLegacyDeleteWithoutTombstoneProducesSafeReplayCue
+    hub_test.go:1643: message timed out
+FAIL
 
-go test -race -count=1 ./internal/core
-ok   github.com/k18labs/nucleus/internal/core 89.698s
+go test ./internal/realtime -run '^TestQueuedMarkersRetryTransientCursorAndCollectionStorageFailures$' -count=1 -timeout=30s
+--- FAIL: TestQueuedMarkersRetryTransientCursorAndCollectionStorageFailures/ordinary/cursor
+    hub_test.go:418: transient cursor failure prevented ordinary marker delivery: written=false callback=false err=unreachable queued marker authorization retry
+--- FAIL: TestQueuedMarkersRetryTransientCursorAndCollectionStorageFailures/ordinary/collection
+    hub_test.go:418: transient collection failure prevented ordinary marker delivery: written=false callback=false err=unreachable queued marker authorization retry
+--- FAIL: TestQueuedMarkersRetryTransientCursorAndCollectionStorageFailures/overflow/cursor
+    hub_test.go:418: transient cursor failure prevented overflow marker delivery: written=false callback=false err=unreachable queued marker authorization retry
+--- FAIL: TestQueuedMarkersRetryTransientCursorAndCollectionStorageFailures/overflow/collection
+    hub_test.go:418: transient collection failure prevented overflow marker delivery: written=false callback=false err=unreachable queued marker authorization retry
+FAIL
+```
 
-go test -race ./internal/realtime -run 'TestRetentionBetweenCoverageAndReplayPageCannotSkipGap|TestFilteredDeleteNeverExposesDeniedResourceCursor|TestQueuedEventBearingWatermarkRechecksCurrentPolicyBeforeWrite|TestEventlessSubscribeDoesNotAdvanceConnectionOrderingFence|TestRetentionBoundaryCursorResumesAfterAppendOnNewConnection' -count=5
-ok   github.com/k18labs/nucleus/internal/realtime 7.565s
+### Verification
 
-Migration 0014 baseline hash comparison:
-git rev-parse 1db099b:internal/persistence/sqlite/migrations/0014_realtime_retention_watermark.sql
-80f5e4e44b471a88d097d786416bda4964b94012
-git rev-parse HEAD:internal/persistence/sqlite/migrations/0014_realtime_retention_watermark.sql
-80f5e4e44b471a88d097d786416bda4964b94012
+```text
+go test ./internal/gateway/websocket ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+ok   github.com/k18labs/nucleus/internal/gateway/websocket 0.431s
+ok   github.com/k18labs/nucleus/internal/realtime 2.503s
+ok   github.com/k18labs/nucleus/internal/outbox 0.625s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 0.528s
+ok   github.com/k18labs/nucleus/internal/database 0.684s
+ok   github.com/k18labs/nucleus/internal/core 74.475s
+
+go test -race -count=1 ./internal/gateway/websocket ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+ok   github.com/k18labs/nucleus/internal/gateway/websocket 2.072s
+ok   github.com/k18labs/nucleus/internal/realtime 24.384s
+ok   github.com/k18labs/nucleus/internal/outbox 7.801s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 6.717s
+ok   github.com/k18labs/nucleus/internal/database 8.529s
+ok   github.com/k18labs/nucleus/internal/core 90.387s
+
+go test ./internal/gateway/websocket -run 'Test(Ordinary|Overflow)PolicyDowngradeIsSerializedAsEventlessWebSocketFrame' -count=5
+ok   github.com/k18labs/nucleus/internal/gateway/websocket 1.660s
+
+go vet ./internal/gateway/websocket ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+(exit 0; no output)
 
 git diff --check
-(exit 0; only LF-to-CRLF working-copy notices)
+(exit 0; LF-to-CRLF working-copy notices only)
+
+Migration 0014 compatibility:
+git rev-parse 1db099b:internal/persistence/sqlite/migrations/0014_realtime_retention_watermark.sql
+80f5e4e44b471a88d097d786416bda4964b94012
+git hash-object internal/persistence/sqlite/migrations/0014_realtime_retention_watermark.sql
+80f5e4e44b471a88d097d786416bda4964b94012
 ```
+
+Known limits: queued marker lookups retry transient failures three times with short backoff, then return the unresolved error. A retained pre-migration delete whose old row cannot be proven under unconditional collection-wide read policy is silently skipped and advances that subscription; the server cannot reconstruct policy inputs that were not persisted. For new deletes, tombstones retain only active read-policy operands, so a filter that depends on a different field receives an eventless resync cue after row authorization.

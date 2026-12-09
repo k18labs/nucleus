@@ -29,8 +29,11 @@ const (
 	timestampLayout              = "2006-01-02T15:04:05.000000000Z"
 )
 
-// Event deliberately contains no record data. Consumers must fetch a current
-// record through the authorized database service before any delivery.
+// Event contains no user record payload. DeleteSnapshot may contain only the
+// policy fields needed to authorize a delete, captured in the record-delete
+// transaction. It is internal authorization metadata: transport consumers
+// must never serialize or deliver it. New snapshots are populated from active
+// record-read policy operands, not from the full deleted record.
 type Event struct {
 	ProjectID      string
 	Sequence       int64

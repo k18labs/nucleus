@@ -63,6 +63,29 @@ func TestServiceCollectionAuthorization(t *testing.T) {
 	}
 }
 
+func TestLegacyDeleteResyncRequiresUnconditionalReadAndNoKnownDeny(t *testing.T) {
+	ctx := context.Background()
+	db, repo, scope, _ := setupRepository(t)
+	scope = grantScope(t, scope, "record.read")
+	c := createTestCollection(t, repo, scope, "legacy-delete", map[string]Field{"owner": {Type: FieldTypeString}})
+	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	addRule(t, db, scope, "record", "record.read", "", "allow", always)
+	if err := svc.AuthorizeLegacyDeleteResync(ctx, scope, c.ID, "deleted-row"); err != nil {
+		t.Fatalf("unconditional collection allow rejected: %v", err)
+	}
+	addRule(t, db, scope, "record", "record.read", "deleted-row", "deny", always)
+	if err := svc.AuthorizeLegacyDeleteResync(ctx, scope, c.ID, "deleted-row"); !errors.Is(err, ErrLegacyDeleteHidden) {
+		t.Fatalf("known row-specific deny authorized legacy resync: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM policies WHERE project_id=? AND action='record.read'`, scope.ProjectID()); err != nil {
+		t.Fatal(err)
+	}
+	addRule(t, db, scope, "record", "record.read", "", "allow", owned)
+	if err := svc.AuthorizeLegacyDeleteResync(ctx, scope, c.ID, "deleted-row"); !errors.Is(err, ErrLegacyDeleteHidden) {
+		t.Fatalf("row-dependent read authorized legacy resync without old values: %v", err)
+	}
+}
+
 func TestServiceRecordDecisionsAndPatches(t *testing.T) {
 	ctx := context.Background()
 	db, repo, a, b := setupRepository(t)

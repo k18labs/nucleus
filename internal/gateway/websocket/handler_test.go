@@ -1,10 +1,278 @@
 package websocket
 
 import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	ws "github.com/coder/websocket"
+	"github.com/k18labs/nucleus/internal/admin"
+	"github.com/k18labs/nucleus/internal/auth"
+	"github.com/k18labs/nucleus/internal/bootstrap"
+	"github.com/k18labs/nucleus/internal/database"
+	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/outbox"
+	"github.com/k18labs/nucleus/internal/persistence/sqlite"
+	"github.com/k18labs/nucleus/internal/policy"
+	"github.com/k18labs/nucleus/internal/projects"
 	"github.com/k18labs/nucleus/internal/realtime"
 )
+
+type wireFixture struct {
+	db         *sql.DB
+	data       *database.Service
+	tickets    *realtime.Tickets
+	hub        *realtime.Hub
+	handler    *Handler
+	server     *httptest.Server
+	scope      identity.ProjectScope
+	projectID  string
+	collection database.Collection
+	token      string
+}
+
+func newWireFixture(t *testing.T) *wireFixture {
+	return newWireFixtureWithQueue(t, 32)
+}
+
+func newWireFixtureWithQueue(t *testing.T, queue int) *wireFixture {
+	t.Helper()
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "wire.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := sqlite.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	passwords, err := auth.NewPasswordManager(auth.PasswordParams{MemoryKiB: 8 * 1024, Iterations: 1, Threads: 1}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login, err := auth.NewService(db, passwords)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrapPath := filepath.Join(t.TempDir(), "bootstrap.token")
+	if _, err := bootstrap.Ensure(ctx, db, bootstrapPath, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	bootstrapToken, err := os.ReadFile(bootstrapPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := login.EnrollOperator(ctx, string(bootstrapToken), "wire@example.test", "a long passphrase for websocket tests"); err != nil {
+		t.Fatal(err)
+	}
+	credentials, err := login.AuthenticateOperator(ctx, "wire@example.test", "a long passphrase for websocket tests")
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal, err := login.ValidateAccess(ctx, credentials.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	platform, err := login.ResolvePlatformScope(ctx, principal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := admin.NewService(db, login).CreateProject(ctx, platform, "Wire test", "wire-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := login.ResolveProjectScope(ctx, principal, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := database.NewSQLiteRepository(db)
+	collection, err := records.CreateCollection(ctx, scope, "wire-records", database.CollectionSchema{Fields: map[string]database.Field{"label": {Type: database.FieldTypeString, Required: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.ExecContext(ctx, `INSERT INTO policies(project_id,id,collection_id,resource_type,action,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),?,'record','record.read','allow','{"op":"true"}',1,?),(?,hex(randomblob(16)),?,'record','record.write','allow','{"op":"true"}',1,?)`, project.ID, collection.ID, time.Now().UTC().Format(time.RFC3339Nano), project.ID, collection.ID, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := database.NewService(records, policy.NewSQLiteRepository(db))
+	tickets, err := realtime.NewTickets(login, realtime.TicketConfig{TTL: 30 * time.Second, GlobalLimit: 8, PerSessionLimit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := realtime.DefaultConfig()
+	cfg.QueueEvents = queue
+	hub, err := realtime.NewHub(login, data, outbox.NewSQLiteRepository(db), projects.NewSQLiteRepository(db), tickets, cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	go func() { _ = hub.Run(runCtx) }()
+	handler, err := New(tickets, hub, "https://wire.example.test", 16<<10, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	t.Cleanup(func() {
+		cancel()
+		_ = handler.Close(context.Background())
+		server.Close()
+	})
+	return &wireFixture{db: db, data: data, tickets: tickets, hub: hub, handler: handler, server: server, scope: scope, projectID: project.ID, collection: collection, token: credentials.AccessToken}
+}
+
+func (f *wireFixture) connect(t *testing.T) *ws.Conn {
+	t.Helper()
+	ticket, err := f.tickets.Issue(t.Context(), f.token, f.projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, _, err := ws.Dial(t.Context(), "ws"+strings.TrimPrefix(f.server.URL, "http"), &ws.DialOptions{
+		HTTPHeader:   http.Header{"Origin": []string{"https://wire.example.test"}},
+		Subprotocols: []string{"nucleus.v1", "nucleus.auth." + ticket.Value},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(ws.StatusNormalClosure, "test complete") })
+	return conn
+}
+
+func TestOrdinaryPolicyDowngradeIsSerializedAsEventlessWebSocketFrame(t *testing.T) {
+	f := newWireFixture(t)
+	created, err := f.data.CreateRecord(t.Context(), f.scope, f.collection.ID, map[string]json.RawMessage{"label": json.RawMessage(`"private"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var eventID string
+	if err := f.db.QueryRowContext(t.Context(), `SELECT event_id FROM outbox WHERE project_id=? AND resource_id=? AND event_type='record.created'`, f.projectID, created.ID).Scan(&eventID); err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	f.handler.SetBeforeHubWriteForTesting(func(m realtime.Message) {
+		if m.EventID != "" {
+			once.Do(func() { close(entered); <-release })
+		}
+	})
+	conn := f.connect(t)
+	if err := conn.Write(t.Context(), ws.MessageText, []byte(`{"type":"subscribe","request_id":"wire-request","subscription_id":"wire-sub","collection_id":"`+f.collection.ID+`","cursor":"`+eventID+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("event frame did not reach the writer barrier")
+	}
+	_, err = f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,resource_type,resource_id,action,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),'record',?,'record.read','deny','{"op":"true"}',1,?)`, f.projectID, created.ID, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allowed, authErr := f.data.AuthorizeRecordEvent(t.Context(), f.scope, f.collection.ID, created.ID, "record.created", nil); authErr != nil || allowed {
+		t.Fatalf("installed row deny not effective: allowed=%v err=%v", allowed, authErr)
+	}
+	releaseOnce.Do(func() { close(release) })
+	frame := readWireJSON(t, conn)
+	if got, _ := frame["event_id"].(string); got != "" {
+		t.Fatalf("decoded websocket frame leaked denied event_id %q (expected %q to remain private): %#v", got, eventID, frame)
+	}
+	if got, _ := frame["sequence"].(float64); got != 0 {
+		t.Fatalf("decoded websocket frame leaked denied sequence %v", got)
+	}
+	if frame["type"] != "resync_required" {
+		t.Fatalf("decoded websocket frame type = %v, want resync_required", frame["type"])
+	}
+	if err := conn.Write(t.Context(), ws.MessageText, []byte(`{"type":"ping","request_id":"still-open"}`)); err != nil {
+		t.Fatalf("ordinary policy downgrade closed websocket: %v", err)
+	}
+	if pong := readWireJSON(t, conn); pong["type"] != "pong" || pong["request_id"] != "still-open" {
+		t.Fatalf("ordinary policy downgrade removed the legitimate connection: %v", pong)
+	}
+}
+
+func TestOverflowPolicyDowngradeIsSerializedAsEventlessWebSocketFrame(t *testing.T) {
+	f := newWireFixtureWithQueue(t, 1)
+	ackEntered, releaseAck := make(chan struct{}), make(chan struct{})
+	markerEntered, releaseMarker := make(chan struct{}), make(chan struct{})
+	var ackOnce, markerOnce, releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(releaseAck); close(releaseMarker) })
+	f.handler.SetBeforeHubWriteForTesting(func(m realtime.Message) {
+		switch {
+		case m.Type == "subscribed":
+			ackOnce.Do(func() { close(ackEntered); <-releaseAck })
+		case m.Type == "resync_required" && m.EventID != "":
+			markerOnce.Do(func() { close(markerEntered); <-releaseMarker })
+		}
+	})
+	conn := f.connect(t)
+	if err := conn.Write(t.Context(), ws.MessageText, []byte(`{"type":"subscribe","request_id":"overflow-request","subscription_id":"overflow-sub","collection_id":"`+f.collection.ID+`","cursor":""}`)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ackEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("initial subscribe frame did not reach the writer barrier")
+	}
+	if _, err := f.data.CreateRecord(t.Context(), f.scope, f.collection.ID, map[string]json.RawMessage{"label": json.RawMessage(`"first"`)}); err != nil {
+		t.Fatal(err)
+	}
+	third, err := f.data.CreateRecord(t.Context(), f.scope, f.collection.ID, map[string]json.RawMessage{"label": json.RawMessage(`"third"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for f.hub.Stats().DroppedConnections == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if f.hub.Stats().DroppedConnections == 0 {
+		t.Fatal("dispatcher did not enter overflow")
+	}
+	releaseOnce.Do(func() { close(releaseAck) })
+	select {
+	case <-markerEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("overflow marker did not reach the writer barrier; stats=%+v", f.hub.Stats())
+	}
+	_, err = f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,resource_type,resource_id,action,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),'record',?,'record.read','deny','{"op":"true"}',1,?)`, f.projectID, third.ID, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(releaseMarker)
+	frame := readWireJSON(t, conn)
+	if got, _ := frame["event_id"].(string); got != "" {
+		t.Fatalf("decoded overflow websocket frame leaked denied event_id %q", got)
+	}
+	if got, _ := frame["sequence"].(float64); got != 0 {
+		t.Fatalf("decoded overflow websocket frame leaked denied sequence %v", got)
+	}
+	if frame["type"] != "resync_required" {
+		t.Fatalf("decoded overflow websocket frame type = %v, want resync_required", frame["type"])
+	}
+}
+
+func readWireJSON(t *testing.T, conn *ws.Conn) map[string]any {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, body, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frame map[string]any
+	if err := json.Unmarshal(body, &frame); err != nil {
+		t.Fatalf("decode websocket frame %q: %v", body, err)
+	}
+	return frame
+}
 
 func TestOfferedTicketRequiresExactSupportedProtocols(t *testing.T) {
 	tests := []struct {

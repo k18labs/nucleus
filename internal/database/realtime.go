@@ -83,6 +83,63 @@ func (s *Service) AuthorizeRecordDeleteSnapshot(ctx context.Context, scope ident
 	return s.authorizeDeletedRecord(ctx, scope, collectionID, recordID, data, filter)
 }
 
+// AuthorizeLegacyDeleteResync permits only a generic recovery cue for a
+// pre-tombstone delete when current rules prove an unconditional collection
+// read. Row-dependent allows and resource-specific rules cannot authorize it.
+func (s *Service) AuthorizeLegacyDeleteResync(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string) error {
+	if !scope.Valid() || collectionID == "" || recordID == "" || !scope.HasPermission("record.read") {
+		return ErrDenied
+	}
+	rules, err := s.policies.ListRules(ctx, scope, "record", "record.read", collectionID)
+	if err != nil {
+		if errors.Is(err, policy.ErrInvalidRules) {
+			return ErrDenied
+		}
+		return fmt.Errorf("%w: load legacy delete policy: %w", ErrUnavailable, err)
+	}
+	allowed := false
+	for _, rule := range rules {
+		if rule.CollectionID != "" && rule.CollectionID != collectionID {
+			continue
+		}
+		if rule.ResourceID != "" && rule.ResourceID != recordID {
+			continue
+		}
+		fields := make(map[string]struct{})
+		collectPolicyRecordFields(rule.Condition, fields)
+		if len(fields) != 0 {
+			if rule.Effect == policy.EffectDeny {
+				return ErrLegacyDeleteHidden
+			}
+			continue
+		}
+		request := policy.Request{Scope: scope, CollectionID: collectionID, ResourceType: "record", Action: "record.read", ResourceID: recordID}
+		matches, evalErr := request.EvaluateCondition(rule.Condition)
+		if errors.Is(evalErr, policy.ErrMissingValue) {
+			continue
+		}
+		if evalErr != nil {
+			return fmt.Errorf("%w: evaluate legacy delete authorization: %w", ErrUnavailable, evalErr)
+		}
+		if !matches {
+			continue
+		}
+		if rule.Effect == policy.EffectDeny {
+			if rule.ResourceID != "" {
+				return ErrLegacyDeleteHidden
+			}
+			return ErrDenied
+		}
+		if rule.Effect == policy.EffectAllow {
+			allowed = true
+		}
+	}
+	if !allowed {
+		return ErrLegacyDeleteHidden
+	}
+	return nil
+}
+
 func (s *Service) authorizeDeletedRecord(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string, data map[string]json.RawMessage, filter *policy.Expression) (bool, error) {
 	op, _, err := s.recordOperation(ctx, scope, collectionID, "record.read", resourceSelector{id: recordID})
 	if errors.Is(err, ErrDenied) {

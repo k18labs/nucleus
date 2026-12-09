@@ -16,8 +16,9 @@ import (
 )
 
 var (
-	ErrDenied      = errors.New("database access denied")
-	ErrUnavailable = errors.New("database service dependency unavailable")
+	ErrDenied             = errors.New("database access denied")
+	ErrUnavailable        = errors.New("database service dependency unavailable")
+	ErrLegacyDeleteHidden = errors.New("legacy delete authorization inputs unavailable")
 )
 
 const maxScanCandidates = 1000

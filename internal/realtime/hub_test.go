@@ -360,6 +360,69 @@ func (r failingCursorOutbox) ResolveCursor(context.Context, identity.ProjectScop
 	return outbox.CursorResolution{}, r.err
 }
 
+type failOnceCursorOutbox struct {
+	outbox.Repository
+	fail atomic.Bool
+	err  error
+}
+
+func (r *failOnceCursorOutbox) ResolveCursor(ctx context.Context, scope identity.ProjectScope, eventID string) (outbox.CursorResolution, error) {
+	if r.fail.Swap(false) {
+		return outbox.CursorResolution{}, r.err
+	}
+	return r.Repository.ResolveCursor(ctx, scope, eventID)
+}
+
+func TestQueuedMarkersRetryTransientCursorAndCollectionStorageFailures(t *testing.T) {
+	for _, overflow := range []bool{false, true} {
+		for _, failure := range []string{"cursor", "collection"} {
+			name := "ordinary"
+			if overflow {
+				name = "overflow"
+			}
+			t.Run(name+"/"+failure, func(t *testing.T) {
+				h := newHubHarness(t, DefaultConfig())
+				c := h.open(t)
+				if err := c.SubscribeCursorRequest(t.Context(), "retry-marker", h.collection.ID, nil, nil, "retry-request"); err != nil {
+					t.Fatal(err)
+				}
+				subMarker := readMessage(t, c)
+				if subMarker.Type != "subscribed" {
+					t.Fatalf("subscribe marker = %+v", subMarker)
+				}
+				record := h.record(t, "retry-marker")
+				event := h.append(t, record, outbox.EventRecordCreated)
+				var marker Message
+				if failure == "collection" {
+					marker = Message{Type: "resync_required", SubscriptionID: "retry-marker", RequestID: "retry-request", Generation: c.subs["retry-marker"].generation}
+					failing := &failOncePolicyRepository{base: policy.NewSQLiteRepository(h.f.db), failCollection: h.collection.ID}
+					failing.fail.Store(true)
+					h.hub.db = database.NewService(h.records, failing)
+				} else {
+					marker = Message{Type: "resync_required", SubscriptionID: "retry-marker", RequestID: "retry-request", Generation: c.subs["retry-marker"].generation, EventID: event.EventID, Sequence: event.Sequence}
+					failed := &failOnceCursorOutbox{Repository: h.events, err: errors.New("temporary cursor store failure")}
+					failed.fail.Store(true)
+					h.hub.events = failed
+				}
+				if overflow {
+					if failure == "collection" {
+						h.hub.overflow(c, c.subs["retry-marker"], outbox.Event{})
+					} else {
+						h.hub.overflow(c, c.subs["retry-marker"], event)
+					}
+					marker = readMessage(t, c)
+				}
+				wrote := false
+				written, err := c.WriteMessageIfCurrent(marker, func() error { wrote = true; return nil })
+				if err != nil || !written || !wrote {
+					t.Fatalf("transient %s failure prevented %s marker delivery: written=%v callback=%v err=%v", failure, name, written, wrote, err)
+				}
+				c.Close()
+			})
+		}
+	}
+}
+
 func TestSubscribeCursorStorageErrorFailsWithoutCreatingSubscription(t *testing.T) {
 	h := newHubHarness(t, DefaultConfig())
 	event := h.append(t, h.record(t, "cursor-storage"), outbox.EventRecordCreated)
@@ -1586,17 +1649,111 @@ func TestFilteredOwnerDeleteInvalidatesOnlyPreviouslyVisibleOwnerSnapshot(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if removed, err := h.events.Prune(t.Context(), serviceScope, time.Now().Add(time.Hour), 1); err != nil || removed != 1 { t.Fatalf("prune create event batch=%d err=%v", removed, err) }
+	if removed, err := h.events.Prune(t.Context(), serviceScope, time.Now().Add(time.Hour), 1); err != nil || removed != 1 {
+		t.Fatalf("prune create event batch=%d err=%v", removed, err)
+	}
 	var remaining int
-	if err := h.f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM record_tombstones WHERE project_id=?`, h.scope.ProjectID()).Scan(&remaining); err != nil { t.Fatal(err) }
-	if remaining != 2 { t.Fatalf("pruning a create event removed unrelated tombstones: %d remain, want 2", remaining) }
-	if _, err := h.events.Prune(t.Context(), serviceScope, time.Now().Add(time.Hour), 1); err != nil { t.Fatal(err) }
-	if _, err := h.events.Prune(t.Context(), serviceScope, time.Now().Add(time.Hour), 1); err != nil { t.Fatal(err) }
-	if err := h.f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM record_tombstones WHERE project_id=?`, h.scope.ProjectID()).Scan(&remaining); err != nil { t.Fatal(err) }
-	if remaining != 1 { t.Fatalf("pruning first delete event left %d tombstones, want one", remaining) }
-	if _, err := h.events.Prune(t.Context(), serviceScope, time.Now().Add(time.Hour), 1); err != nil { t.Fatal(err) }
-	if err := h.f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM record_tombstones WHERE project_id=?`, h.scope.ProjectID()).Scan(&remaining); err != nil { t.Fatal(err) }
-	if remaining != 0 { t.Fatalf("pruning matching delete events left %d authorization tombstones", remaining) }
+	if err := h.f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM record_tombstones WHERE project_id=?`, h.scope.ProjectID()).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 2 {
+		t.Fatalf("pruning a create event removed unrelated tombstones: %d remain, want 2", remaining)
+	}
+	if _, err := h.events.Prune(t.Context(), serviceScope, time.Now().Add(time.Hour), 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.events.Prune(t.Context(), serviceScope, time.Now().Add(time.Hour), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM record_tombstones WHERE project_id=?`, h.scope.ProjectID()).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 1 {
+		t.Fatalf("pruning first delete event left %d tombstones, want one", remaining)
+	}
+	if _, err := h.events.Prune(t.Context(), serviceScope, time.Now().Add(time.Hour), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM record_tombstones WHERE project_id=?`, h.scope.ProjectID()).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("pruning matching delete events left %d authorization tombstones", remaining)
+	}
+	c.Close()
+}
+
+func TestLegacyDeleteWithoutTombstoneProducesSafeReplayCue(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	record := h.record(t, "legacy-delete")
+	created := h.append(t, record, outbox.EventRecordCreated)
+	c := h.open(t)
+	if err := c.SubscribeCursorRequest(t.Context(), "legacy-delete-sub", h.collection.ID, &created.EventID, nil, "legacy-delete-request"); err != nil {
+		t.Fatal(err)
+	}
+	if marker := readMessage(t, c); marker.Type != "subscribed" {
+		t.Fatalf("initial cursor marker = %+v", marker)
+	}
+	if err := h.records.DeleteRecord(t.Context(), h.scope, h.collection.ID, record.ID, record.Version); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `DELETE FROM record_tombstones WHERE project_id=? AND collection_id=? AND record_id=?`, h.scope.ProjectID(), h.collection.ID, record.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hub.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	cue := readMessage(t, c)
+	if cue.Type != "resync_required" || cue.EventID != "" || cue.Sequence != 0 || cue.ResourceID != "" {
+		t.Fatalf("legacy delete replay exposed no safe eventless cue: %+v", cue)
+	}
+	c.mu.Lock()
+	active := c.subs["legacy-delete-sub"] != nil
+	c.mu.Unlock()
+	if !active {
+		t.Fatal("legacy delete metadata absence removed the authorized subscription")
+	}
+	c.Close()
+}
+
+func TestLegacyDeleteWithoutUnconditionalReadDoesNotCue(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	record := h.record(t, "legacy-delete-row-policy")
+	created := h.append(t, record, outbox.EventRecordCreated)
+	c := h.open(t)
+	if err := c.SubscribeCursorRequest(t.Context(), "legacy-delete-row-sub", h.collection.ID, &created.EventID, nil, "legacy-delete-row-request"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	if err := h.records.DeleteRecord(t.Context(), h.scope, h.collection.ID, record.ID, record.Version); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `DELETE FROM record_tombstones WHERE project_id=? AND collection_id=? AND record_id=?`, h.scope.ProjectID(), h.collection.ID, record.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `DELETE FROM policies WHERE project_id=? AND collection_id=? AND action='record.read'`, h.scope.ProjectID(), h.collection.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,collection_id,resource_type,action,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),?,'record','record.read','allow','{"op":"eq","field":"record.label","compare_field":"principal.id"}',1,?)`, h.scope.ProjectID(), h.collection.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hub.db.AuthorizeLegacyDeleteResync(t.Context(), h.scope, h.collection.ID, record.ID); !errors.Is(err, database.ErrLegacyDeleteHidden) {
+		t.Fatalf("row-dependent legacy authorization = %v", err)
+	}
+	if err := h.hub.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case message := <-c.Messages():
+		t.Fatalf("row-dependent legacy delete produced activity cue: %+v", message)
+	case <-time.After(50 * time.Millisecond):
+	}
+	c.mu.Lock()
+	active := c.subs["legacy-delete-row-sub"] != nil
+	c.mu.Unlock()
+	if !active {
+		t.Fatal("unavailable legacy row policy dropped the subscription")
+	}
 	c.Close()
 }
 

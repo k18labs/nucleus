@@ -367,8 +367,8 @@ func (h *Handler) writeLoop(ctx context.Context, conn *ws.Conn, connection *real
 				return
 			}
 			h.beforeHubWrite(m)
-			_, err := connection.WriteMessageIfCurrentContext(ctx, m, func() error {
-				return h.writeJSON(ctx, conn, frameForHubMessage(m))
+			_, err := connection.WriteAuthorizedMessageIfCurrentContext(ctx, m, func(admitted realtime.Message) error {
+				return h.writeJSON(ctx, conn, frameForHubMessage(admitted))
 			})
 			if err != nil {
 				return
