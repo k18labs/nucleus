@@ -45,6 +45,8 @@ type Record struct {
 type Repository interface {
 	CreateCollection(ctx context.Context, scope identity.ProjectScope, name string, schema CollectionSchema) (Collection, error)
 	ListCollections(ctx context.Context, scope identity.ProjectScope, limit int) ([]Collection, error)
+	// ListCollectionsByID includes or excludes the supplied IDs before applying the limit.
+	ListCollectionsByID(ctx context.Context, scope identity.ProjectScope, ids []string, exclude bool, limit int) ([]Collection, error)
 	GetCollection(ctx context.Context, scope identity.ProjectScope, collectionID string) (Collection, error)
 	CreateRecord(ctx context.Context, scope identity.ProjectScope, collectionID string, data map[string]json.RawMessage) (Record, error)
 	GetRecord(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string) (Record, error)

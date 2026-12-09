@@ -1,0 +1,279 @@
+package database
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/k18labs/nucleus/internal/auth"
+	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/policy"
+)
+
+const always = `{"op":"true"}`
+const owned = `{"op":"eq","field":"record.owner","compare_field":"principal.id"}`
+
+func grantScope(t *testing.T, scope identity.ProjectScope, permissions ...string) identity.ProjectScope {
+	t.Helper()
+	s, err := identity.NewProjectScope(scope.Principal(), scope.ProjectID(), scope.RoleID(), permissions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func addRule(t *testing.T, db *sql.DB, scope identity.ProjectScope, resourceType, action, resourceID, effect, expr string) {
+	t.Helper()
+	_, err := db.Exec(`INSERT INTO policies(project_id,id,resource_type,action,resource_id,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),?,?,?,?,?,1,'now')`, scope.ProjectID(), resourceType, action, resourceID, effect, expr)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServiceCollectionAuthorization(t *testing.T) {
+	ctx := context.Background()
+	db, repo, a, b := setupRepository(t)
+	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	schema := CollectionSchema{Fields: map[string]Field{}}
+	grant := grantScope(t, a, "collection.create", "collection.read")
+	addRule(t, db, b, "collection", "collection.create", "", "allow", always)
+	if _, err := svc.CreateCollection(ctx, grant, "private", schema); !errors.Is(err, ErrDenied) {
+		t.Fatalf("other project's allow: %v", err)
+	}
+	addRule(t, db, a, "collection", "collection.create", "", "allow", always)
+	if _, err := svc.CreateCollection(ctx, a, "private", schema); !errors.Is(err, ErrDenied) {
+		t.Fatalf("missing permission: %v", err)
+	}
+	c, err := svc.CreateCollection(ctx, grant, "private", schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateCollection(ctx, grant, "private", schema); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate: %v", err)
+	}
+	createTestCollection(t, repo, a, "second", nil)
+	addRule(t, db, a, "collection", "collection.read", c.ID, "allow", always)
+	cs, err := svc.ListCollections(ctx, grant, 0)
+	if err != nil || len(cs) != 1 || cs[0].ID != c.ID {
+		t.Fatalf("list: %+v, %v", cs, err)
+	}
+}
+
+func TestServiceRecordDecisionsAndPatches(t *testing.T) {
+	ctx := context.Background()
+	db, repo, a, b := setupRepository(t)
+	a = grantScope(t, a, "record.read", "record.write", "record.delete")
+	b = grantScope(t, b, "record.read", "record.write", "record.delete")
+	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	c := createTestCollection(t, repo, a, "docs", map[string]Field{"owner": {Type: FieldTypeString, Required: true}, "body": {Type: FieldTypeString}})
+	mine := map[string]json.RawMessage{"owner": json.RawMessage(`"principal"`)}
+	theirs := map[string]json.RawMessage{"owner": json.RawMessage(`"else"`)}
+	for _, action := range []string{"record.write", "record.read", "record.delete"} {
+		addRule(t, db, a, "record", action, "", "allow", owned)
+		addRule(t, db, b, "record", action, "", "allow", always)
+	}
+	if _, err := svc.CreateRecord(ctx, a, c.ID, theirs); !errors.Is(err, ErrDenied) {
+		t.Fatalf("create other owner: %v", err)
+	}
+	for _, bad := range []map[string]json.RawMessage{nil, {"owner": json.RawMessage("null")}, {"owner": json.RawMessage("5")}, {"id": json.RawMessage("1")}, {"unknown": json.RawMessage("1")}} {
+		if _, err := svc.CreateRecord(ctx, a, c.ID, bad); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("invalid create: %v", err)
+		}
+	}
+	mine["body"] = json.RawMessage(`"` + strings.Repeat("a", 3000) + `"`)
+	r, err := svc.CreateRecord(ctx, a, c.ID, mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := repo.CreateRecord(ctx, a, c.ID, theirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.GetRecord(ctx, b, c.ID, r.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross project read: %v", err)
+	}
+	if _, err := svc.GetRecord(ctx, a, c.ID, other.ID); !errors.Is(err, ErrDenied) {
+		t.Fatalf("read other: %v", err)
+	}
+	if _, err := svc.UpdateRecord(ctx, a, c.ID, other.ID, 1, mine); !errors.Is(err, ErrDenied) {
+		t.Fatalf("update old: %v", err)
+	}
+	if _, err := svc.UpdateRecord(ctx, a, c.ID, r.ID, 1, theirs); !errors.Is(err, ErrDenied) {
+		t.Fatalf("update proposed: %v", err)
+	}
+	if err := svc.DeleteRecord(ctx, a, c.ID, other.ID, 1); !errors.Is(err, ErrDenied) {
+		t.Fatalf("delete other: %v", err)
+	}
+	changed, err := svc.UpdateRecord(ctx, a, c.ID, r.ID, 1, map[string]json.RawMessage{"body": json.RawMessage(`"new"`)})
+	if err != nil || changed.Version != 2 || string(changed.Data["owner"]) != `"principal"` {
+		t.Fatalf("partial patch: %+v %v", changed, err)
+	}
+	if _, err := svc.UpdateRecord(ctx, a, c.ID, r.ID, 1, mine); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale update: %v", err)
+	}
+	if err := svc.DeleteRecord(ctx, a, c.ID, r.ID, 1); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale delete: %v", err)
+	}
+	if _, err := svc.GetRecord(ctx, a, c.ID, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	addRule(t, db, a, "record", "record.read", r.ID, "deny", always)
+	if _, err := svc.GetRecord(ctx, a, c.ID, r.ID); !errors.Is(err, ErrDenied) {
+		t.Fatalf("policy change: %v", err)
+	}
+	if err := svc.DeleteRecord(ctx, a, c.ID, r.ID, 2); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServiceListsAllowedCollectionBeyondFirstCandidateBatch(t *testing.T) {
+	ctx := context.Background()
+	db, repo, a, _ := setupRepository(t)
+	a = grantScope(t, a, "collection.read")
+	_, err := db.Exec(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<203)
+ INSERT INTO collections(project_id,id,name,schema_json,schema_version,created_at) SELECT ?,printf('%03d',i),printf('%03d',i),'{"fields":{}}',1,? FROM seq`, a.ProjectID(), sqliteTimestamp(time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	addRule(t, db, a, "collection", "collection.read", "203", "allow", always)
+	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	cs, err := svc.ListCollections(ctx, a, 1)
+	if err != nil || len(cs) != 1 || cs[0].ID != "203" {
+		t.Fatalf("targeted list: %+v, %v", cs, err)
+	}
+	addRule(t, db, a, "collection", "collection.read", "", "allow", always)
+	addRule(t, db, a, "collection", "collection.read", "001", "deny", always)
+	cs, err = svc.ListCollections(ctx, a, 1)
+	if err != nil || len(cs) != 1 || cs[0].ID != "002" {
+		t.Fatalf("wildcard with deny: %+v, %v", cs, err)
+	}
+}
+
+type countingRules struct {
+	policy.Repository
+	calls int
+}
+
+func (r *countingRules) ListRules(ctx context.Context, s identity.ProjectScope, k, a string) ([]policy.Rule, error) {
+	r.calls++
+	return r.Repository.ListRules(ctx, s, k, a)
+}
+
+func TestServiceListScansBoundedCandidatesAndFiltersBeforePagination(t *testing.T) {
+	ctx := context.Background()
+	db, repo, a, _ := setupRepository(t)
+	a = grantScope(t, a, "record.read")
+	rules := &countingRules{Repository: policy.NewSQLiteRepository(db)}
+	svc := NewService(repo, rules)
+	c := createTestCollection(t, repo, a, "many", map[string]Field{"i": {Type: FieldTypeInteger}, "visible": {Type: FieldTypeBoolean}})
+	addRule(t, db, a, "record", "record.read", "", "allow", `{"op":"eq","field":"record.visible","value":{"kind":"boolean","boolean":true}}`)
+	_, err := db.Exec(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1004)
+ INSERT INTO records SELECT ?,?,printf('%04d',i), '{"i":'||i||',"visible":'||CASE WHEN i BETWEEN 1001 AND 1003 THEN 'true' ELSE 'false' END||'}',1,?,? FROM seq`, a.ProjectID(), c.ID, sqliteTimestamp(c.CreatedAt), sqliteTimestamp(c.CreatedAt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	threshold := policy.Integer(1002)
+	filter := &policy.Expression{Op: policy.OpGreaterThanOrEqual, Field: "record.i", Value: &threshold}
+	rs, at, id, more, err := svc.ListRecords(ctx, a, c.ID, filter, time.Time{}, "", 1)
+	if err != nil || len(rs) != 0 || id != "1000" || !more || rules.calls != 1 {
+		t.Fatalf("scan budget: %d %s %v loads=%d %v", len(rs), id, more, rules.calls, err)
+	}
+	rs, at, id, more, err = svc.ListRecords(ctx, a, c.ID, filter, at, id, 1)
+	if err != nil || len(rs) != 1 || rs[0].ID != "1002" || id != "1002" || !more {
+		t.Fatalf("page 2: %+v %s %v %v", rs, id, more, err)
+	}
+	rs, _, id, more, err = svc.ListRecords(ctx, a, c.ID, filter, at, id, 2)
+	if err != nil || len(rs) != 1 || rs[0].ID != "1003" || id != "1004" || more {
+		t.Fatalf("final: %+v %s %v %v", rs, id, more, err)
+	}
+	if _, err := db.Exec("UPDATE policies SET expression_json=?, version=2 WHERE project_id=?", always, a.ProjectID()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ limit, want int }{{0, 50}, {201, 200}} {
+		rs, _, _, more, err = svc.ListRecords(ctx, a, c.ID, nil, time.Time{}, "", tc.limit)
+		if err != nil || len(rs) != tc.want || !more {
+			t.Fatalf("limit %d: %d %v %v", tc.limit, len(rs), more, err)
+		}
+	}
+	for _, name := range []string{"principal.id", "record.project_id", "record.unknown"} {
+		bad := &policy.Expression{Op: policy.OpEqual, Field: name, CompareField: name}
+		if _, _, _, _, err := svc.ListRecords(ctx, a, c.ID, bad, time.Time{}, "", 1); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("filter %s: %v", name, err)
+		}
+	}
+	if _, err := db.Exec("UPDATE policies SET expression_json=? WHERE project_id=?", `{"op":"unknown"}`, a.ProjectID()); err != nil {
+		t.Fatal(err)
+	}
+	if rs, _, _, _, err := svc.ListRecords(ctx, a, c.ID, nil, time.Time{}, "", 1); !errors.Is(err, ErrDenied) || len(rs) != 0 {
+		t.Fatalf("malformed rules: %+v %v", rs, err)
+	}
+}
+
+func TestServiceUsesScopeFromCurrentMembership(t *testing.T) {
+	ctx := context.Background()
+	db, repo, a, _ := setupRepository(t)
+	pw, err := auth.NewPasswordManager(auth.PasswordParams{MemoryKiB: 8192, Iterations: 1, Threads: 1}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login, err := auth.NewService(db, pw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const email, password = "member@example.test", "a long user password for tests"
+	challenge, err := login.RegisterUser(ctx, a.ProjectID(), email, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = login.VerifyEmail(ctx, a.ProjectID(), challenge.Token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`INSERT INTO roles VALUES(?,'member','member','["record.read"]',1)`, a.ProjectID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`INSERT INTO memberships VALUES(?,'user',?,'member','now')`, a.ProjectID(), challenge.UserID); err != nil {
+		t.Fatal(err)
+	}
+	cred, err := login.AuthenticateUser(ctx, a.ProjectID(), email, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := createTestCollection(t, repo, a, "docs", nil)
+	r, err := repo.CreateRecord(ctx, a, c.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addRule(t, db, a, "record", "record.read", "", "allow", always)
+	svc := NewService(repo, policy.NewSQLiteRepository(db))
+	read := func() error {
+		p, err := login.ValidateAccess(ctx, cred.AccessToken)
+		if err != nil {
+			return err
+		}
+		scope, err := login.ResolveProjectScope(ctx, p, a.ProjectID())
+		if err != nil {
+			return err
+		}
+		_, err = svc.GetRecord(ctx, scope, c.ID, r.ID)
+		return err
+	}
+	if err := read(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("UPDATE roles SET permissions_json='[]', version=2 WHERE project_id=? AND id='member'", a.ProjectID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := read(); !errors.Is(err, ErrDenied) {
+		t.Fatalf("role removal: %v", err)
+	}
+	if _, err = db.Exec("DELETE FROM memberships WHERE project_id=? AND principal_id=?", a.ProjectID(), challenge.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if err := read(); !errors.Is(err, auth.ErrProjectAccessDenied) {
+		t.Fatalf("membership removal: %v", err)
+	}
+}

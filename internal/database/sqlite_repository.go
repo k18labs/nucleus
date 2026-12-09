@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/policy"
 	sqlitedriver "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -91,14 +92,39 @@ func (r *sqliteRepository) CreateCollection(ctx context.Context, scope identity.
 }
 
 func (r *sqliteRepository) ListCollections(ctx context.Context, scope identity.ProjectScope, limit int) ([]Collection, error) {
+	return r.ListCollectionsByID(ctx, scope, nil, true, limit)
+}
+
+func (r *sqliteRepository) ListCollectionsByID(ctx context.Context, scope identity.ProjectScope, ids []string, exclude bool, limit int) ([]Collection, error) {
 	if err := r.checkScope(scope); err != nil {
 		return nil, err
 	}
 	if err := checkListLimit(limit); err != nil {
 		return nil, err
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT `+collectionColumns+` FROM collections
-		WHERE project_id = ? ORDER BY created_at, id LIMIT ?`, scope.ProjectID(), limit)
+	if len(ids) > policy.MaxRules {
+		return nil, fmt.Errorf("%w: too many collection IDs", ErrInvalid)
+	}
+	query := `SELECT ` + collectionColumns + ` FROM collections WHERE project_id = ?`
+	args := []any{scope.ProjectID()}
+	if len(ids) > 0 {
+		encoded, err := json.Marshal(ids)
+		if err != nil {
+			return nil, err
+		}
+		if exclude {
+			query += " AND id NOT IN"
+		} else {
+			query += " AND id IN"
+		}
+		query += " (SELECT value FROM json_each(?))"
+		args = append(args, string(encoded))
+	} else if !exclude {
+		return []Collection{}, nil
+	}
+	query += " ORDER BY created_at, id LIMIT ?"
+	args = append(args, limit)
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list collections: %w", err)
 	}

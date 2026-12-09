@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/k18labs/nucleus/internal/identity"
 )
@@ -103,8 +104,23 @@ type Request struct {
 // Decode parses a stored policy expression and validates its shape and field
 // types before any request can evaluate it.
 func Decode(data []byte, allowedFields map[string]Kind) (Expression, error) {
+	return decode(data, fieldSet{declared: allowedFields})
+}
+
+// Stored rules are loaded for an entire project action before a collection
+// schema is known. Their shape and literals are checked on load. Authorize
+// then binds field names and types to the trusted request schema.
+func decode(data []byte, fields fieldSet) (Expression, error) {
 	if len(data) == 0 || len(data) > MaxPolicyBytes {
 		return Expression{}, fmt.Errorf("policy JSON must be between 1 and %d bytes", MaxPolicyBytes)
+	}
+	if !utf8.Valid(data) {
+		return Expression{}, fmt.Errorf("policy JSON must be UTF-8")
+	}
+	// encoding/json otherwise accepts repeated keys and case-insensitive
+	// struct fields, allowing ambiguous stored authorization decisions.
+	if err := checkObjectKeys(json.NewDecoder(bytes.NewReader(data)), 0); err != nil {
+		return Expression{}, fmt.Errorf("decode policy: %w", err)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -119,19 +135,68 @@ func Decode(data []byte, allowedFields map[string]Kind) (Expression, error) {
 		}
 		return Expression{}, fmt.Errorf("decode policy trailing data: %w", err)
 	}
-	if err := Validate(expression, allowedFields); err != nil {
+	if err := fields.validate(expression); err != nil {
 		return Expression{}, err
 	}
 	return expression, nil
 }
 
-// Validate rejects unsupported fields, operators, types, and oversized trees.
-func Validate(expression Expression, allowedFields map[string]Kind) error {
-	nodes := 0
-	return validateNode(expression, allowedFields, 1, &nodes)
+func checkObjectKeys(dec *json.Decoder, depth int) error {
+	// A child expression contributes one array and one object. Scalar
+	// membership lists can add two more containers at the deepest node.
+	if depth > 2*MaxDepth+2 {
+		return fmt.Errorf("policy JSON nesting exceeds limit")
+	}
+	token, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, container := token.(json.Delim)
+	if !container {
+		return nil
+	}
+	keys := make(map[string]bool)
+	for dec.More() {
+		if delim == '{' {
+			key, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			name, ok := key.(string)
+			if !ok || keys[name] {
+				return fmt.Errorf("invalid or repeated policy property")
+			}
+			switch name {
+			case "op", "field", "compare_field", "value", "values", "children", "kind", "string", "integer", "boolean":
+				keys[name] = true
+			default:
+				return fmt.Errorf("unknown policy property %q", name)
+			}
+		}
+		if err := checkObjectKeys(dec, depth+1); err != nil {
+			return err
+		}
+	}
+	_, err = dec.Token()
+	return err
 }
 
-func validateNode(expression Expression, allowedFields map[string]Kind, depth int, nodes *int) error {
+// Validate rejects unsupported fields, operators, types, and oversized trees.
+func Validate(expression Expression, allowedFields map[string]Kind) error {
+	return (fieldSet{declared: allowedFields}).validate(expression)
+}
+
+type fieldSet struct {
+	declared map[string]Kind
+	unbound  bool
+}
+
+func (fields fieldSet) validate(expression Expression) error {
+	nodes := 0
+	return fields.validateNode(expression, 1, &nodes)
+}
+
+func (fields fieldSet) validateNode(expression Expression, depth int, nodes *int) error {
 	*nodes++
 	if depth > MaxDepth {
 		return fmt.Errorf("policy expression exceeds maximum depth %d", MaxDepth)
@@ -150,7 +215,7 @@ func validateNode(expression Expression, allowedFields map[string]Kind, depth in
 			return fmt.Errorf("policy %q requires child expressions only", expression.Op)
 		}
 		for _, child := range expression.Children {
-			if err := validateNode(child, allowedFields, depth+1, nodes); err != nil {
+			if err := fields.validateNode(child, depth+1, nodes); err != nil {
 				return err
 			}
 		}
@@ -159,12 +224,12 @@ func validateNode(expression Expression, allowedFields map[string]Kind, depth in
 		if expression.Field != "" || expression.Value != nil || expression.CompareField != "" || len(expression.Values) != 0 || len(expression.Children) != 1 {
 			return fmt.Errorf("policy not requires exactly one child expression")
 		}
-		return validateNode(expression.Children[0], allowedFields, depth+1, nodes)
+		return fields.validateNode(expression.Children[0], depth+1, nodes)
 	case OpEqual, OpNotEqual, OpGreaterThan, OpGreaterThanOrEqual, OpLessThan, OpLessThanOrEqual:
 		if len(expression.Children) != 0 || len(expression.Values) != 0 {
 			return fmt.Errorf("policy %q accepts only a field comparison", expression.Op)
 		}
-		fieldKind, err := fieldKind(expression.Field, allowedFields)
+		fieldKind, err := fields.kind(expression.Field)
 		if err != nil {
 			return err
 		}
@@ -178,15 +243,15 @@ func validateNode(expression Expression, allowedFields map[string]Kind, depth in
 			}
 			rightKind = expression.Value.Kind
 		} else {
-			rightKind, err = fieldKindFor(expression.CompareField, allowedFields)
+			rightKind, err = fields.kind(expression.CompareField)
 			if err != nil {
 				return err
 			}
 		}
-		if fieldKind != rightKind {
+		if fieldKind != "" && rightKind != "" && fieldKind != rightKind {
 			return fmt.Errorf("policy comparison has mismatched operand types %q and %q", fieldKind, rightKind)
 		}
-		if isOrdered(expression.Op) && fieldKind == KindBoolean {
+		if isOrdered(expression.Op) && (fieldKind == KindBoolean || rightKind == KindBoolean) {
 			return fmt.Errorf("policy ordered comparison does not support boolean fields")
 		}
 		return nil
@@ -194,9 +259,12 @@ func validateNode(expression Expression, allowedFields map[string]Kind, depth in
 		if expression.Field == "" || expression.Value != nil || expression.CompareField != "" || len(expression.Children) != 0 || len(expression.Values) == 0 || len(expression.Values) > maxSetValues {
 			return fmt.Errorf("policy in requires a field and between 1 and %d values", maxSetValues)
 		}
-		kind, err := fieldKind(expression.Field, allowedFields)
+		kind, err := fields.kind(expression.Field)
 		if err != nil {
 			return err
+		}
+		if kind == "" {
+			kind = expression.Values[0].Kind
 		}
 		for _, value := range expression.Values {
 			if err := validateValue(value); err != nil {
@@ -212,14 +280,27 @@ func validateNode(expression Expression, allowedFields map[string]Kind, depth in
 	}
 }
 
-func fieldKind(name string, allowedFields map[string]Kind) (Kind, error) {
+func (fields fieldSet) kind(name string) (Kind, error) {
 	if name == "" || len(name) > maxFieldBytes || strings.TrimSpace(name) != name {
 		return "", fmt.Errorf("policy field name must be non-empty, unpadded, and at most %d bytes", maxFieldBytes)
 	}
 	if !strings.HasPrefix(name, "record.") && !strings.HasPrefix(name, "principal.") {
 		return "", fmt.Errorf("policy field %q is outside the record and principal namespaces", name)
 	}
-	kind, ok := allowedFields[name]
+	if fields.unbound {
+		switch name {
+		case "principal.id", "principal.type", "principal.project_id", "record.project_id":
+			return KindString, nil
+		}
+		if suffix, ok := strings.CutPrefix(name, "record."); ok && suffix != "" {
+			return "", nil
+		}
+		if suffix, ok := strings.CutPrefix(name, "principal.attributes."); ok && validAttributeName(suffix) {
+			return "", nil
+		}
+		return "", fmt.Errorf("unsupported policy field %q", name)
+	}
+	kind, ok := fields.declared[name]
 	if !ok {
 		return "", fmt.Errorf("policy field %q is not allowed", name)
 	}
@@ -227,10 +308,6 @@ func fieldKind(name string, allowedFields map[string]Kind) (Kind, error) {
 		return "", fmt.Errorf("policy field %q has unsupported type %q", name, kind)
 	}
 	return kind, nil
-}
-
-func fieldKindFor(name string, allowedFields map[string]Kind) (Kind, error) {
-	return fieldKind(name, allowedFields)
 }
 
 func validateValue(value Value) error {
@@ -413,7 +490,7 @@ func Authorize(request Request, rules []Rule) (bool, error) {
 	if !request.Scope.Valid() {
 		return false, fmt.Errorf("authorization requires a valid project scope")
 	}
-	if request.ResourceType == "" || request.ResourceID == "" || request.Action == "" {
+	if request.ResourceType == "" || request.Action == "" {
 		return false, fmt.Errorf("authorization resource and action must not be empty")
 	}
 	if !request.Scope.HasPermission(request.Action) {

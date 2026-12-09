@@ -1,0 +1,348 @@
+package database
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/policy"
+)
+
+var ErrDenied = errors.New("database access denied")
+
+const maxScanCandidates = 1000
+
+// Service accepts the project scope resolved by authentication for this request.
+type Service struct {
+	records  Repository
+	policies policy.Repository
+}
+
+func NewService(records Repository, policies policy.Repository) *Service {
+	return &Service{records: records, policies: policies}
+}
+
+type operation struct {
+	request policy.Request
+	rules   []policy.Rule
+}
+
+func (s *Service) operation(ctx context.Context, scope identity.ProjectScope, resourceType, action string) (operation, error) {
+	if !scope.Valid() || !scope.HasPermission(action) {
+		return operation{}, ErrDenied
+	}
+	rules, err := s.policies.ListRules(ctx, scope, resourceType, action)
+	if err != nil || len(rules) == 0 || len(rules) > policy.MaxRules {
+		return operation{}, ErrDenied
+	}
+	return operation{request: policy.Request{Scope: scope, ResourceType: resourceType, Action: action}, rules: rules}, nil
+}
+
+func (op operation) allowed(id string, data map[string]json.RawMessage) (bool, error) {
+	req := op.request
+	req.ResourceID = id
+	if data != nil {
+		req.Values = make(map[string]policy.Value)
+		for _, rule := range op.rules {
+			if rule.ResourceID != "" && rule.ResourceID != id {
+				continue
+			}
+			if err := collectValues(rule.Condition, req.AllowedFields, data, req.Values); err != nil {
+				return false, ErrDenied
+			}
+		}
+	}
+	allowed, err := policy.Authorize(req, op.rules)
+	if err != nil {
+		return false, ErrDenied
+	}
+	return allowed, nil
+}
+
+func (op operation) require(id string, data map[string]json.RawMessage) error {
+	allowed, err := op.allowed(id, data)
+	if err != nil || !allowed {
+		return ErrDenied
+	}
+	return nil
+}
+
+func (s *Service) CreateCollection(ctx context.Context, scope identity.ProjectScope, name string, schema CollectionSchema) (Collection, error) {
+	op, err := s.operation(ctx, scope, "collection", "collection.create")
+	if err != nil {
+		return Collection{}, err
+	}
+	if err := op.require("", nil); err != nil {
+		return Collection{}, err
+	}
+	return s.records.CreateCollection(ctx, scope, name, schema)
+}
+
+func (s *Service) ListCollections(ctx context.Context, scope identity.ProjectScope, limit int) ([]Collection, error) {
+	op, err := s.operation(ctx, scope, "collection", "collection.read")
+	if err != nil {
+		return nil, err
+	}
+	limit, err = pageLimit(limit)
+	if err != nil {
+		return nil, err
+	}
+	// Collection rules depend only on the trusted scope and resource ID.
+	// Their wildcard decision and bounded list of exceptions let storage
+	// apply authorization before the page limit, regardless of project size.
+	wildcard, err := op.allowed("", nil)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool)
+	var exceptions []string
+	for _, rule := range op.rules {
+		id := rule.ResourceID
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		allowed, err := op.allowed(id, nil)
+		if err != nil {
+			return nil, err
+		}
+		if allowed != wildcard {
+			exceptions = append(exceptions, id)
+		}
+	}
+	return s.records.ListCollectionsByID(ctx, scope, exceptions, wildcard, limit)
+}
+
+func (s *Service) recordOperation(ctx context.Context, scope identity.ProjectScope, collectionID, action string) (operation, CollectionSchema, error) {
+	if !scope.Valid() || !scope.HasPermission(action) {
+		return operation{}, CollectionSchema{}, ErrDenied
+	}
+	c, err := s.records.GetCollection(ctx, scope, collectionID)
+	if err != nil {
+		return operation{}, CollectionSchema{}, err
+	}
+	op, err := s.operation(ctx, scope, "record", action)
+	if err != nil {
+		return operation{}, CollectionSchema{}, err
+	}
+	op.request.AllowedFields = recordFields(c.Schema)
+	return op, c.Schema, nil
+}
+
+func (s *Service) CreateRecord(ctx context.Context, scope identity.ProjectScope, collectionID string, data map[string]json.RawMessage) (Record, error) {
+	op, schema, err := s.recordOperation(ctx, scope, collectionID, "record.write")
+	if err != nil {
+		return Record{}, err
+	}
+	proposed, err := NormalizeRecordData(schema, data)
+	if err != nil {
+		return Record{}, err
+	}
+	if err := op.require("", proposed); err != nil {
+		return Record{}, err
+	}
+	return s.records.CreateRecord(ctx, scope, collectionID, proposed)
+}
+
+func (s *Service) existingRecord(ctx context.Context, scope identity.ProjectScope, collectionID, recordID, action string) (Record, operation, CollectionSchema, error) {
+	op, schema, err := s.recordOperation(ctx, scope, collectionID, action)
+	if err != nil {
+		return Record{}, operation{}, CollectionSchema{}, err
+	}
+	r, err := s.records.GetRecord(ctx, scope, collectionID, recordID)
+	if err != nil {
+		return Record{}, operation{}, CollectionSchema{}, err
+	}
+	if err := op.require(r.ID, r.Data); err != nil {
+		return Record{}, operation{}, CollectionSchema{}, err
+	}
+	return r, op, schema, nil
+}
+
+func (s *Service) GetRecord(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string) (Record, error) {
+	r, _, _, err := s.existingRecord(ctx, scope, collectionID, recordID, "record.read")
+	return r, err
+}
+
+func (s *Service) UpdateRecord(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string, expectedVersion int64, data map[string]json.RawMessage) (Record, error) {
+	current, op, schema, err := s.existingRecord(ctx, scope, collectionID, recordID, "record.write")
+	if err != nil {
+		return Record{}, err
+	}
+	if err := checkVersion(expectedVersion, current.Version); err != nil {
+		return Record{}, err
+	}
+	if len(data) > len(schema.Fields) {
+		return Record{}, fmt.Errorf("%w: too many patch fields", ErrInvalid)
+	}
+	for name, raw := range data {
+		current.Data[name] = raw
+	}
+	proposed, err := NormalizeRecordData(schema, current.Data)
+	if err != nil {
+		return Record{}, err
+	}
+	if err := op.require(recordID, proposed); err != nil {
+		return Record{}, err
+	}
+	return s.records.UpdateRecord(ctx, scope, collectionID, recordID, expectedVersion, proposed)
+}
+
+func (s *Service) DeleteRecord(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string, expectedVersion int64) error {
+	current, _, _, err := s.existingRecord(ctx, scope, collectionID, recordID, "record.delete")
+	if err != nil {
+		return err
+	}
+	if err := checkVersion(expectedVersion, current.Version); err != nil {
+		return err
+	}
+	return s.records.DeleteRecord(ctx, scope, collectionID, recordID, expectedVersion)
+}
+
+// Verify that the mutation predicate names the exact row version authorized
+// above. The repository checks it again atomically when it performs the write.
+func checkVersion(expected, current int64) error {
+	if expected < 1 {
+		return fmt.Errorf("%w: expected version must be positive", ErrInvalid)
+	}
+	if expected != current {
+		return ErrConflict
+	}
+	return nil
+}
+
+func pageLimit(limit int) (int, error) {
+	if limit < 0 {
+		return 0, fmt.Errorf("%w: negative page limit", ErrInvalid)
+	}
+	if limit == 0 {
+		return 50, nil
+	}
+	return min(limit, MaxListLimit), nil
+}
+
+func (s *Service) ListRecords(ctx context.Context, scope identity.ProjectScope, collectionID string, filter *policy.Expression, afterCreatedAt time.Time, afterID string, limit int) ([]Record, time.Time, string, bool, error) {
+	op, _, err := s.recordOperation(ctx, scope, collectionID, "record.read")
+	if err != nil {
+		return nil, time.Time{}, "", false, err
+	}
+	limit, err = pageLimit(limit)
+	if err != nil {
+		return nil, time.Time{}, "", false, err
+	}
+	fields := op.request.AllowedFields
+	if filter != nil {
+		if err := policy.Validate(*filter, fields); err != nil {
+			return nil, time.Time{}, "", false, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		raw, err := json.Marshal(filter)
+		if err != nil || len(raw) > policy.MaxPolicyBytes {
+			return nil, time.Time{}, "", false, fmt.Errorf("%w: filter too large", ErrInvalid)
+		}
+	}
+	result := make([]Record, 0, limit)
+	for scanned := 0; scanned < maxScanCandidates; {
+		batch, more, err := s.records.ListRecordCandidates(ctx, scope, collectionID, afterCreatedAt, afterID, min(MaxListLimit, maxScanCandidates-scanned))
+		if err != nil {
+			return nil, time.Time{}, "", false, err
+		}
+		for i, r := range batch {
+			scanned++
+			afterCreatedAt, afterID = r.CreatedAt, r.ID
+			allowed, err := op.allowed(r.ID, r.Data)
+			if err != nil {
+				return nil, time.Time{}, "", false, err
+			}
+			if !allowed {
+				continue
+			}
+			if filter != nil {
+				values := make(map[string]policy.Value)
+				if err := collectValues(*filter, fields, r.Data, values); err != nil {
+					return nil, time.Time{}, "", false, err
+				}
+				matches, err := policy.Evaluate(*filter, fields, values)
+				// A missing or null optional field cannot satisfy a typed comparison.
+				if err != nil || !matches {
+					continue
+				}
+			}
+			result = append(result, r)
+			if len(result) == limit {
+				return result, afterCreatedAt, afterID, more || i+1 < len(batch), nil
+			}
+		}
+		if !more || len(batch) == 0 {
+			return result, afterCreatedAt, afterID, false, nil
+		}
+	}
+	return result, afterCreatedAt, afterID, true, nil
+}
+
+func recordFields(schema CollectionSchema) map[string]policy.Kind {
+	fields := make(map[string]policy.Kind, len(schema.Fields))
+	for name, field := range schema.Fields {
+		var kind policy.Kind
+		switch field.Type {
+		case FieldTypeString, FieldTypeTimestamp, FieldTypeUUID, FieldTypeReference:
+			kind = policy.KindString
+		case FieldTypeInteger:
+			kind = policy.KindInteger
+		case FieldTypeBoolean:
+			kind = policy.KindBoolean
+		default:
+			continue // JSON and fixed-point decimals have no policy scalar kind.
+		}
+		fields["record."+name] = kind
+	}
+	return fields
+}
+
+// Read only operands used by this expression. Unrelated large strings and
+// JSON documents are ordinary record data outside the bounded policy AST.
+func collectValues(expr policy.Expression, fields map[string]policy.Kind, data map[string]json.RawMessage, values map[string]policy.Value) error {
+	for _, field := range []string{expr.Field, expr.CompareField} {
+		kind, ok := fields[field]
+		if !ok {
+			continue
+		}
+		if _, exists := values[field]; exists {
+			continue
+		}
+		raw := data[strings.TrimPrefix(field, "record.")]
+		if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			continue
+		}
+		switch kind {
+		case policy.KindString:
+			var v string
+			if err := json.Unmarshal(raw, &v); err != nil {
+				return err
+			}
+			values[field] = policy.String(v)
+		case policy.KindInteger:
+			var v int64
+			if err := json.Unmarshal(raw, &v); err != nil {
+				return err
+			}
+			values[field] = policy.Integer(v)
+		case policy.KindBoolean:
+			var v bool
+			if err := json.Unmarshal(raw, &v); err != nil {
+				return err
+			}
+			values[field] = policy.Boolean(v)
+		}
+	}
+	for _, child := range expr.Children {
+		if err := collectValues(child, fields, data, values); err != nil {
+			return err
+		}
+	}
+	return nil
+}
