@@ -52,10 +52,51 @@ func (r *sqliteRepository) FindSequence(ctx context.Context, scope identity.Proj
 	var sequence int64
 	err := r.db.QueryRowContext(ctx, `SELECT sequence FROM outbox WHERE project_id=? AND event_id=?`, scope.ProjectID(), eventID).Scan(&sequence)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, ErrNotFound
+		err = r.db.QueryRowContext(ctx, `SELECT last_sequence FROM outbox_sequence WHERE project_id=? AND last_event_id=?`, scope.ProjectID(), eventID).Scan(&sequence)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ErrNotFound
+		}
+		if err != nil {
+			return 0, fmt.Errorf("find durable project outbox cursor: %w", err)
+		}
+		return sequence, nil
 	}
 	if err != nil {
 		return 0, fmt.Errorf("find project outbox cursor: %w", err)
+	}
+	return sequence, nil
+}
+
+func (r *sqliteRepository) Watermark(ctx context.Context, scope identity.ProjectScope) (string, int64, bool, error) {
+	if err := checkRead(scope); err != nil {
+		return "", 0, false, err
+	}
+	var eventID string
+	var sequence int64
+	err := r.db.QueryRowContext(ctx, `SELECT last_event_id, last_sequence FROM outbox_sequence WHERE project_id=?`, scope.ProjectID()).Scan(&eventID, &sequence)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, false, nil
+	}
+	if err != nil {
+		return "", 0, false, fmt.Errorf("read durable project outbox watermark: %w", err)
+	}
+	if eventID == "" || sequence < 1 || !canonicalUUID(eventID) {
+		return "", 0, false, fmt.Errorf("invalid durable project outbox watermark")
+	}
+	return eventID, sequence, true, nil
+}
+
+func (r *sqliteRepository) PrunedThrough(ctx context.Context, scope identity.ProjectScope) (int64, error) {
+	if err := checkRead(scope); err != nil {
+		return 0, err
+	}
+	var sequence int64
+	err := r.db.QueryRowContext(ctx, `SELECT pruned_through FROM outbox_sequence WHERE project_id=?`, scope.ProjectID()).Scan(&sequence)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read project outbox retention watermark: %w", err)
 	}
 	return sequence, nil
 }
@@ -90,15 +131,39 @@ func (r *sqliteRepository) Prune(ctx context.Context, scope identity.ProjectScop
 	if !scope.Valid() || scope.Principal().Type() != identity.PrincipalService || before.IsZero() || batch < 1 || batch > MaxPruneBatch {
 		return 0, ErrInvalid
 	}
-	result, err := r.db.ExecContext(ctx, `DELETE FROM outbox WHERE rowid IN (
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin outbox retention transaction: %w", err)
+	}
+	defer tx.Rollback()
+	cutoff := before.UTC().Format(timestampLayout)
+	var through int64
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM (
+		SELECT sequence FROM outbox WHERE project_id=? AND created_at < ? ORDER BY created_at, sequence LIMIT ?
+	)`, scope.ProjectID(), cutoff, batch).Scan(&through); err != nil {
+		return 0, fmt.Errorf("find pruned outbox range: %w", err)
+	}
+	result, err := tx.ExecContext(ctx, `DELETE FROM outbox WHERE rowid IN (
 		SELECT rowid FROM outbox WHERE project_id=? AND created_at < ? ORDER BY created_at, sequence LIMIT ?
-	)`, scope.ProjectID(), before.UTC().Format(timestampLayout), batch)
+	)`, scope.ProjectID(), cutoff, batch)
 	if err != nil {
 		return 0, fmt.Errorf("prune old outbox events: %w", err)
 	}
 	removed, err := result.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf("count pruned outbox events: %w", err)
+	}
+	if removed > 0 {
+		watermarkID, err := uuid.NewRandom()
+		if err != nil {
+			return 0, fmt.Errorf("generate retention watermark: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE outbox_sequence SET pruned_through=max(pruned_through, ?), last_event_id=? WHERE project_id=?`, through, watermarkID.String(), scope.ProjectID()); err != nil {
+			return 0, fmt.Errorf("advance project retention watermark: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit outbox retention transaction: %w", err)
 	}
 	return int(removed), nil
 }

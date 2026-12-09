@@ -1,10 +1,15 @@
 import { createNodeClient, MemoryTokenProvider } from "@k18labs/nucleus/node";
 
+const email = process.env.NUCLEUS_EMAIL;
+const password = process.env.NUCLEUS_PASSWORD;
+if (!email || !password) throw new Error("Set NUCLEUS_EMAIL and NUCLEUS_PASSWORD for this example.");
+
 const db = createNodeClient({
   origin: "https://nucleus.example",
   projectId: "project-id",
   tokens: new MemoryTokenProvider(),
 });
+await db.login(email, password);
 
 const controller = new AbortController();
 const realtime = await db.connectRealtime({ signal: controller.signal });

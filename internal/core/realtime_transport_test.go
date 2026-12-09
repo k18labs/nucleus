@@ -45,9 +45,23 @@ func TestRealtimeTicketAuthAndWebSocketProtocol(t *testing.T) {
 	if _, err := dialSocket(t, f.app.Addr().String(), queryTicket, map[string]string{"Origin": "http://localhost:8080", "Authorization": "Bearer " + f.token}); err == nil {
 		t.Fatal("websocket accepted Authorization header")
 	}
-	if _, err := dialSocket(t, f.app.Addr().String(), queryTicket, map[string]string{"Origin": "http://localhost:8080", "Cookie": "access_token=ignored"}); err == nil {
-		t.Fatal("websocket accepted Cookie")
+	cookieSocket, err := dialSocket(t, f.app.Addr().String(), queryTicket, map[string]string{"Origin": "http://localhost:8080", "Cookie": "__Host-nucleus-access=unrelated"})
+	if err != nil {
+		t.Fatalf("ticket-authenticated websocket rejected ambient browser cookie: %v", err)
 	}
+	ctxCookie, stopCookie := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stopCookie()
+	if err := cookieSocket.Write(ctxCookie, ws.MessageText, []byte(`{"type":"subscribe","request_id":"cookie-r1","subscription_id":"cookie-s","collection_id":"`+collection+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := cookieSocket.Read(ctxCookie); err != nil {
+		t.Fatalf("ticket-authenticated browser subscription failed: %v", err)
+	}
+	_ = f.call("POST", projectPath+"/collections/"+collection+"/records", `{"data":{"n":5}}`, nil, 201, "")
+	if _, _, err := cookieSocket.Read(ctxCookie); err != nil {
+		t.Fatalf("ticket-authenticated browser event failed: %v", err)
+	}
+	_ = cookieSocket.Close(ws.StatusNormalClosure, "test complete")
 	if _, err := dialSocketURL(t, "ws://"+f.app.Addr().String()+"/v1/realtime?ticket=secret", queryTicket, map[string]string{"Origin": "http://localhost:8080"}); err == nil {
 		t.Fatal("websocket accepted query credentials")
 	}
@@ -480,6 +494,39 @@ func TestRealtimeWebSocketSurvivesHTTPTimeouts(t *testing.T) {
 	if response["type"] != "subscribed" {
 		t.Fatalf("response = %v", response)
 	}
+	// Keep the native client's read loop active so it handles control pings,
+	// while sending no application frames for multiple server ping intervals.
+	// The next mutation proves the quiet connection stayed usable.
+	type receivedFrame struct {
+		frame []byte
+		err   error
+	}
+	frames := make(chan receivedFrame, 1)
+	eventCtx, eventCancel := context.WithTimeout(ctx, 75*time.Second)
+	defer eventCancel()
+	go func() {
+		_, frame, err := conn.Read(eventCtx)
+		frames <- receivedFrame{frame: frame, err: err}
+	}()
+	time.Sleep(65 * time.Second)
+	f.call("POST", projectPath+"/collections/"+collection+"/records", `{"data":{}}`, nil, 201, "")
+	var eventFrame []byte
+	select {
+	case received := <-frames:
+		if received.err != nil {
+			t.Fatalf("quiet websocket did not survive multiple heartbeat intervals: %v", received.err)
+		}
+		eventFrame = received.frame
+	case <-eventCtx.Done():
+		t.Fatalf("quiet websocket produced no event after idle period: %v", eventCtx.Err())
+	}
+	var event map[string]any
+	if err := json.Unmarshal(eventFrame, &event); err != nil {
+		t.Fatal(err)
+	}
+	if event["type"] != "event" || event["event_type"] != "record.created" {
+		t.Fatalf("event after quiet interval = %v", event)
+	}
 	started := time.Now()
 	pipeReader, pipeWriter := io.Pipe()
 	req, _ := http.NewRequest(http.MethodPost, "http://"+f.app.Addr().String()+projectPath+"/auth/login", pipeReader)
@@ -581,7 +628,7 @@ func TestRealtimePolicyDenialReturnsSafeSubscriptionError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.exec(`INSERT INTO policies(project_id,id,resource_type,action,resource_id,effect,expression_json,version,created_at) VALUES('alpha','revoke-live','record','record.read',?,'deny','{"op":"true"}',1,'now')`, row["id"])
+	f.exec(`INSERT INTO policies(project_id,id,resource_type,action,resource_id,effect,expression_json,version,created_at) VALUES('alpha','revoke-live','record','record.read','','deny','{"op":"true"}',1,'now')`)
 	f.call("PATCH", projectPath+"/collections/"+collection+"/records/"+row["id"].(string), `{"data":{"n":2}}`, map[string]string{"If-Match": "\"1\""}, 200, "")
 	readCtx, readCancel = context.WithTimeout(ctx, 2*time.Second)
 	_, raw, err := conn.Read(readCtx)

@@ -25,7 +25,7 @@ func TestConsoleChromium(t *testing.T) {
 	// installations. Each runs with the production per-IP credential budget.
 	for _, group := range []struct{ name, flag, pattern string }{
 		{"workflow", "--grep", "@workflow"}, {"proof", "--grep", "@proof"}, {"adoption", "--grep", "@adoption"},
-		{"locking", "--grep", "@locking"}, {"interface", "--grep-invert", "@workflow|@proof|@adoption|@locking"},
+		{"locking", "--grep", "@locking"}, {"realtime", "--grep", "@realtime"}, {"interface", "--grep-invert", "@workflow|@proof|@adoption|@locking|@realtime"},
 	} {
 		t.Run(group.name, func(t *testing.T) { runConsoleBrowser(t, group.flag, group.pattern) })
 	}

@@ -1,7 +1,6 @@
 package websocket
 
 import (
-	"strconv"
 	"testing"
 
 	"github.com/k18labs/nucleus/internal/realtime"
@@ -50,21 +49,10 @@ func TestDecodeClientFrameIsStrictAndBounded(t *testing.T) {
 	}
 }
 
-func TestDeniedSubscriptionRequestIDsAreRemoved(t *testing.T) {
-	requests := &requestIDs{bySub: make(map[string]string)}
-	for i := 0; i < 10_000; i++ {
-		subscriptionID := "sub-" + strconv.Itoa(i)
-		requestID := "request-" + strconv.Itoa(i)
-		requests.set(subscriptionID, requestID)
-		frame := frameForHubMessage(realtime.Message{Type: "error", SubscriptionID: subscriptionID}, requests)
-		if frame.Type != "error" || frame.RequestID != requestID || frame.Code != "permission_denied" {
-			t.Fatalf("denial frame = %#v", frame)
-		}
-		if _, ok := requests.bySub[subscriptionID]; ok {
-			t.Fatalf("request ID for denied subscription %q was retained", subscriptionID)
-		}
-		if len(requests.bySub) != 0 {
-			t.Fatalf("request-ID map grew to %d entries after denied subscription %d", len(requests.bySub), i)
-		}
+func TestQueuedFramesRetainSubscriptionGenerationRequestID(t *testing.T) {
+	old := frameForHubMessage(realtime.Message{Type: "record.updated", SubscriptionID: "reused", RequestID: "old-request", Generation: 1})
+	current := frameForHubMessage(realtime.Message{Type: "record.updated", SubscriptionID: "reused", RequestID: "new-request", Generation: 2})
+	if old.RequestID != "old-request" || current.RequestID != "new-request" {
+		t.Fatalf("frames for reused subscription ID got request IDs %q and %q", old.RequestID, current.RequestID)
 	}
 }

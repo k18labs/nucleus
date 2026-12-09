@@ -19,9 +19,11 @@ The server negotiates only `nucleus.v1`. Tickets expire within 60 seconds,
 are bound to the authenticated project session, and can be consumed once.
 Browser `Origin` must exactly match the configured public origin. Non-browser
 clients may omit `Origin`, but still need a ticket. The endpoint rejects
-query parameters, Authorization headers, cookies, duplicate or unknown
-subprotocols, and compressed frames. Failed connection setup consumes a ticket
-once it has been validated.
+query parameters, Authorization headers, duplicate or unknown subprotocols,
+and compressed frames. Ambient browser cookies may accompany a same-origin
+handshake but are ignored for WebSocket authentication; only the single-use
+ticket authenticates the connection. Failed setup consumes a ticket once it
+has been validated.
 
 ## Client messages
 
@@ -61,8 +63,13 @@ After `subscribed` or `resync_required`, fetch an authorized REST snapshot at
 the reported watermark, then process later events. Delivery is at least once;
 deduplicate with `event_id`. Ordering is per project only. Payloads include
 minimal resource metadata, never record contents. Current session membership
-and record policy are checked during delivery. Policy changes stop affected
-subscriptions. Slow consumers are disconnected after a bounded resync attempt.
+and record policy are checked during delivery. Row-specific denied records
+are silently omitted while collection access remains allowed; losing
+collection access stops the affected subscription. A queue overflow invalidates
+queued events and sends a resync marker for every active subscription before
+disconnecting the slow connection. The server sends WebSocket ping frames every
+25 seconds and closes peers that do not answer; incomplete data frames remain
+bounded by a two-minute read deadline.
 
 ## TypeScript SDK
 

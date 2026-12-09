@@ -20,19 +20,24 @@ class FakeSocket extends EventTarget {
   static CLOSED = 3;
   readyState = FakeSocket.CONNECTING;
   sent = [];
+  sentRaw = [];
+  static autoOpen = true;
   constructor(url, protocols) {
     super();
     Object.defineProperty(this, "url", { value: url });
     this.protocols = protocols;
     FakeSocket.instances.push(this);
-    queueMicrotask(() => {
+    if (FakeSocket.autoOpen) queueMicrotask(() => {
+      if (this.readyState !== FakeSocket.CONNECTING) return;
       this.readyState = FakeSocket.OPEN;
       Object.defineProperty(this, "protocol", { value: "nucleus.v1" });
       this.dispatchEvent(new Event("open"));
     });
   }
-  send(value) { this.sent.push(JSON.parse(value)); }
-  close() {
+  send(value) { this.sentRaw.push(value); this.sent.push(JSON.parse(value)); }
+  close(code = 1000, reason = "") {
+    if (code !== 1000 && (code < 3000 || code > 4999)) throw new DOMException("Invalid access code", "InvalidAccessError");
+    if (new TextEncoder().encode(reason).length > 123) throw new DOMException("Invalid reason", "SyntaxError");
     this.readyState = FakeSocket.CLOSED;
     this.dispatchEvent(new Event("close"));
   }
@@ -241,6 +246,34 @@ test("resync_required sequence is exposed as a lossless int64", async (t) => {
   assert.ok(message.sequence instanceof LosslessNumber);
   assert.equal(message.sequence.toString(), "9223372036854775807");
   connection.close();
+});
+
+test("pong request IDs must be strings", async (t) => {
+  const client = setup(t);
+  await client.login("a@example.test", "pw");
+  const connection = await client.connectRealtime();
+  const socket = FakeSocket.instances[0];
+  socket.message({ type: "pong", request_id: 7 });
+  await assert.rejects(connection[Symbol.asyncIterator]().next(), /malformed/);
+});
+
+test("realtime filters serialize bigint as an exact JSON integer", async (t) => {
+  const client = setup(t);
+  await client.login("a@example.test", "pw");
+  const connection = await client.connectRealtime();
+  const socket = FakeSocket.instances[0];
+  connection.subscribe({ subscriptionId: "s", collectionId: "c", filter: { op: "eq", field: "record.n", value: { kind: "integer", integer: 9223372036854775807n } } });
+  assert.match(socket.sentRaw[0], /"integer":9223372036854775807/);
+  connection.close();
+});
+
+test("connection timeout covers stalled WebSocket negotiation", async (t) => {
+  const client = setup(t);
+  await client.login("a@example.test", "pw");
+  FakeSocket.autoOpen = false;
+  t.after(() => { FakeSocket.autoOpen = true; });
+  await assert.rejects(client.connectRealtime({ timeoutMs: 20 }), /abort|timed out/i);
+  assert.equal(FakeSocket.instances[0].readyState, FakeSocket.CLOSED);
 });
 
 test("reconnect uses a fresh ticket and does not replay subscriptions", async (t) => {

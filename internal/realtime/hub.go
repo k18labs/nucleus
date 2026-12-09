@@ -34,6 +34,8 @@ func (c Config) valid() bool {
 
 type Message struct {
 	Type           string `json:"type"`
+	RequestID      string `json:"-"`
+	Generation     uint64 `json:"-"`
 	SubscriptionID string `json:"subscription_id,omitempty"`
 	EventID        string `json:"event_id,omitempty"`
 	Sequence       int64  `json:"sequence,omitempty"`
@@ -42,40 +44,50 @@ type Message struct {
 	Version        int64  `json:"version,omitempty"`
 }
 type Stats struct {
-	Connections        int
-	Subscriptions      int
-	QueuedEvents       int
-	DroppedConnections uint64
-	PollLag            time.Duration
+	Connections         int
+	Subscriptions       int
+	QueuedEvents        int
+	DroppedConnections  uint64
+	PollLag             time.Duration
+	RetentionRowsPruned uint64
+	RetentionFailures   uint64
 }
 type authHub interface {
 	ValidateAccess(context.Context, string) (auth.AuthenticatedPrincipal, error)
 	ResolveProjectScope(context.Context, auth.AuthenticatedPrincipal, string) (identity.ProjectScope, error)
 }
 type Hub struct {
-	mu       sync.Mutex
-	auth     authHub
-	db       *database.Service
-	events   outbox.Repository
-	projects projects.Repository
-	tickets  *Tickets
-	cfg      Config
-	logger   *slog.Logger
-	conns    map[*Connection]struct{}
-	closed   bool
-	drops    uint64
-	pollLag  time.Duration
+	mu            sync.Mutex
+	auth          authHub
+	db            *database.Service
+	events        outbox.Repository
+	projects      projects.Repository
+	tickets       *Tickets
+	cfg           Config
+	logger        *slog.Logger
+	conns         map[*Connection]struct{}
+	closed        bool
+	drops         uint64
+	pollLag       time.Duration
+	pruneAfter    string
+	prunedRows    uint64
+	pruneFailures uint64
 }
 type Connection struct {
-	mu       sync.Mutex
-	hub      *Hub
-	id       ConnectionIdentity
-	messages chan Message
-	subs     map[string]*subscription
-	closed   bool
+	mu             sync.Mutex
+	hub            *Hub
+	id             ConnectionIdentity
+	messages       chan Message
+	subs           map[string]*subscription
+	closed         bool
+	channelClosed  bool
+	dropped        bool
+	nextGeneration uint64
 }
 type subscription struct {
 	id, collection string
+	requestID      string
+	generation     uint64
 	filter         *policy.Expression
 	after          int64
 	lastSent       int64
@@ -108,7 +120,8 @@ func (h *Hub) Open(ctx context.Context, id ConnectionIdentity) (*Connection, err
 	if h.closed || len(h.conns) >= h.cfg.MaxConnections {
 		return nil, ErrTicketLimit
 	}
-	c := &Connection{hub: h, id: id, messages: make(chan Message, h.cfg.QueueEvents), subs: map[string]*subscription{}}
+	// Reserve one terminal marker slot per subscription beyond the normal queue.
+	c := &Connection{hub: h, id: id, messages: make(chan Message, h.cfg.QueueEvents+h.cfg.MaxSubscriptionsPerConnection), subs: map[string]*subscription{}}
 	h.conns[c] = struct{}{}
 	return c, nil
 }
@@ -153,6 +166,10 @@ func (c *Connection) Subscribe(ctx context.Context, id, collection, cursor strin
 // watermark. An omitted cursor starts after the latest outbox event, while an
 // empty cursor resumes at sequence zero and replays all retained events.
 func (c *Connection) SubscribeCursor(ctx context.Context, id, collection string, cursor *string, filter *policy.Expression) error {
+	return c.SubscribeCursorRequest(ctx, id, collection, cursor, filter, "")
+}
+
+func (c *Connection) SubscribeCursorRequest(ctx context.Context, id, collection string, cursor *string, filter *policy.Expression, requestID string) error {
 	if !validID(id) || !validID(collection) || (cursor != nil && len(*cursor) > 64) {
 		return outbox.ErrInvalid
 	}
@@ -163,30 +180,43 @@ func (c *Connection) SubscribeCursor(ctx context.Context, id, collection string,
 	if _, _, _, _, err := c.hub.db.ListRecords(ctx, scope, collection, filter, time.Time{}, "", 1); err != nil {
 		return err
 	}
-	latest, hasLatest, err := c.hub.events.Latest(ctx, scope)
+	latestEventID, latestSequence, hasLatest, err := c.hub.events.Watermark(ctx, scope)
+	if err != nil {
+		return err
+	}
+	prunedThrough, err := c.hub.events.PrunedThrough(ctx, scope)
 	if err != nil {
 		return err
 	}
 	after := int64(0)
 	watermark := Message{Type: "subscribed", SubscriptionID: id}
 	if cursor != nil {
-		if *cursor != "" {
+		if *cursor == "" {
+			if prunedThrough > 0 {
+				watermark.Type = "resync_required"
+				after = latestSequence
+				watermark.EventID, watermark.Sequence = latestEventID, latestSequence
+			}
+		} else {
 			seq, e := c.hub.events.FindSequence(ctx, scope, *cursor)
-			if e == nil {
+			if e == nil && (seq > prunedThrough || *cursor == latestEventID) {
 				after = seq
-			} else {
+				watermark.EventID, watermark.Sequence = *cursor, seq
+			} else if errors.Is(e, outbox.ErrNotFound) || e == nil {
 				watermark = Message{Type: "resync_required", SubscriptionID: id}
 				if hasLatest {
-					after = latest.Sequence
-					watermark.EventID = latest.EventID
-					watermark.Sequence = latest.Sequence
+					after = latestSequence
+					watermark.EventID = latestEventID
+					watermark.Sequence = latestSequence
 				}
+			} else {
+				return e
 			}
 		}
 	} else if hasLatest {
-		after = latest.Sequence
-		watermark.EventID = latest.EventID
-		watermark.Sequence = latest.Sequence
+		after = latestSequence
+		watermark.EventID = latestEventID
+		watermark.Sequence = latestSequence
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -200,6 +230,16 @@ func (c *Connection) SubscribeCursor(ctx context.Context, id, collection string,
 		return ErrTicketLimit
 	}
 	c.subs[id] = &subscription{id: id, collection: collection, filter: filter, after: after, lastSent: after, ack: after, sent: make(map[string]int64)}
+	c.nextGeneration++
+	sub := c.subs[id]
+	sub.generation = c.nextGeneration
+	sub.requestID = requestID
+	watermark.RequestID = requestID
+	watermark.Generation = sub.generation
+	if len(c.messages) >= c.hub.cfg.QueueEvents {
+		delete(c.subs, id)
+		return ErrTicketLimit
+	}
 	select {
 	case c.messages <- watermark:
 		return nil
@@ -260,20 +300,21 @@ func (h *Hub) closeConnection(c *Connection, dropped bool) {
 	defer h.mu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed {
-		return
+	if dropped && !c.dropped {
+		h.drops++
+		c.dropped = true
 	}
 	c.closed = true
 	delete(h.conns, c)
-	if dropped {
-		h.drops++
+	if !c.channelClosed {
+		c.channelClosed = true
+		close(c.messages)
 	}
-	close(c.messages)
 }
 func (h *Hub) Stats() Stats {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	s := Stats{Connections: len(h.conns), DroppedConnections: h.drops, PollLag: h.pollLag}
+	s := Stats{Connections: len(h.conns), DroppedConnections: h.drops, PollLag: h.pollLag, RetentionRowsPruned: h.prunedRows, RetentionFailures: h.pruneFailures}
 	for c := range h.conns {
 		c.mu.Lock()
 		s.Subscriptions += len(c.subs)
@@ -286,7 +327,7 @@ func (h *Hub) Run(ctx context.Context) error {
 	poll := time.NewTicker(h.cfg.PollInterval)
 	cleanup := time.NewTicker(h.cfg.TicketCleanupInterval)
 	identityTick := time.NewTicker(h.cfg.IdentityCheckInterval)
-	retention := time.NewTicker(h.cfg.Retention / 24)
+	retention := time.NewTicker(h.retentionInterval())
 	defer poll.Stop()
 	defer cleanup.Stop()
 	defer identityTick.Stop()
@@ -304,7 +345,9 @@ func (h *Hub) Run(ctx context.Context) error {
 		case <-identityTick.C:
 			h.checkIdentities(ctx)
 		case <-retention.C:
-			h.prune(ctx)
+			if err := h.prune(ctx); err != nil {
+				h.logger.Error("realtime outbox retention cleanup failed", "error", err)
+			}
 		}
 	}
 }
@@ -333,99 +376,61 @@ func (h *Hub) poll(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
-		minAfter := targets[0].sub.after
-		for _, t := range targets[1:] {
-			if t.sub.after < minAfter {
-				minAfter = t.sub.after
-			}
-		}
-		events, err := h.events.ListAfter(ctx, serviceScope, minAfter, h.cfg.ReplayPageSize)
+		prunedThrough, err := h.events.PrunedThrough(ctx, serviceScope)
 		if err != nil {
 			continue
 		}
-		blocked := make(map[*subscription]bool, len(targets))
-		for _, ev := range events {
-			lag := time.Since(ev.CreatedAt)
-			if lag < 0 {
-				lag = 0
-			}
-			if lag > latestLag {
-				latestLag = lag
+		if prunedThrough > 0 {
+			watermarkID, watermarkSequence, hasWatermark, err := h.events.Watermark(ctx, serviceScope)
+			if err != nil {
+				continue
 			}
 			for _, t := range targets {
 				c, s := t.conn, t.sub
-				if blocked[s] {
-					continue
-				}
 				c.mu.Lock()
-				live := c.subs[s.id] == s && !c.closed
-				alreadyAdvanced := ev.Sequence <= s.after
+				needsResync := !c.closed && c.subs[s.id] == s && s.after < prunedThrough
 				c.mu.Unlock()
-				if !live || alreadyAdvanced {
+				if !needsResync {
 					continue
 				}
-				scope, err := h.currentScope(ctx, c.identitySnapshot())
-				if err != nil {
-					if errors.Is(err, ErrInvalidTicket) {
-						h.drop(c)
-					} else {
-						blocked[s] = true
-					}
+				m := Message{Type: "resync_required", SubscriptionID: s.id}
+				if hasWatermark {
+					m.EventID, m.Sequence = watermarkID, watermarkSequence
+				}
+				queued, current := h.enqueueSubscription(c, s, m, func() { s.after = watermarkSequence })
+				if !current {
 					continue
 				}
-				c.mu.Lock()
-				c.id.scope = scope
-				c.mu.Unlock()
-				if ev.CollectionID == s.collection {
-					if ev.Type == outbox.EventRecordDeleted && s.filter != nil {
-						// A filter depends on the deleted row, so its match cannot be
-						// proven. Recheck list access and ask the client to resnapshot.
-						if _, _, _, _, e := h.db.ListRecords(ctx, scope, s.collection, s.filter, time.Time{}, "", 1); e == nil {
-							m := Message{Type: "resync_required", SubscriptionID: s.id, EventID: ev.EventID, Sequence: ev.Sequence}
-							c.mu.Lock()
-							select {
-							case c.messages <- m:
-								h.markSentLocked(s, ev.EventID, ev.Sequence)
-							default:
-								c.mu.Unlock()
-								h.overflow(c, s.id, ev)
-								continue
-							}
-							c.mu.Unlock()
-						} else if errors.Is(e, database.ErrDenied) || errors.Is(e, database.ErrNotFound) {
-							h.stopSubscription(c, s, ev)
-						} else {
-							blocked[s] = true
-						}
-					} else {
-						ok, e := h.db.AuthorizeRecordEvent(ctx, scope, ev.CollectionID, ev.ResourceID, string(ev.Type), s.filter)
-						if errors.Is(e, database.ErrDenied) {
-							h.stopSubscription(c, s, ev)
-						} else if e != nil && !errors.Is(e, database.ErrNotFound) {
-							blocked[s] = true
-						} else if e == nil && ok {
-							m := Message{Type: string(ev.Type), SubscriptionID: s.id, EventID: ev.EventID, Sequence: ev.Sequence, CollectionID: ev.CollectionID, ResourceID: ev.ResourceID, Version: ev.Version}
-							c.mu.Lock()
-							select {
-							case c.messages <- m:
-								h.markSentLocked(s, ev.EventID, ev.Sequence)
-							default:
-								c.mu.Unlock()
-								h.overflow(c, s.id, ev)
-								continue
-							}
-							c.mu.Unlock()
-						}
-					}
+				if !queued {
+					ev := outbox.Event{EventID: watermarkID, Sequence: watermarkSequence}
+					h.overflow(c, s.id, ev)
 				}
-				if blocked[s] {
-					continue
+			}
+		}
+		for _, t := range targets {
+			c, s := t.conn, t.sub
+			c.mu.Lock()
+			live := c.subs[s.id] == s && !c.closed
+			after := s.after
+			c.mu.Unlock()
+			if !live {
+				continue
+			}
+			events, err := h.events.ListAfter(ctx, serviceScope, after, h.cfg.ReplayPageSize)
+			if err != nil {
+				continue
+			}
+			for _, ev := range events {
+				lag := time.Since(ev.CreatedAt)
+				if lag < 0 {
+					lag = 0
 				}
-				c.mu.Lock()
-				if ev.Sequence > s.after {
-					s.after = ev.Sequence
+				if lag > latestLag {
+					latestLag = lag
 				}
-				c.mu.Unlock()
+				if h.dispatchSubscriptionEvent(ctx, c, s, ev) {
+					break
+				}
 			}
 		}
 	}
@@ -434,14 +439,141 @@ func (h *Hub) poll(ctx context.Context) error {
 	h.mu.Unlock()
 	return nil
 }
+
+// dispatchSubscriptionEvent returns true when a transient failure requires
+// retrying this subscription from its current cursor on a later poll.
+func (h *Hub) dispatchSubscriptionEvent(ctx context.Context, c *Connection, s *subscription, ev outbox.Event) bool {
+	c.mu.Lock()
+	live := c.subs[s.id] == s && !c.closed
+	alreadyAdvanced := ev.Sequence <= s.after
+	c.mu.Unlock()
+	if !live || alreadyAdvanced {
+		return false
+	}
+	scope, err := h.currentScope(ctx, c.identitySnapshot())
+	if err != nil {
+		if errors.Is(err, ErrInvalidTicket) {
+			h.drop(c)
+		} else {
+			return true
+		}
+		return true
+	}
+	c.mu.Lock()
+	if !c.closed {
+		c.id.scope = scope
+	}
+	c.mu.Unlock()
+	if ev.CollectionID == s.collection {
+		if ev.Type == outbox.EventRecordDeleted && s.filter != nil {
+			// A filter depends on the deleted row, so ask for a fresh snapshot.
+			if _, _, _, _, err := h.db.ListRecords(ctx, scope, s.collection, s.filter, time.Time{}, "", 1); err == nil {
+				m := Message{Type: "resync_required", SubscriptionID: s.id, EventID: ev.EventID, Sequence: ev.Sequence}
+				queued, current := h.enqueueSubscription(c, s, m, func() { h.markSentLocked(s, ev.EventID, ev.Sequence) })
+				if current && !queued {
+					h.overflow(c, s.id, ev)
+					return false
+				}
+			} else if errors.Is(err, database.ErrDenied) || errors.Is(err, database.ErrNotFound) {
+				h.stopSubscription(c, s, ev)
+				return false
+			} else {
+				return true
+			}
+		} else {
+			allowed, err := h.db.AuthorizeRecordEvent(ctx, scope, ev.CollectionID, ev.ResourceID, string(ev.Type), s.filter)
+			if errors.Is(err, database.ErrDenied) {
+				h.stopSubscription(c, s, ev)
+				return false
+			} else if err != nil && !errors.Is(err, database.ErrNotFound) {
+				return true
+			} else if err == nil && allowed {
+				m := Message{Type: string(ev.Type), SubscriptionID: s.id, EventID: ev.EventID, Sequence: ev.Sequence, CollectionID: ev.CollectionID, ResourceID: ev.ResourceID, Version: ev.Version}
+				queued, current := h.enqueueSubscription(c, s, m, func() { h.markSentLocked(s, ev.EventID, ev.Sequence) })
+				if current && !queued {
+					h.overflow(c, s.id, ev)
+					return false
+				}
+			}
+		}
+	}
+	h.advanceSubscription(c, s, ev.Sequence)
+	return false
+}
+
+// enqueueSubscription validates the exact subscription generation and sends
+// under the same lock used by unsubscribe and connection close. Authorization
+// is intentionally done before this method, outside the connection lock.
+func (h *Hub) enqueueSubscription(c *Connection, s *subscription, m Message, after func()) (queued, current bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.subs[s.id] != s {
+		return false, false
+	}
+	m.Generation = s.generation
+	m.RequestID = s.requestID
+	if len(c.messages) >= h.cfg.QueueEvents {
+		return false, true
+	}
+	select {
+	case c.messages <- m:
+		if after != nil {
+			after()
+		}
+		return true, true
+	default:
+		return false, true
+	}
+}
+
+func (h *Hub) advanceSubscription(c *Connection, s *subscription, sequence int64) {
+	c.mu.Lock()
+	if !c.closed && c.subs[s.id] == s && sequence > s.after {
+		s.after = sequence
+	}
+	c.mu.Unlock()
+}
+
+func (c *Connection) IsClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+func (c *Connection) IsMessageCurrent(m Message) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if m.Type == "error" {
+		return true
+	}
+	if c.closed {
+		return m.Type == "resync_required"
+	}
+	s := c.subs[m.SubscriptionID]
+	return s != nil && s.generation == m.Generation
+}
 func (h *Hub) stopSubscription(c *Connection, s *subscription, ev outbox.Event) {
 	c.mu.Lock()
 	if c.closed || c.subs[s.id] != s {
 		c.mu.Unlock()
 		return
 	}
+	// Remove any already queued frames for this exact subscription generation
+	// before reporting that access was revoked. The writer also checks generation
+	// immediately before network output to discard an already-dequeued stale frame.
+	queued := make([]Message, 0, len(c.messages))
+	for len(c.messages) > 0 {
+		m := <-c.messages
+		if m.SubscriptionID != s.id || m.Generation != s.generation {
+			queued = append(queued, m)
+		}
+	}
+	for _, m := range queued {
+		c.messages <- m
+	}
+	m := Message{Type: "error", SubscriptionID: s.id, RequestID: s.requestID, Generation: s.generation}
 	select {
-	case c.messages <- Message{Type: "error", SubscriptionID: s.id}:
+	case c.messages <- m:
 		delete(c.subs, s.id)
 		c.mu.Unlock()
 	default:
@@ -465,14 +597,21 @@ func (h *Hub) markSentLocked(s *subscription, eventID string, sequence int64) {
 }
 func (h *Hub) overflow(c *Connection, id string, ev outbox.Event) {
 	c.mu.Lock()
-	select {
-	case <-c.messages:
-	default:
+	if c.closed {
+		c.mu.Unlock()
+		return
 	}
-	select {
-	case c.messages <- Message{Type: "resync_required", SubscriptionID: id, EventID: ev.EventID, Sequence: ev.Sequence}:
-	default:
+	for len(c.messages) > 0 {
+		<-c.messages
 	}
+	for subID, sub := range c.subs {
+		m := Message{Type: "resync_required", SubscriptionID: subID, RequestID: sub.requestID, Generation: sub.generation}
+		if subID == id {
+			m.EventID, m.Sequence = ev.EventID, ev.Sequence
+		}
+		c.messages <- m
+	}
+	c.closed = true
 	c.mu.Unlock()
 	h.drop(c)
 }
@@ -496,27 +635,72 @@ func (h *Hub) checkIdentities(ctx context.Context) {
 		}
 	}
 }
-func (h *Hub) prune(ctx context.Context) {
-	after := ""
-	for {
-		ids, err := h.projects.ListIDs(ctx, after, 100)
+func (h *Hub) retentionInterval() time.Duration {
+	interval := h.cfg.Retention / 256
+	if interval < time.Minute {
+		return time.Minute
+	}
+	if interval > time.Hour {
+		return time.Hour
+	}
+	return interval
+}
+
+// prune processes one bounded batch per project from a rotating page. A later
+// tick continues at the next project page, so large tenants cannot monopolize
+// one cleanup run and projects beyond the first page are not starved.
+func (h *Hub) prune(ctx context.Context) error {
+	h.mu.Lock()
+	after := h.pruneAfter
+	h.mu.Unlock()
+	ids, err := h.projects.ListIDs(ctx, after, 100)
+	if err != nil {
+		h.recordPruneResult(0, err)
+		return err
+	}
+	if len(ids) == 0 && after != "" {
+		ids, err = h.projects.ListIDs(ctx, "", 100)
 		if err != nil {
-			return
-		}
-		if len(ids) == 0 {
-			return
-		}
-		for _, id := range ids {
-			scope, err := identity.NewServiceScope("realtime-retention", id)
-			if err == nil {
-				_, _ = h.events.Prune(ctx, scope, time.Now().Add(-h.cfg.Retention), outbox.MaxPruneBatch)
-			}
-		}
-		after = ids[len(ids)-1]
-		if len(ids) < 100 {
-			return
+			h.recordPruneResult(0, err)
+			return err
 		}
 	}
+	var removedTotal uint64
+	var firstErr error
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			firstErr = err
+			break
+		}
+		scope, err := identity.NewServiceScope("realtime-retention", id)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		removed, err := h.events.Prune(ctx, scope, time.Now().Add(-h.cfg.Retention), outbox.MaxPruneBatch)
+		removedTotal += uint64(removed)
+		if err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("prune project %s outbox: %w", id, err)
+		}
+	}
+	if len(ids) > 0 {
+		h.mu.Lock()
+		h.pruneAfter = ids[len(ids)-1]
+		h.mu.Unlock()
+	}
+	h.recordPruneResult(removedTotal, firstErr)
+	return firstErr
+}
+
+func (h *Hub) recordPruneResult(removed uint64, err error) {
+	h.mu.Lock()
+	h.prunedRows += removed
+	if err != nil {
+		h.pruneFailures++
+	}
+	h.mu.Unlock()
 }
 func (h *Hub) Close(ctx context.Context) error {
 	h.mu.Lock()

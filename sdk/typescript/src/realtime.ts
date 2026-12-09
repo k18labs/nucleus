@@ -1,5 +1,5 @@
 import { parse, LosslessNumber } from "lossless-json";
-import { segment, signalFor, type Call } from "./http.js";
+import { encodeJSON, segment, signalFor, type Call } from "./http.js";
 import type { CallOptions, Filter } from "./types.js";
 
 export interface RealtimeOptions extends CallOptions {
@@ -67,7 +67,7 @@ function isMessage(v: unknown): v is RealtimeMessage {
       m.version = version;
       return true;
     }
-    case "pong": return only("type", "request_id") && validId(String(m.request_id ?? ""));
+    case "pong": return only("type", "request_id") && typeof m.request_id === "string" && validId(m.request_id);
     case "unsubscribed": return only("type", "request_id", "subscription_id") && typeof m.subscription_id === "string" && validId(m.subscription_id) && (m.request_id === undefined || (typeof m.request_id === "string" && validId(m.request_id)));
     case "error": return only("type", "request_id", "subscription_id", "code", "message") && typeof m.code === "string" && typeof m.message === "string" && (m.request_id === undefined || (typeof m.request_id === "string" && validId(m.request_id))) && (m.subscription_id === undefined || (typeof m.subscription_id === "string" && validId(m.subscription_id)));
     default: return false;
@@ -98,6 +98,10 @@ export function realtimeAPI(projectId: string, origin: string, call: Call) {
       const waiters: Array<{ resolve: (value: IteratorResult<RealtimeMessage>) => void; reject: (reason: unknown) => void }> = [];
       const seen = new Set<string>();
       let request = 0, ended = false, failure: Error | undefined;
+      const safeClose = (code = 1000, reason = "") => {
+        try { socket.close(code, reason); }
+        catch { try { socket.close(); } catch { /* The socket may already be closing. */ } }
+      };
       const finish = (error?: Error) => {
         if (ended) return;
         ended = true;
@@ -107,13 +111,17 @@ export function realtimeAPI(projectId: string, origin: string, call: Call) {
       const fail = (message: string) => {
         const error = new Error(message);
         finish(error);
-        socket.close(1002, "invalid server message");
+        safeClose(4002, "invalid realtime message");
       };
-      const onAbort = () => { socket.close(1000, "cancelled"); finish(); };
-      options.signal?.addEventListener("abort", onAbort, { once: true });
-      const removeAbort = () => options.signal?.removeEventListener("abort", onAbort);
+      const abortBeforeOpen = () => {
+        const callerCancelled = options.signal?.aborted === true;
+        finish(callerCancelled ? undefined : new Error("Realtime connection timed out."));
+        safeClose(4001, "realtime setup ended");
+      };
+      signal.addEventListener("abort", abortBeforeOpen, { once: true });
+      let removeAbort = () => signal.removeEventListener("abort", abortBeforeOpen);
       socket.addEventListener("close", () => { removeAbort(); finish(); }, { once: true });
-      socket.addEventListener("error", () => { removeAbort(); finish(new Error("Realtime connection failed.")); socket.close(); }, { once: true });
+      socket.addEventListener("error", () => { removeAbort(); finish(new Error("Realtime connection failed.")); safeClose(); }, { once: true });
       socket.addEventListener("message", (event) => {
         if (ended) return;
         let message: unknown;
@@ -133,22 +141,30 @@ export function realtimeAPI(projectId: string, origin: string, call: Call) {
         else if (queue.length < max) queue.push(message);
         else fail("Realtime event buffer is full; reconnect and resynchronize.");
       });
-      if (options.signal?.aborted) onAbort();
+      if (signal.aborted) abortBeforeOpen();
       await new Promise<void>((resolve, reject) => {
         if (ended) { reject(options.signal?.reason ?? failure ?? new Error("Realtime connection closed.")); return; }
         const opened = () => {
           cleanup();
           if (socket.protocol !== "nucleus.v1") { fail("The server did not negotiate nucleus.v1."); reject(failure); }
-          else resolve();
+          else {
+            signal.removeEventListener("abort", abortBeforeOpen);
+            removeAbort = () => options.signal?.removeEventListener("abort", onAbort);
+            options.signal?.addEventListener("abort", onAbort, { once: true });
+            if (options.signal?.aborted) onAbort();
+            if (ended) reject(options.signal?.reason ?? failure ?? new Error("Realtime connection closed."));
+            else resolve();
+          }
         };
         const closed = () => { cleanup(); reject(failure ?? new Error("Realtime connection closed before opening.")); };
         const cleanup = () => { socket.removeEventListener("open", opened); socket.removeEventListener("close", closed); };
         socket.addEventListener("open", opened, { once: true });
         socket.addEventListener("close", closed, { once: true });
       });
+      function onAbort() { safeClose(1000, "cancelled"); finish(); }
       const send = (value: object) => {
         if (ended || socket.readyState !== Socket.OPEN) throw new Error("Realtime connection is closed.");
-        socket.send(JSON.stringify(value));
+        socket.send(encodeJSON(value));
       };
       const nextRequest = () => String(++request);
       const connection: RealtimeConnection = {
@@ -166,7 +182,7 @@ export function realtimeAPI(projectId: string, origin: string, call: Call) {
           send({ type: "ack", request_id: nextRequest(), subscription_id: subscriptionId, event_id: eventId });
         },
         ping() { send({ type: "ping", request_id: nextRequest() }); },
-        close() { removeAbort(); socket.close(1000, "client closed"); finish(); },
+        close() { removeAbort(); safeClose(1000, "client closed"); finish(); },
         [Symbol.asyncIterator]() {
           return { next: () => {
             if (queue.length) return Promise.resolve({ done: false, value: queue.shift()! });

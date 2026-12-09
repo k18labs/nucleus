@@ -147,6 +147,21 @@ func TestAuthorizeRecordEventReturnsOnlyCurrentDecision(t *testing.T) {
 	if err != nil || !allowed {
 		t.Fatalf("authorized current event = %v, %v", allowed, err)
 	}
+	addRule(t, db, scope, "record", "record.read", record.ID, "deny", always)
+	allowed, err = svc.AuthorizeRecordEvent(ctx, scope, c.ID, record.ID, "record.updated", nil)
+	if err != nil || allowed {
+		t.Fatalf("record-specific deny should hide only the row event: %v, %v", allowed, err)
+	}
+	if _, err := db.Exec(`DELETE FROM policies WHERE project_id=? AND resource_id=? AND action='record.read' AND effect='deny'`, scope.ProjectID(), record.ID); err != nil {
+		t.Fatal(err)
+	}
+	addRule(t, db, scope, "record", "record.read", "", "deny", always)
+	if _, err := svc.AuthorizeRecordEvent(ctx, scope, c.ID, record.ID, "record.updated", nil); !errors.Is(err, ErrDenied) {
+		t.Fatalf("collection-wide denial should revoke subscription: %v", err)
+	}
+	if _, err := db.Exec(`DELETE FROM policies WHERE project_id=? AND action='record.read' AND effect='deny'`, scope.ProjectID()); err != nil {
+		t.Fatal(err)
+	}
 	private := policy.String("private")
 	filter.Value = &private
 	allowed, err = svc.AuthorizeRecordEvent(ctx, scope, c.ID, record.ID, "record.updated", &filter)

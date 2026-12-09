@@ -153,7 +153,7 @@ func readMessage(t testing.TB, c *Connection) Message {
 	return Message{}
 }
 
-func TestHubPollsOneBoundedProjectPageAndFansOutInOrder(t *testing.T) {
+func TestHubPollsOneBoundedPagePerSubscriptionAndFansOutInOrder(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.MaxConnections = 24
 	cfg.MaxSubscriptionsPerConnection = 1
@@ -176,8 +176,8 @@ func TestHubPollsOneBoundedProjectPageAndFansOutInOrder(t *testing.T) {
 	if err := h.hub.poll(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.events.listAfterCalls.Load(); got != 1 {
-		t.Fatalf("ListAfter queries=%d for %d same-project clients, want 1", got, clients)
+	if got := h.events.listAfterCalls.Load(); got != clients {
+		t.Fatalf("ListAfter queries=%d for %d same-project clients, want one per subscription", got, clients)
 	}
 	if got := h.hub.Stats(); got.QueuedEvents != clients {
 		t.Fatalf("queued event stat=%d, want %d", got.QueuedEvents, clients)
@@ -194,8 +194,8 @@ func TestHubPollsOneBoundedProjectPageAndFansOutInOrder(t *testing.T) {
 	if err := h.hub.poll(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.events.listAfterCalls.Load(); got != 2 {
-		t.Fatalf("ListAfter queries after second bounded page=%d, want 2", got)
+	if got := h.events.listAfterCalls.Load(); got != clients*2 {
+		t.Fatalf("ListAfter queries after second bounded page=%d, want %d", got, clients*2)
 	}
 	for i, c := range connections {
 		m2 := readMessage(t, c)
@@ -216,6 +216,48 @@ func TestHubPollsOneBoundedProjectPageAndFansOutInOrder(t *testing.T) {
 		default:
 		}
 	}
+}
+
+func TestHubLiveSubscriptionDoesNotWaitForAnotherSubscriptionsReplayBacklog(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.ReplayPageSize = 1
+	h := newHubHarness(t, cfg)
+	for i := 0; i < 3; i++ {
+		r := h.record(t, fmt.Sprintf("backlog-%d", i))
+		h.append(t, r, outbox.EventRecordCreated)
+	}
+	latest, ok, err := h.events.Latest(t.Context(), h.scope)
+	if err != nil || !ok {
+		t.Fatalf("latest backlog event = %+v, %v, %v", latest, ok, err)
+	}
+	c := h.open(t)
+	emptyCursor := ""
+	if err := c.SubscribeCursor(t.Context(), "replay", h.collection.ID, &emptyCursor, nil); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	if err := c.Subscribe(t.Context(), "live", h.collection.ID, latest.EventID, nil); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	r := h.record(t, "live-after-backlog")
+	live := h.append(t, r, outbox.EventRecordCreated)
+	failing := &failOncePolicyRepository{base: policy.NewSQLiteRepository(h.f.db)}
+	h.hub.db = database.NewService(h.records, failing)
+	failing.fail.Store(true)
+	if err := h.hub.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		m := readMessage(t, c)
+		if m.SubscriptionID == "live" {
+			if m.EventID != live.EventID {
+				t.Fatalf("live event=%+v; want %s", m, live.EventID)
+			}
+			return
+		}
+	}
+	t.Fatal("live subscription waited behind another subscription's replay page")
 }
 
 func TestHubAckRequiresSentCursorAndIsCumulative(t *testing.T) {
@@ -259,6 +301,69 @@ func TestHubAckRequiresSentCursorAndIsCumulative(t *testing.T) {
 	}
 	if err := c.Ack("one", "00000000-0000-4000-8000-000000000001"); !errors.Is(err, outbox.ErrInvalid) {
 		t.Fatalf("Ack unseen cursor=%v, want ErrInvalid", err)
+	}
+}
+
+func TestEnqueueRejectsReusedSubscriptionGeneration(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	c := h.open(t)
+	if err := c.SubscribeCursorRequest(t.Context(), "same", h.collection.ID, nil, nil, "old-request"); err != nil {
+		t.Fatal(err)
+	}
+	<-c.Messages()
+	c.mu.Lock()
+	old := c.subs["same"]
+	c.mu.Unlock()
+	if err := c.Unsubscribe("same"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SubscribeCursorRequest(t.Context(), "same", h.collection.ID, nil, nil, "new-request"); err != nil {
+		t.Fatal(err)
+	}
+	marker := <-c.Messages()
+	if marker.RequestID != "new-request" || marker.Generation == old.generation {
+		t.Fatalf("replacement marker = %#v; old generation %d", marker, old.generation)
+	}
+	queued, current := h.hub.enqueueSubscription(c, old, Message{Type: "record.updated", SubscriptionID: "same", EventID: "stale"}, nil)
+	if queued || current {
+		t.Fatalf("stale generation enqueue = queued %t, current %t; want both false", queued, current)
+	}
+	select {
+	case m := <-c.Messages():
+		t.Fatalf("stale frame reached replacement subscription: %#v", m)
+	default:
+	}
+	c.Close()
+}
+
+func TestConcurrentCloseAndSubscriptionEnqueueDoesNotPanic(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	c := h.open(t)
+	if err := c.SubscribeCursorRequest(t.Context(), "s", h.collection.ID, nil, nil, "r"); err != nil {
+		t.Fatal(err)
+	}
+	<-c.Messages()
+	c.mu.Lock()
+	sub := c.subs["s"]
+	c.mu.Unlock()
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for j := 0; j < 100; j++ {
+				h.hub.enqueueSubscription(c, sub, Message{Type: "record.updated", SubscriptionID: "s"}, nil)
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() { defer wg.Done(); <-start; c.Close() }()
+	close(start)
+	wg.Wait()
+	if !c.IsClosed() {
+		t.Fatal("connection remained open")
 	}
 }
 
@@ -489,6 +594,57 @@ drain:
 	}
 }
 
+func TestHubOverflowResyncsEverySubscriptionOnConnection(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.QueueEvents = 1
+	h := newHubHarness(t, cfg)
+	c := h.open(t)
+	h.subscribe(t, c, "one", "", nil)
+	h.subscribe(t, c, "two", "", nil)
+	r := h.record(t, "overflow")
+	h.append(t, r, outbox.EventRecordCreated)
+	if err := h.hub.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for m := range c.Messages() {
+		if m.Type != "resync_required" {
+			t.Fatalf("overflow retained a non-resync frame: %#v", m)
+		}
+		seen[m.SubscriptionID] = true
+	}
+	if !seen["one"] || !seen["two"] {
+		t.Fatalf("overflow markers covered subscriptions %v; want both", seen)
+	}
+}
+
+func TestPolicyRevocationInvalidatesQueuedAuthorizedEvent(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	c := h.open(t)
+	if err := c.SubscribeCursorRequest(t.Context(), "revoked", h.collection.ID, nil, nil, "revocation-req"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	c.mu.Lock()
+	sub := c.subs["revoked"]
+	c.mu.Unlock()
+	r := h.record(t, "queued")
+	ev := h.append(t, r, outbox.EventRecordCreated)
+	queued, current := h.hub.enqueueSubscription(c, sub, Message{Type: string(ev.Type), SubscriptionID: sub.id, EventID: ev.EventID}, nil)
+	if !queued || !current {
+		t.Fatal("failed to queue pre-revocation authorized event")
+	}
+	h.hub.stopSubscription(c, sub, ev)
+	if m := readMessage(t, c); m.Type != "error" || m.RequestID != "revocation-req" {
+		t.Fatalf("revocation terminal frame = %#v", m)
+	}
+	select {
+	case m := <-c.Messages():
+		t.Fatalf("queued event survived policy revocation: %#v", m)
+	default:
+	}
+}
+
 func TestHubGracefulCloseDoesNotCountAsDrop(t *testing.T) {
 	h := newHubHarness(t, DefaultConfig())
 	c := h.open(t)
@@ -549,6 +705,63 @@ func TestHubPruneEnumeratesProjectScopes(t *testing.T) {
 		if _, ok, err := h.events.Latest(t.Context(), scope); err != nil || ok {
 			t.Fatalf("latest after prune for %s = exists:%v err:%v", scope.ProjectID(), ok, err)
 		}
+	}
+}
+
+func TestHubPruneProcessesMoreThanOneBatchAndReportsMetrics(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	h.hub.cfg.Retention = time.Hour
+	tx, err := h.f.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	createdAt := time.Now().UTC().Add(-48 * time.Hour).Format(time.RFC3339Nano)
+	insert := `INSERT INTO outbox(project_id,sequence,event_id,event_type,collection_id,resource_id,record_version,created_at) VALUES(?,?,?,?,?,?,?,?)`
+	for i := 1; i <= outbox.MaxPruneBatch+1; i++ {
+		eventID := fmt.Sprintf("%08x-0000-4000-8000-%012x", i, i)
+		if _, err := tx.ExecContext(t.Context(), insert, h.scope.ProjectID(), i, eventID, string(outbox.EventRecordCreated), h.collection.ID, "resource", 1, createdAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lastID := fmt.Sprintf("%08x-0000-4000-8000-%012x", outbox.MaxPruneBatch+1, outbox.MaxPruneBatch+1)
+	if _, err := tx.ExecContext(t.Context(), `INSERT INTO outbox_sequence(project_id,last_sequence,last_event_id) VALUES(?,?,?)`, h.scope.ProjectID(), outbox.MaxPruneBatch+1, lastID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hub.prune(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.hub.Stats().RetentionRowsPruned; got != outbox.MaxPruneBatch {
+		t.Fatalf("first fair retention pass pruned %d rows; want %d", got, outbox.MaxPruneBatch)
+	}
+	if err := h.hub.prune(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.hub.Stats(); got.RetentionRowsPruned != outbox.MaxPruneBatch+1 || got.RetentionFailures != 0 {
+		t.Fatalf("retention metrics after second pass = %+v", got)
+	}
+}
+
+type failingPruneOutbox struct {
+	outbox.Repository
+	err error
+}
+
+func (r failingPruneOutbox) Prune(context.Context, identity.ProjectScope, time.Time, int) (int, error) {
+	return 0, r.err
+}
+
+func TestHubRetentionFailureIsReturnedAndCounted(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	h.hub.events = failingPruneOutbox{Repository: h.events, err: errors.New("simulated prune failure")}
+	if err := h.hub.prune(t.Context()); err == nil {
+		t.Fatal("prune swallowed the repository failure")
+	}
+	if got := h.hub.Stats().RetentionFailures; got != 1 {
+		t.Fatalf("retention failure metric=%d; want 1", got)
 	}
 }
 

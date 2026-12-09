@@ -229,6 +229,37 @@ func TestOutboxPruneIsBoundedAndReportsOldestCursor(t *testing.T) {
 	if err != nil || ok {
 		t.Fatalf("Latest after full prune = %+v, %v, %v; want no row", latest, ok, err)
 	}
+	watermarkID, watermarkSequence, ok, err := events.Watermark(t.Context(), serviceScope)
+	if err != nil || !ok || watermarkSequence != 3 {
+		t.Fatalf("durable watermark = %q %d %v %v; want sequence 3", watermarkID, watermarkSequence, ok, err)
+	}
+	if sequence, err := events.FindSequence(t.Context(), serviceScope, watermarkID); err != nil || sequence != watermarkSequence {
+		t.Fatalf("durable watermark cursor = %d, %v; want %d", sequence, err, watermarkSequence)
+	}
+	if pruned, err := events.PrunedThrough(t.Context(), serviceScope); err != nil || pruned != 3 {
+		t.Fatalf("pruned-through watermark = %d, %v; want 3", pruned, err)
+	}
+}
+
+func TestOutboxPruneDoesNotRemoveAnotherProjectRows(t *testing.T) {
+	db, records, events, projectA, projectB := fixture(t)
+	collectionA := collection(t, records, projectA)
+	collectionB := collection(t, records, projectB)
+	createRecord(t, records, projectA, collectionA.ID, "old-a")
+	createRecord(t, records, projectB, collectionB.ID, "old-b")
+	if _, err := db.ExecContext(t.Context(), `UPDATE outbox SET created_at=?`, time.Now().UTC().Add(-24*time.Hour).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	serviceA, err := identity.NewServiceScope("retention-test", projectA.ProjectID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := events.Prune(t.Context(), serviceA, time.Now().UTC(), outbox.MaxPruneBatch); err != nil || removed != 1 {
+		t.Fatalf("project A prune = %d, %v; want one row", removed, err)
+	}
+	if latest, ok, err := events.Latest(t.Context(), projectB); err != nil || !ok || latest.ProjectID != projectB.ProjectID() {
+		t.Fatalf("project B event after project A prune = %+v %v %v", latest, ok, err)
+	}
 }
 
 func containsAny(value string, terms ...string) bool {

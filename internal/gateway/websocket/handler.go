@@ -18,9 +18,12 @@ import (
 )
 
 const (
-	protocol      = "nucleus.v1"
-	authProtocol  = "nucleus.auth."
-	readTimeout   = time.Minute
+	protocol     = "nucleus.v1"
+	authProtocol = "nucleus.auth."
+	// A read may be waiting for a complete data frame, so keep a finite bound.
+	// Ping/Pong is the shorter connection-liveness check; this deadline must
+	// allow several heartbeat intervals for a quiet but healthy peer.
+	readTimeout   = 2 * time.Minute
 	writeTimeout  = 10 * time.Second
 	pingInterval  = 25 * time.Second
 	maxIdentifier = 128
@@ -51,7 +54,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "websocket upgrade required", http.StatusUpgradeRequired)
 		return
 	}
-	if r.URL.RawQuery != "" || len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("Cookie")) != 0 {
+	if r.URL.RawQuery != "" || len(r.Header.Values("Authorization")) != 0 {
 		http.Error(w, "invalid websocket request", http.StatusBadRequest)
 		return
 	}
@@ -127,14 +130,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	out := make(chan serverFrame, h.queue+8)
-	requests := &requestIDs{bySub: make(map[string]string)}
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
-		h.writeLoop(ctx, conn, connection.Messages(), out, requests)
+		h.writeLoop(ctx, conn, connection, out)
 	}()
 	readDone := make(chan error, 1)
-	go func() { readDone <- h.readLoop(ctx, conn, connection, out, requests) }()
+	go func() { readDone <- h.readLoop(ctx, conn, connection, out) }()
 	var readErr error
 	select {
 	case readErr = <-readDone:
@@ -169,7 +171,7 @@ type serverFrame struct {
 	written        chan struct{}
 }
 
-func (h *Handler) readLoop(ctx context.Context, conn *ws.Conn, c *realtime.Connection, out chan<- serverFrame, requests *requestIDs) error {
+func (h *Handler) readLoop(ctx context.Context, conn *ws.Conn, c *realtime.Connection, out chan<- serverFrame) error {
 	for {
 		readCtx, cancel := context.WithTimeout(ctx, readTimeout)
 		kind, raw, err := conn.Read(readCtx)
@@ -186,7 +188,7 @@ func (h *Handler) readLoop(ctx context.Context, conn *ws.Conn, c *realtime.Conne
 			h.enqueueError(ctx, out, "", "invalid_message", "invalid message")
 			return err
 		}
-		if err := h.handleMessage(ctx, c, msg, out, requests); err != nil {
+		if err := h.handleMessage(ctx, c, msg, out); err != nil {
 			h.enqueueError(ctx, out, msg.RequestID, "invalid_message", "request could not be processed")
 			return err
 		}
@@ -215,27 +217,6 @@ type clientFrame struct {
 	Cursor         *string         `json:"cursor,omitempty"`
 	Filter         json.RawMessage `json:"filter,omitempty"`
 	EventID        string          `json:"event_id,omitempty"`
-}
-
-type requestIDs struct {
-	mu    sync.RWMutex
-	bySub map[string]string
-}
-
-func (r *requestIDs) set(subscriptionID, requestID string) {
-	r.mu.Lock()
-	r.bySub[subscriptionID] = requestID
-	r.mu.Unlock()
-}
-func (r *requestIDs) get(subscriptionID string) string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.bySub[subscriptionID]
-}
-func (r *requestIDs) delete(subscriptionID string) {
-	r.mu.Lock()
-	delete(r.bySub, subscriptionID)
-	r.mu.Unlock()
 }
 
 func decodeClientFrame(raw []byte) (clientFrame, error) {
@@ -289,21 +270,18 @@ func decodeClientFrame(raw []byte) (clientFrame, error) {
 
 func validOptionalID(s string) bool { return len(s) <= maxIdentifier }
 
-func (h *Handler) handleMessage(ctx context.Context, c *realtime.Connection, m clientFrame, out chan<- serverFrame, requests *requestIDs) error {
+func (h *Handler) handleMessage(ctx context.Context, c *realtime.Connection, m clientFrame, out chan<- serverFrame) error {
 	switch m.Type {
 	case "subscribe":
-		requests.set(m.SubscriptionID, m.RequestID)
 		var filter *policy.Expression
 		if len(m.Filter) > 0 {
 			decoded, err := policy.DecodeUnbound(m.Filter)
 			if err != nil {
-				requests.delete(m.SubscriptionID)
 				return err
 			}
 			filter = &decoded
 		}
-		if err := c.SubscribeCursor(ctx, m.SubscriptionID, m.CollectionID, m.Cursor, filter); err != nil {
-			requests.delete(m.SubscriptionID)
+		if err := c.SubscribeCursorRequest(ctx, m.SubscriptionID, m.CollectionID, m.Cursor, filter, m.RequestID); err != nil {
 			return err
 		}
 		return nil
@@ -311,7 +289,6 @@ func (h *Handler) handleMessage(ctx context.Context, c *realtime.Connection, m c
 		if err := c.Unsubscribe(m.SubscriptionID); err != nil {
 			return err
 		}
-		requests.delete(m.SubscriptionID)
 		return enqueue(ctx, out, serverFrame{Type: "unsubscribed", RequestID: m.RequestID, SubscriptionID: m.SubscriptionID})
 	case "ping":
 		return enqueue(ctx, out, serverFrame{Type: "pong", RequestID: m.RequestID})
@@ -347,7 +324,7 @@ func enqueue(ctx context.Context, out chan<- serverFrame, f serverFrame) error {
 	}
 }
 
-func (h *Handler) writeLoop(ctx context.Context, conn *ws.Conn, messages <-chan realtime.Message, out <-chan serverFrame, requests *requestIDs) {
+func (h *Handler) writeLoop(ctx context.Context, conn *ws.Conn, connection *realtime.Connection, out <-chan serverFrame) {
 	ticker := time.NewTicker(pingInterval)
 	defer ticker.Stop()
 	for {
@@ -361,11 +338,14 @@ func (h *Handler) writeLoop(ctx context.Context, conn *ws.Conn, messages <-chan 
 			if err != nil {
 				return
 			}
-		case m, ok := <-messages:
+		case m, ok := <-connection.Messages():
 			if !ok {
 				return
 			}
-			frame := frameForHubMessage(m, requests)
+			if !connection.IsMessageCurrent(m) {
+				continue
+			}
+			frame := frameForHubMessage(m)
 			if h.writeJSON(ctx, conn, frame) != nil {
 				return
 			}
@@ -380,18 +360,12 @@ func (h *Handler) writeLoop(ctx context.Context, conn *ws.Conn, messages <-chan 
 	}
 }
 
-func frameForHubMessage(m realtime.Message, requests *requestIDs) serverFrame {
-	requestID := requests.get(m.SubscriptionID)
-	if m.Type == "error" {
-		// Policy denial removes the subscription in the hub. Capture its request
-		// ID for this error, then release the per-connection correlation entry.
-		requests.delete(m.SubscriptionID)
-	}
+func frameForHubMessage(m realtime.Message) serverFrame {
 	frameType, eventType := m.Type, ""
 	if strings.HasPrefix(m.Type, "record.") {
 		frameType, eventType = "event", m.Type
 	}
-	frame := serverFrame{Type: frameType, EventType: eventType, RequestID: requestID, SubscriptionID: m.SubscriptionID, EventID: m.EventID, Sequence: m.Sequence, CollectionID: m.CollectionID, ResourceID: m.ResourceID, Version: m.Version}
+	frame := serverFrame{Type: frameType, EventType: eventType, RequestID: m.RequestID, SubscriptionID: m.SubscriptionID, EventID: m.EventID, Sequence: m.Sequence, CollectionID: m.CollectionID, ResourceID: m.ResourceID, Version: m.Version}
 	if m.Type == "error" {
 		frame.Code, frame.Message = "permission_denied", "subscription access changed"
 	}

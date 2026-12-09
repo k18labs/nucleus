@@ -47,7 +47,9 @@ type Repository interface {
 	ListAfter(ctx context.Context, scope identity.ProjectScope, afterSequence int64, limit int) ([]Event, error)
 	FindSequence(ctx context.Context, scope identity.ProjectScope, eventID string) (int64, error)
 	Latest(ctx context.Context, scope identity.ProjectScope) (Event, bool, error)
+	Watermark(ctx context.Context, scope identity.ProjectScope) (eventID string, sequence int64, ok bool, err error)
 	EarliestSequence(ctx context.Context, scope identity.ProjectScope) (int64, error)
+	PrunedThrough(ctx context.Context, scope identity.ProjectScope) (int64, error)
 	Prune(ctx context.Context, scope identity.ProjectScope, before time.Time, batch int) (int, error)
 }
 
@@ -62,11 +64,11 @@ func AppendRecordTx(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope
 		return fmt.Errorf("generate outbox event ID: %w", err)
 	}
 	var sequence int64
-	err = tx.QueryRowContext(ctx, `INSERT INTO outbox_sequence(project_id, last_sequence)
-		VALUES(?, 1)
-		ON CONFLICT(project_id) DO UPDATE SET last_sequence=last_sequence+1
+	err = tx.QueryRowContext(ctx, `INSERT INTO outbox_sequence(project_id, last_sequence, last_event_id)
+		VALUES(?, 1, ?)
+		ON CONFLICT(project_id) DO UPDATE SET last_sequence=last_sequence+1, last_event_id=excluded.last_event_id
 		WHERE last_sequence < 9223372036854775807
-		RETURNING last_sequence`, scope.ProjectID()).Scan(&sequence)
+		RETURNING last_sequence`, scope.ProjectID(), id.String()).Scan(&sequence)
 	if err != nil {
 		return fmt.Errorf("allocate project outbox sequence: %w", err)
 	}
