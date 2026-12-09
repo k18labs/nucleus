@@ -546,35 +546,34 @@ func TestWriterAndRevocationHaveSingleLinearizationBoundary(t *testing.T) {
 	go func() { defer close(revokeDone); h.hub.stopSubscription(c, s, outbox.Event{}) }()
 	select {
 	case <-revokeDone:
-		t.Fatal("revocation completed before in-flight writer reached its boundary")
-	case <-time.After(20 * time.Millisecond):
+	case <-time.After(time.Second):
+		t.Fatal("shared policy dispatcher waited for an in-flight socket write")
+	}
+	if c.IsMessageCurrent(m) {
+		t.Fatal("revocation did not invalidate queued generation before returning")
 	}
 	close(release)
 	<-writeDone
-	select {
-	case <-revokeDone:
-	case <-time.After(time.Second):
-		t.Fatal("revocation did not complete after writer released boundary")
-	}
 	if written, err := c.WriteMessageIfCurrent(m, func() error { return nil }); err != nil || written {
 		t.Fatalf("revoked frame passed writer boundary: written=%v err=%v", written, err)
+	}
+	if terminal := readMessage(t, c); terminal.Type != "error" {
+		t.Fatalf("policy revoke terminal frame = %+v", terminal)
 	}
 	c.Close()
 }
 
 func TestPausedWriterDoesNotBlockOtherConnectionsOrHubState(t *testing.T) {
-	h := newHubHarness(t, DefaultConfig())
+	cfg := DefaultConfig()
+	cfg.QueueEvents = 1
+	h := newHubHarness(t, cfg)
 	a, b := h.open(t), h.open(t)
 	h.subscribe(t, a, "writer-a", "", nil)
 	h.subscribe(t, b, "writer-b", "", nil)
 	a.mu.Lock()
 	sa := a.subs["writer-a"]
 	a.mu.Unlock()
-	b.mu.Lock()
-	sb := b.subs["writer-b"]
-	b.mu.Unlock()
 	ma := Message{Type: "record.updated", SubscriptionID: sa.id, RequestID: sa.requestID, Generation: sa.generation}
-	mb := Message{Type: "record.updated", SubscriptionID: sb.id, RequestID: sb.requestID, Generation: sb.generation}
 	entered, release := make(chan struct{}), make(chan struct{})
 	writerDone := make(chan struct{})
 	go func() {
@@ -582,9 +581,27 @@ func TestPausedWriterDoesNotBlockOtherConnectionsOrHubState(t *testing.T) {
 		_, _ = a.WriteMessageIfCurrent(ma, func() error { close(entered); <-release; return nil })
 	}()
 	<-entered
+	h.hub.overflow(a, sa, outbox.Event{EventID: "writer-a-overflow", Sequence: 9})
+	h.hub.dropAsync(a)
+	r := h.record(t, "dispatcher-progress")
+	ev := h.append(t, r, outbox.EventRecordCreated)
+	pollDone := make(chan error, 1)
+	go func() { pollDone <- h.hub.poll(t.Context()) }()
+	select {
+	case err := <-pollDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("overflow/revocation on connection A stalled the shared dispatcher")
+	}
+	bEvent := readMessage(t, b)
+	if bEvent.EventID != ev.EventID {
+		t.Fatalf("connection B did not receive its polled event: %+v", bEvent)
+	}
 	progress := make(chan error, 1)
 	go func() {
-		written, err := b.WriteMessageIfCurrent(mb, func() error { return nil })
+		written, err := b.WriteMessageIfCurrent(bEvent, func() error { return nil })
 		if err == nil && !written {
 			err = errors.New("second connection frame was not written")
 		}
@@ -605,6 +622,13 @@ func TestPausedWriterDoesNotBlockOtherConnectionsOrHubState(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("blocked writer on connection A stalled hub Stats")
 	}
+	identityDone := make(chan struct{})
+	go func() { h.hub.checkIdentities(t.Context()); close(identityDone) }()
+	select {
+	case <-identityDone:
+	case <-time.After(time.Second):
+		t.Fatal("blocked writer on connection A stalled identity checks")
+	}
 	dropDone := make(chan struct{})
 	go func() { h.hub.drop(b); close(dropDone) }()
 	select {
@@ -618,7 +642,15 @@ func TestPausedWriterDoesNotBlockOtherConnectionsOrHubState(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("connection A writer did not finish")
 	}
-	h.hub.drop(a)
+	select {
+	case <-func() <-chan struct{} {
+		done := make(chan struct{})
+		go func() { h.hub.drop(a); close(done) }()
+		return done
+	}():
+	case <-time.After(time.Second):
+		t.Fatal("connection A did not finish cleanup after writer release")
+	}
 }
 
 func TestOverflowForOldGenerationDoesNotDisconnectReplacement(t *testing.T) {
@@ -797,8 +829,13 @@ func TestHubUsesCurrentPolicyFilterAndMembership(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.hub.checkIdentities(t.Context())
-	if got := h.hub.Stats().Connections; got != 0 {
-		t.Fatalf("connections after membership revoke=%d", got)
+	deadline := time.After(time.Second)
+	for h.hub.Stats().Connections != 0 {
+		select {
+		case <-deadline:
+			t.Fatalf("connections after membership revoke=%d", h.hub.Stats().Connections)
+		case <-time.After(time.Millisecond):
+		}
 	}
 }
 

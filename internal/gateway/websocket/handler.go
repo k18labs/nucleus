@@ -36,10 +36,11 @@ type Handler struct {
 	limit   int64
 	queue   int
 
-	mu     sync.Mutex
-	active map[*ws.Conn]struct{}
-	done   sync.WaitGroup
-	closed bool
+	mu                    sync.Mutex
+	active                map[*ws.Conn]struct{}
+	done                  sync.WaitGroup
+	closed                bool
+	beforeHubWriteForTest func(realtime.Message)
 }
 
 func New(tickets *realtime.Tickets, hub *realtime.Hub, origin string, maxFrameBytes, queueEvents int) (*Handler, error) {
@@ -47,6 +48,23 @@ func New(tickets *realtime.Tickets, hub *realtime.Hub, origin string, maxFrameBy
 		return nil, fmt.Errorf("create websocket handler: invalid dependency or configuration")
 	}
 	return &Handler{tickets: tickets, hub: hub, origin: origin, limit: int64(maxFrameBytes), queue: queueEvents, active: make(map[*ws.Conn]struct{})}, nil
+}
+
+// SetBeforeHubWriteForTesting installs a narrow synchronization hook for
+// deterministic transport tests. Production callers should leave it unset.
+func (h *Handler) SetBeforeHubWriteForTesting(hook func(realtime.Message)) {
+	h.mu.Lock()
+	h.beforeHubWriteForTest = hook
+	h.mu.Unlock()
+}
+
+func (h *Handler) beforeHubWrite(m realtime.Message) {
+	h.mu.Lock()
+	hook := h.beforeHubWriteForTest
+	h.mu.Unlock()
+	if hook != nil {
+		hook(m)
+	}
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -140,6 +158,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var readErr error
 	select {
 	case readErr = <-readDone:
+	case <-connection.Revoked():
+		// Revoke the transport context immediately so an in-flight socket write
+		// cannot hold up the hub dispatcher or keep the peer open.
+		cancel()
+		_ = conn.CloseNow()
+		readErr = <-readDone
 	case <-writerDone:
 		// The hub closes the message channel when it drops a slow consumer or
 		// revokes the connection. Do not leave the peer's reader alive until
@@ -342,7 +366,8 @@ func (h *Handler) writeLoop(ctx context.Context, conn *ws.Conn, connection *real
 			if !ok {
 				return
 			}
-			_, err := connection.WriteMessageIfCurrent(m, func() error {
+			h.beforeHubWrite(m)
+			_, err := connection.WriteMessageIfCurrentContext(ctx, m, func() error {
 				return h.writeJSON(ctx, conn, frameForHubMessage(m))
 			})
 			if err != nil {

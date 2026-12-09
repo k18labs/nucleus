@@ -9,12 +9,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
 	ws "github.com/coder/websocket"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/outbox"
+	"github.com/k18labs/nucleus/internal/realtime"
 )
 
 func TestRealtimeTicketAuthAndWebSocketProtocol(t *testing.T) {
@@ -377,6 +379,113 @@ func TestRealtimeActiveConnectionClosesAfterSessionOrMembershipRevocation(t *tes
 				t.Fatalf("peer did not observe a server close after %s revocation: close status=%v err=%v", revoke, code, err)
 			}
 		})
+	}
+}
+
+func TestRealtimeOverflowMarkerIsReauthorizedBeforePeerWrite(t *testing.T) {
+	f := newRESTFixture(t)
+	f.login()
+	f.grant()
+	collection := f.call("POST", projectPath+"/collections", `{"name":"overflow-policy-revoke","schema":{"fields":{"n":{"type":"integer"}}}}`, nil, 201, "")["id"].(string)
+	if err := f.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.Realtime.QueueEvents = 1
+	f.cfg.Realtime.PollInterval = 10 * time.Millisecond
+	f.cfg.Realtime.IdentityCheckInterval = 20 * time.Millisecond
+	app, err := Start(context.Background(), f.cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.app = app
+	eventHeld, markerHeld := make(chan struct{}), make(chan struct{})
+	releaseEvent, releaseMarker := make(chan struct{}, 1), make(chan struct{}, 1)
+	var eventOnce, markerOnce sync.Once
+	f.app.wsHandler.SetBeforeHubWriteForTesting(func(m realtime.Message) {
+		if m.Type == string(outbox.EventRecordCreated) {
+			eventOnce.Do(func() { close(eventHeld); <-releaseEvent })
+		}
+		if m.Type == "resync_required" {
+			markerOnce.Do(func() { close(markerHeld); <-releaseMarker })
+		}
+	})
+	defer func() {
+		select {
+		case releaseEvent <- struct{}{}:
+		default:
+		}
+		select {
+		case releaseMarker <- struct{}{}:
+		default:
+		}
+	}()
+	ticket := f.call("POST", projectPath+"/realtime/tickets", "", nil, 201, "")["ticket"].(string)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- f.app.Serve(ctx) }()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(6 * time.Second):
+			t.Error("server did not stop")
+		}
+	}()
+	conn, err := dialSocket(t, f.app.Addr().String(), ticket, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ws.StatusNormalClosure, "done")
+	ctxWrite, cancelWrite := context.WithTimeout(ctx, time.Second)
+	if err := conn.Write(ctxWrite, ws.MessageText, []byte(`{"type":"subscribe","request_id":"overflow","subscription_id":"s","collection_id":"`+collection+`"}`)); err != nil {
+		cancelWrite()
+		t.Fatal(err)
+	}
+	cancelWrite()
+	ctxRead, cancelRead := context.WithTimeout(ctx, time.Second)
+	_, _, err = conn.Read(ctxRead)
+	cancelRead()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.call("POST", projectPath+"/collections/"+collection+"/records", `{"data":{"n":1}}`, nil, 201, "")
+	select {
+	case <-eventHeld:
+	case <-time.After(2 * time.Second):
+		t.Fatal("writer did not pause on first realtime event")
+	}
+	f.call("POST", projectPath+"/collections/"+collection+"/records", `{"data":{"n":2}}`, nil, 201, "")
+	queuedDeadline := time.After(2 * time.Second)
+	for f.app.realtimeHub.Stats().QueuedEvents == 0 {
+		select {
+		case <-queuedDeadline:
+			t.Fatal("second event did not fill the bounded queue")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	f.call("POST", projectPath+"/collections/"+collection+"/records", `{"data":{"n":3}}`, nil, 201, "")
+	dropDeadline := time.After(2 * time.Second)
+	for f.app.realtimeHub.Stats().DroppedConnections == 0 {
+		select {
+		case <-dropDeadline:
+			t.Fatal("third event did not overflow the connection")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	releaseEvent <- struct{}{}
+	select {
+	case <-markerHeld:
+	case <-time.After(2 * time.Second):
+		t.Fatal("writer did not pause on queued overflow watermark")
+	}
+	f.exec(`INSERT INTO policies(project_id,id,resource_type,action,resource_id,effect,expression_json,version,created_at) VALUES('alpha','overflow-policy-revoke','record','record.read','','deny','{"op":"true"}',1,'now')`)
+	releaseMarker <- struct{}{}
+	ctxRead, cancelRead = context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelRead()
+	if _, raw, readErr := conn.Read(ctxRead); readErr == nil {
+		t.Fatalf("peer received a frame after collection-policy revocation: %s", string(raw))
+	} else if code := ws.CloseStatus(readErr); code != ws.StatusGoingAway && code != ws.StatusNormalClosure && !errors.Is(readErr, io.EOF) {
+		t.Fatalf("peer did not observe closure after policy revocation: status=%v err=%v", code, readErr)
 	}
 }
 

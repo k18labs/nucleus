@@ -83,6 +83,8 @@ type Connection struct {
 	terminal       map[Message]struct{}
 	closeReason    connectionCloseReason
 	overflowFrames map[Message]struct{}
+	revoked        chan struct{}
+	revokedClosed  bool
 	closed         bool
 	channelClosed  bool
 	dropped        bool
@@ -133,7 +135,7 @@ func (h *Hub) Open(ctx context.Context, id ConnectionIdentity) (*Connection, err
 		return nil, ErrTicketLimit
 	}
 	// Reserve one terminal marker slot per subscription beyond the normal queue.
-	c := &Connection{hub: h, id: id, messages: make(chan Message, h.cfg.QueueEvents+h.cfg.MaxSubscriptionsPerConnection), subs: map[string]*subscription{}, terminal: map[Message]struct{}{}, overflowFrames: map[Message]struct{}{}}
+	c := &Connection{hub: h, id: id, messages: make(chan Message, h.cfg.QueueEvents+h.cfg.MaxSubscriptionsPerConnection), subs: map[string]*subscription{}, terminal: map[Message]struct{}{}, overflowFrames: map[Message]struct{}{}, revoked: make(chan struct{})}
 	h.conns[c] = struct{}{}
 	return c, nil
 }
@@ -161,6 +163,9 @@ func (h *Hub) currentScope(ctx context.Context, id ConnectionIdentity) (identity
 	return s, nil
 }
 func (c *Connection) Messages() <-chan Message { return c.messages }
+
+// Revoked is closed when session, membership, or subscription access is revoked.
+func (c *Connection) Revoked() <-chan struct{} { return c.revoked }
 func (c *Connection) identitySnapshot() ConnectionIdentity {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -320,7 +325,11 @@ func (c *Connection) Close() { c.hub.closeConnection(c, false) }
 func (h *Hub) drop(c *Connection) {
 	h.closeConnection(c, true)
 }
-func (h *Hub) closeConnection(c *Connection, dropped bool) {
+func (h *Hub) dropAsync(c *Connection) {
+	countDrop := h.markConnectionRevoked(c, true)
+	go h.finishConnectionClose(c, countDrop)
+}
+func (h *Hub) markConnectionRevoked(c *Connection, dropped bool) bool {
 	c.mu.Lock()
 	countDrop := dropped && !c.dropped
 	if countDrop {
@@ -335,7 +344,14 @@ func (h *Hub) closeConnection(c *Connection, dropped bool) {
 		c.channelClosed = true
 		close(c.messages)
 	}
+	if !c.revokedClosed {
+		close(c.revoked)
+		c.revokedClosed = true
+	}
 	c.mu.Unlock()
+	return countDrop
+}
+func (h *Hub) finishConnectionClose(c *Connection, countDrop bool) {
 	// Mark state before waiting: writers queued behind the gate will observe
 	// revocation and skip output. The gate wait holds neither state nor hub lock.
 	c.writeMu.Lock()
@@ -348,6 +364,9 @@ func (h *Hub) closeConnection(c *Connection, dropped bool) {
 	}
 	delete(h.conns, c)
 	h.mu.Unlock()
+}
+func (h *Hub) closeConnection(c *Connection, dropped bool) {
+	h.finishConnectionClose(c, h.markConnectionRevoked(c, dropped))
 }
 func (h *Hub) Stats() Stats {
 	h.mu.Lock()
@@ -491,7 +510,7 @@ func (h *Hub) dispatchSubscriptionEvent(ctx context.Context, c *Connection, s *s
 	scope, err := h.currentScope(ctx, c.identitySnapshot())
 	if err != nil {
 		if errors.Is(err, ErrInvalidTicket) {
-			h.drop(c)
+			h.dropAsync(c)
 		} else {
 			return true
 		}
@@ -600,15 +619,26 @@ func (c *Connection) IsMessageCurrent(m Message) bool {
 // single connection-state operation. Revocation waits for a write already in
 // progress, and once revocation returns no queued frame can begin a write.
 func (c *Connection) WriteMessageIfCurrent(m Message, write func() error) (bool, error) {
+	return c.WriteMessageIfCurrentContext(context.Background(), m, write)
+}
+
+// WriteMessageIfCurrentContext revalidates identity and collection access
+// before sending overflow watermarks, which may have waited in the queue.
+func (c *Connection) WriteMessageIfCurrentContext(ctx context.Context, m Message, write func() error) (bool, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	c.mu.Lock()
 	valid := false
+	overflowMarker := false
+	var sub *subscription
+	var id ConnectionIdentity
 	if c.closed {
 		_, valid = c.overflowFrames[m]
 		valid = valid && c.closeReason == closeReasonOverflow
 		if valid {
-			delete(c.overflowFrames, m)
+			overflowMarker = true
+			sub = c.subs[m.SubscriptionID]
+			id = c.id
 		}
 	} else {
 		s := c.subs[m.SubscriptionID]
@@ -624,7 +654,35 @@ func (c *Connection) WriteMessageIfCurrent(m Message, write func() error) (bool,
 	if !valid {
 		return false, nil
 	}
-	return true, write()
+	if overflowMarker {
+		// Access can change after overflow queued this marker. Fail closed if
+		// session, membership, or the collection policy no longer permits it.
+		scope, err := c.hub.currentScope(ctx, id)
+		allowed := false
+		if err == nil && sub != nil {
+			allowed, err = c.hub.db.AuthorizeRecordEvent(ctx, scope, sub.collection, "overflow-policy-check", "record.deleted", nil)
+		}
+		if err != nil || sub == nil || !allowed {
+			c.hub.dropAsync(c)
+			return false, nil
+		}
+		c.mu.Lock()
+		valid = c.closed && c.closeReason == closeReasonOverflow
+		if _, ok := c.overflowFrames[m]; !ok {
+			valid = false
+		}
+		c.mu.Unlock()
+		if !valid {
+			return false, nil
+		}
+	}
+	err := write()
+	if err == nil && overflowMarker {
+		c.mu.Lock()
+		delete(c.overflowFrames, m)
+		c.mu.Unlock()
+	}
+	return true, err
 }
 func (h *Hub) stopSubscription(c *Connection, s *subscription, ev outbox.Event) {
 	c.mu.Lock()
@@ -640,8 +698,7 @@ func (h *Hub) stopSubscription(c *Connection, s *subscription, ev outbox.Event) 
 		}
 		c.mu.Unlock()
 		if supersedeOverflow {
-			c.writeMu.Lock()
-			c.writeMu.Unlock()
+			h.dropAsync(c)
 		}
 		return
 	}
@@ -657,8 +714,6 @@ func (h *Hub) stopSubscription(c *Connection, s *subscription, ev outbox.Event) 
 		c.terminal[m] = struct{}{}
 		delete(c.subs, s.id)
 		c.mu.Unlock()
-		c.writeMu.Lock()
-		c.writeMu.Unlock()
 	default:
 		c.mu.Unlock()
 		h.overflow(c, s, ev)
@@ -710,11 +765,8 @@ drained:
 		close(c.messages)
 	}
 	c.mu.Unlock()
-	// Wait only after marking overflow state and releasing connection state.
-	c.writeMu.Lock()
-	c.writeMu.Unlock()
 	// Keep the connection in the identity-check registry while resync markers
-	// remain pending so later session or membership revocation can clear them.
+	// remain pending so later session, membership, or policy revocation can clear them.
 	h.mu.Lock()
 	if countDrop {
 		h.drops++
@@ -732,7 +784,7 @@ func (h *Hub) checkIdentities(ctx context.Context) {
 		scope, err := h.currentScope(ctx, c.identitySnapshot())
 		if err != nil {
 			if errors.Is(err, ErrInvalidTicket) {
-				h.drop(c)
+				h.dropAsync(c)
 			}
 		} else {
 			c.mu.Lock()

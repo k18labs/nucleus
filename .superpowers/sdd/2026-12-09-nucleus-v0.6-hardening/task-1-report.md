@@ -171,3 +171,44 @@ go vet ./internal/realtime ./internal/gateway/websocket ./internal/core
 git diff --check
 (exit 0; no whitespace errors; Git printed LF-to-CRLF working-copy warnings for edited files)
 ```
+
+## Fix round 4
+
+Review findings addressed:
+
+- Overflow watermarks are reauthorized immediately before output using current session/membership scope plus `AuthorizeRecordEvent`'s collection-level policy check. Denial invalidates the marker set, closes the connection's revocation signal, and prevents the peer write.
+- Added an actual WebSocket peer test with a narrow before-write test hook. It pauses a record frame, fills the bounded queue to produce an overflow marker, pauses that marker, changes the collection policy, releases the writer, and requires peer-observed EOF/close without receiving the watermark. Timeout-only results fail.
+- Overflow and policy-revocation paths in the shared hub loop no longer wait for the connection write gate. State invalidation is synchronous; gate cleanup runs asynchronously. The WebSocket handler watches the connection revocation signal, cancels in-flight writes, and closes the peer.
+- Added a dispatcher test with connection A's writer paused while A overflows and is revoked; connection B receives a polled event, completes writer validation, and Stats/identity checks/revocation proceed within one second.
+- Updated the slow-consumer integration test to retain the overflowed connection in the identity registry until its terminal marker drains and the handler closes it.
+
+Commands and observed output for fix round 4:
+
+```text
+go test ./internal/core -run '^TestRealtimeOverflowMarkerIsReauthorizedBeforePeerWrite$' -count=1
+ok   github.com/k18labs/nucleus/internal/core 0.348s
+
+go test ./internal/realtime -run 'TestWriterAndRevocationHaveSingleLinearizationBoundary|TestHubUsesCurrentPolicyFilterAndMembership|TestPausedWriterDoesNotBlockOtherConnectionsOrHubState' -count=1
+ok   github.com/k18labs/nucleus/internal/realtime 0.161s
+
+go test ./internal/realtime ./internal/gateway/websocket ./internal/core
+ok   github.com/k18labs/nucleus/internal/realtime 1.340s
+ok   github.com/k18labs/nucleus/internal/gateway/websocket (cached)
+ok   github.com/k18labs/nucleus/internal/core (cached)
+
+go test -race ./internal/realtime ./internal/gateway/websocket ./internal/core
+ok   github.com/k18labs/nucleus/internal/realtime 18.044s
+ok   github.com/k18labs/nucleus/internal/gateway/websocket (cached)
+ok   github.com/k18labs/nucleus/internal/core 91.668s
+
+go test ./internal/realtime -run '^TestHubLiveSubscriptionDoesNotWaitForAnotherSubscriptionsReplayBacklog$' -count=24
+ok   github.com/k18labs/nucleus/internal/realtime 0.942s
+
+go vet ./internal/realtime ./internal/gateway/websocket ./internal/core
+(exit 0; no output)
+
+git diff --check
+(exit 0; no whitespace errors; Git printed LF-to-CRLF working-copy warnings for edited files)
+```
+
+The before-write hook is test-only in purpose and is unset in production. A blocked write is isolated to its connection; revocation on the shared hub loop marks state and schedules gate cleanup without waiting for socket I/O.
