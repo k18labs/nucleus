@@ -25,12 +25,13 @@ type countingOutbox struct {
 }
 
 type failOncePolicyRepository struct {
-	base policy.Repository
-	fail atomic.Bool
+	base           policy.Repository
+	fail           atomic.Bool
+	failCollection string
 }
 
 func (r *failOncePolicyRepository) ListRules(ctx context.Context, scope identity.ProjectScope, resourceType, action, collectionID string) ([]policy.Rule, error) {
-	if r.fail.Swap(false) {
+	if (r.failCollection == "" || collectionID == r.failCollection) && r.fail.Swap(false) {
 		return nil, errors.New("temporary policy store failure")
 	}
 	return r.base.ListRules(ctx, scope, resourceType, action, collectionID)
@@ -236,13 +237,23 @@ func TestHubLiveSubscriptionDoesNotWaitForAnotherSubscriptionsReplayBacklog(t *t
 		t.Fatal(err)
 	}
 	_ = readMessage(t, c)
-	if err := c.Subscribe(t.Context(), "live", h.collection.ID, latest.EventID, nil); err != nil {
+	liveCollection, err := h.records.CreateCollection(t.Context(), h.scope, "realtime-live-only", database.CollectionSchema{Fields: map[string]database.Field{"label": {Type: database.FieldTypeString, Required: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,collection_id,resource_type,action,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),?,'record','record.read','allow','{"op":"true"}',1,?)`, h.scope.ProjectID(), liveCollection.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Subscribe(t.Context(), "live", liveCollection.ID, latest.EventID, nil); err != nil {
 		t.Fatal(err)
 	}
 	_ = readMessage(t, c)
-	r := h.record(t, "live-after-backlog")
+	r, err := h.records.CreateRecord(t.Context(), h.scope, liveCollection.ID, map[string]json.RawMessage{"label": json.RawMessage(`"live-after-backlog"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	live := h.append(t, r, outbox.EventRecordCreated)
-	failing := &failOncePolicyRepository{base: policy.NewSQLiteRepository(h.f.db)}
+	failing := &failOncePolicyRepository{base: policy.NewSQLiteRepository(h.f.db), failCollection: h.collection.ID}
 	h.hub.db = database.NewService(h.records, failing)
 	failing.fail.Store(true)
 	if err := h.hub.poll(t.Context()); err != nil {
@@ -347,16 +358,161 @@ func TestRevocationErrorCannotTargetReusedSubscription(t *testing.T) {
 	old := c.subs["reuse-terminal"]
 	c.mu.Unlock()
 	h.hub.stopSubscription(c, old, outbox.Event{})
-	terminal := readMessage(t, c)
-	if terminal.Type != "error" || !c.IsMessageCurrent(terminal) {
-		t.Fatalf("active revocation notification was rejected: %+v", terminal)
-	}
 	if err := c.SubscribeCursorRequest(t.Context(), "reuse-terminal", h.collection.ID, nil, nil, "new-request"); err != nil {
 		t.Fatal(err)
 	}
-	_ = readMessage(t, c)
+	terminal := readMessage(t, c)
+	if terminal.Type != "error" || terminal.RequestID != "old-request" {
+		t.Fatalf("queued revocation notification = %+v", terminal)
+	}
 	if c.IsMessageCurrent(terminal) {
 		t.Fatalf("old revocation notification remained current after reuse: %+v", terminal)
+	}
+	if marker := readMessage(t, c); marker.Type != "subscribed" || marker.RequestID != "new-request" {
+		t.Fatalf("replacement subscription marker = %+v", marker)
+	}
+	h.hub.drop(c) // Session and membership revocation use the drop path.
+}
+
+func TestRevocationInvalidatesQueuedResyncButOverflowAllowsExactTerminal(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	c := h.open(t)
+	if err := c.SubscribeCursorRequest(t.Context(), "queued-resync", h.collection.ID, nil, nil, "request-r"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	c.mu.Lock()
+	s := c.subs["queued-resync"]
+	c.mu.Unlock()
+	queued := Message{Type: "resync_required", SubscriptionID: s.id, RequestID: s.requestID, Generation: s.generation, EventID: "cursor-event", Sequence: 9}
+	if ok, current := h.hub.enqueueSubscription(c, s, queued, nil); !ok || !current {
+		t.Fatal("could not queue resync frame")
+	}
+	h.hub.drop(c)
+	if c.IsMessageCurrent(queued) {
+		t.Fatalf("revocation accepted queued cursor metadata: %+v", queued)
+	}
+
+	c2 := h.open(t)
+	if err := c2.SubscribeCursorRequest(t.Context(), "overflow-terminal", h.collection.ID, nil, nil, "overflow-request"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c2)
+	c2.mu.Lock()
+	s2 := c2.subs["overflow-terminal"]
+	c2.mu.Unlock()
+	h.hub.overflow(c2, s2, outbox.Event{EventID: "overflow-event", Sequence: 10})
+	marker := readMessage(t, c2)
+	if marker.Type != "resync_required" || !c2.IsMessageCurrent(marker) {
+		t.Fatalf("exact overflow marker not accepted: %+v", marker)
+	}
+	forged := marker
+	forged.EventID = "different-event"
+	if c2.IsMessageCurrent(forged) {
+		t.Fatalf("forged overflow metadata accepted: %+v", forged)
+	}
+}
+
+func TestRevocationDoesNotReorderUnaffectedQueuedFrames(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	c := h.open(t)
+	h.subscribe(t, c, "first", "", nil)
+	h.subscribe(t, c, "second", "", nil)
+	c.mu.Lock()
+	first, second := c.subs["first"], c.subs["second"]
+	c.mu.Unlock()
+	firstFrame := Message{Type: "record.updated", SubscriptionID: first.id, RequestID: first.requestID, Generation: first.generation}
+	secondFrame := Message{Type: "record.updated", SubscriptionID: second.id, RequestID: second.requestID, Generation: second.generation}
+	for _, item := range []struct {
+		s *subscription
+		m Message
+	}{{first, firstFrame}, {second, secondFrame}} {
+		if ok, current := h.hub.enqueueSubscription(c, item.s, item.m, nil); !ok || !current {
+			t.Fatal("failed to queue ordered frame")
+		}
+	}
+	h.hub.stopSubscription(c, first, outbox.Event{})
+	gotFirst := readMessage(t, c)
+	gotSecond := readMessage(t, c)
+	if gotFirst.SubscriptionID != first.id || gotSecond.SubscriptionID != second.id {
+		t.Fatalf("queue order changed during revocation: first=%+v second=%+v", gotFirst, gotSecond)
+	}
+	if c.IsMessageCurrent(gotFirst) || !c.IsMessageCurrent(gotSecond) {
+		t.Fatalf("revocation validity mismatch: first=%+v second=%+v", gotFirst, gotSecond)
+	}
+	c.Close()
+}
+
+func TestWriterAndRevocationHaveSingleLinearizationBoundary(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	c := h.open(t)
+	if err := c.SubscribeCursorRequest(t.Context(), "paused-writer", h.collection.ID, nil, nil, "pause-request"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	c.mu.Lock()
+	s := c.subs["paused-writer"]
+	c.mu.Unlock()
+	m := Message{Type: "record.updated", SubscriptionID: s.id, RequestID: s.requestID, Generation: s.generation}
+	entered, release := make(chan struct{}), make(chan struct{})
+	writeDone := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		written, err := c.WriteMessageIfCurrent(m, func() error {
+			close(entered)
+			<-release
+			return nil
+		})
+		if err != nil || !written {
+			t.Errorf("paused writer result: written=%v err=%v", written, err)
+		}
+	}()
+	<-entered
+	revokeDone := make(chan struct{})
+	go func() { defer close(revokeDone); h.hub.stopSubscription(c, s, outbox.Event{}) }()
+	select {
+	case <-revokeDone:
+		t.Fatal("revocation completed before in-flight writer reached its boundary")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(release)
+	<-writeDone
+	select {
+	case <-revokeDone:
+	case <-time.After(time.Second):
+		t.Fatal("revocation did not complete after writer released boundary")
+	}
+	if written, err := c.WriteMessageIfCurrent(m, func() error { return nil }); err != nil || written {
+		t.Fatalf("revoked frame passed writer boundary: written=%v err=%v", written, err)
+	}
+	c.Close()
+}
+
+func TestOverflowForOldGenerationDoesNotDisconnectReplacement(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	c := h.open(t)
+	if err := c.SubscribeCursorRequest(t.Context(), "overflow-reuse", h.collection.ID, nil, nil, "old"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	c.mu.Lock()
+	old := c.subs["overflow-reuse"]
+	c.mu.Unlock()
+	if err := c.Unsubscribe(old.id); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SubscribeCursorRequest(t.Context(), "overflow-reuse", h.collection.ID, nil, nil, "new"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	h.hub.overflow(c, old, outbox.Event{EventID: "old-event", Sequence: 99})
+	if c.IsClosed() {
+		t.Fatal("stale overflow closed replacement subscription")
+	}
+	select {
+	case m := <-c.Messages():
+		t.Fatalf("stale overflow installed marker: %+v", m)
+	default:
 	}
 	c.Close()
 }
@@ -705,6 +861,10 @@ func TestPolicyRevocationInvalidatesQueuedAuthorizedEvent(t *testing.T) {
 		t.Fatal("failed to queue pre-revocation authorized event")
 	}
 	h.hub.stopSubscription(c, sub, ev)
+	stale := readMessage(t, c)
+	if stale.Type != string(ev.Type) || c.IsMessageCurrent(stale) {
+		t.Fatalf("queued authorized event was not invalidated: %#v", stale)
+	}
 	if m := readMessage(t, c); m.Type != "error" || m.RequestID != "revocation-req" {
 		t.Fatalf("revocation terminal frame = %#v", m)
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -372,6 +373,8 @@ func TestRealtimeActiveConnectionClosesAfterSessionOrMembershipRevocation(t *tes
 			defer cancelRead()
 			if _, _, err := conn.Read(ctxRead); err == nil {
 				t.Fatalf("websocket remained open after %s revocation", revoke)
+			} else if code := ws.CloseStatus(err); code != ws.StatusGoingAway && code != ws.StatusNormalClosure && !errors.Is(err, io.EOF) {
+				t.Fatalf("peer did not observe a server close after %s revocation: close status=%v err=%v", revoke, code, err)
 			}
 		})
 	}

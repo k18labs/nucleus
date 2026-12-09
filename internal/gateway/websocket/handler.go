@@ -342,11 +342,10 @@ func (h *Handler) writeLoop(ctx context.Context, conn *ws.Conn, connection *real
 			if !ok {
 				return
 			}
-			if !connection.IsMessageCurrent(m) {
-				continue
-			}
-			frame := frameForHubMessage(m)
-			if h.writeJSON(ctx, conn, frame) != nil {
+			_, err := connection.WriteMessageIfCurrent(m, func() error {
+				return h.writeJSON(ctx, conn, frameForHubMessage(m))
+			})
+			if err != nil {
 				return
 			}
 		case f := <-out:

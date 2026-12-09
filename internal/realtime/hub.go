@@ -79,12 +79,22 @@ type Connection struct {
 	id             ConnectionIdentity
 	messages       chan Message
 	subs           map[string]*subscription
-	terminal       map[string]uint64
+	terminal       map[Message]struct{}
+	closeReason    connectionCloseReason
+	overflowFrames map[Message]struct{}
 	closed         bool
 	channelClosed  bool
 	dropped        bool
 	nextGeneration uint64
 }
+
+type connectionCloseReason uint8
+
+const (
+	closeReasonRevoked connectionCloseReason = iota + 1
+	closeReasonOverflow
+)
+
 type subscription struct {
 	id, collection string
 	requestID      string
@@ -122,7 +132,7 @@ func (h *Hub) Open(ctx context.Context, id ConnectionIdentity) (*Connection, err
 		return nil, ErrTicketLimit
 	}
 	// Reserve one terminal marker slot per subscription beyond the normal queue.
-	c := &Connection{hub: h, id: id, messages: make(chan Message, h.cfg.QueueEvents+h.cfg.MaxSubscriptionsPerConnection), subs: map[string]*subscription{}, terminal: map[string]uint64{}}
+	c := &Connection{hub: h, id: id, messages: make(chan Message, h.cfg.QueueEvents+h.cfg.MaxSubscriptionsPerConnection), subs: map[string]*subscription{}, terminal: map[Message]struct{}{}, overflowFrames: map[Message]struct{}{}}
 	h.conns[c] = struct{}{}
 	return c, nil
 }
@@ -231,7 +241,11 @@ func (c *Connection) SubscribeCursorRequest(ctx context.Context, id, collection 
 		return ErrTicketLimit
 	}
 	c.subs[id] = &subscription{id: id, collection: collection, filter: filter, after: after, lastSent: after, ack: after, sent: make(map[string]int64)}
-	delete(c.terminal, id)
+	for terminal := range c.terminal {
+		if terminal.SubscriptionID == id {
+			delete(c.terminal, terminal)
+		}
+	}
 	c.nextGeneration++
 	sub := c.subs[id]
 	sub.generation = c.nextGeneration
@@ -306,7 +320,10 @@ func (h *Hub) closeConnection(c *Connection, dropped bool) {
 		h.drops++
 		c.dropped = true
 	}
-	c.closed = true
+	if !c.closed {
+		c.closed = true
+		c.closeReason = closeReasonRevoked
+	}
 	delete(h.conns, c)
 	if !c.channelClosed {
 		c.channelClosed = true
@@ -405,7 +422,7 @@ func (h *Hub) poll(ctx context.Context) error {
 				}
 				if !queued {
 					ev := outbox.Event{EventID: watermarkID, Sequence: watermarkSequence}
-					h.overflow(c, s.id, ev)
+					h.overflow(c, s, ev)
 				}
 			}
 		}
@@ -473,7 +490,7 @@ func (h *Hub) dispatchSubscriptionEvent(ctx context.Context, c *Connection, s *s
 				m := Message{Type: "resync_required", SubscriptionID: s.id, EventID: ev.EventID, Sequence: ev.Sequence}
 				queued, current := h.enqueueSubscription(c, s, m, func() { h.markSentLocked(s, ev.EventID, ev.Sequence) })
 				if current && !queued {
-					h.overflow(c, s.id, ev)
+					h.overflow(c, s, ev)
 					return false
 				}
 			} else if errors.Is(err, database.ErrDenied) || errors.Is(err, database.ErrNotFound) {
@@ -493,7 +510,7 @@ func (h *Hub) dispatchSubscriptionEvent(ctx context.Context, c *Connection, s *s
 				m := Message{Type: string(ev.Type), SubscriptionID: s.id, EventID: ev.EventID, Sequence: ev.Sequence, CollectionID: ev.CollectionID, ResourceID: ev.ResourceID, Version: ev.Version}
 				queued, current := h.enqueueSubscription(c, s, m, func() { h.markSentLocked(s, ev.EventID, ev.Sequence) })
 				if current && !queued {
-					h.overflow(c, s.id, ev)
+					h.overflow(c, s, ev)
 					return false
 				}
 			}
@@ -546,21 +563,47 @@ func (c *Connection) IsMessageCurrent(m Message) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		// Overflow markers are terminal connection state; ordinary frames,
-		// including policy errors, must not escape after the connection closes.
-		return m.Type == "resync_required" && m.Generation != 0
+		_, ok := c.overflowFrames[m]
+		return c.closeReason == closeReasonOverflow && ok
 	}
 	s := c.subs[m.SubscriptionID]
 	if s != nil && s.generation == m.Generation && s.requestID == m.RequestID {
 		return true
 	}
-	if m.Type == "error" && c.terminal[m.SubscriptionID] == m.Generation {
-		// The sole writer validates a terminal frame once. Retire its exception
-		// immediately so historical IDs do not accumulate across a long session.
-		delete(c.terminal, m.SubscriptionID)
-		return true
+	if m.Type == "error" {
+		_, ok := c.terminal[m]
+		return ok
 	}
 	return false
+}
+
+// WriteMessageIfCurrent makes authorization validation and the socket write a
+// single connection-state operation. Revocation waits for a write already in
+// progress, and once revocation returns no queued frame can begin a write.
+func (c *Connection) WriteMessageIfCurrent(m Message, write func() error) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	valid := false
+	if c.closed {
+		_, valid = c.overflowFrames[m]
+		valid = valid && c.closeReason == closeReasonOverflow
+		if valid {
+			delete(c.overflowFrames, m)
+		}
+	} else {
+		s := c.subs[m.SubscriptionID]
+		valid = s != nil && s.generation == m.Generation && s.requestID == m.RequestID
+		if !valid && m.Type == "error" {
+			_, valid = c.terminal[m]
+			if valid {
+				delete(c.terminal, m)
+			}
+		}
+	}
+	if !valid {
+		return false, nil
+	}
+	return true, write()
 }
 func (h *Hub) stopSubscription(c *Connection, s *subscription, ev outbox.Event) {
 	c.mu.Lock()
@@ -568,34 +611,17 @@ func (h *Hub) stopSubscription(c *Connection, s *subscription, ev outbox.Event) 
 		c.mu.Unlock()
 		return
 	}
-	// Remove any already queued frames for this exact subscription generation
-	// before reporting that access was revoked. The writer also checks generation
-	// immediately before network output to discard an already-dequeued stale frame.
-	queued := make([]Message, 0, len(c.messages))
-	for {
-		var m Message
-		select {
-		case m = <-c.messages:
-		default:
-			goto drained
-		}
-		if m.SubscriptionID != s.id || m.Generation != s.generation {
-			queued = append(queued, m)
-		}
-	}
-drained:
-	for _, m := range queued {
-		c.messages <- m
-	}
+	// Leave the FIFO intact. Generation validation discards revoked frames when
+	// they reach the writer, while unaffected subscriptions retain their order.
 	m := Message{Type: "error", SubscriptionID: s.id, RequestID: s.requestID, Generation: s.generation}
 	select {
 	case c.messages <- m:
-		c.terminal[s.id] = s.generation
+		c.terminal[m] = struct{}{}
 		delete(c.subs, s.id)
 		c.mu.Unlock()
 	default:
 		c.mu.Unlock()
-		h.overflow(c, s.id, ev)
+		h.overflow(c, s, ev)
 	}
 }
 func (h *Hub) markSentLocked(s *subscription, eventID string, sequence int64) {
@@ -612,9 +638,9 @@ func (h *Hub) markSentLocked(s *subscription, eventID string, sequence int64) {
 		delete(s.sent, oldest)
 	}
 }
-func (h *Hub) overflow(c *Connection, id string, ev outbox.Event) {
+func (h *Hub) overflow(c *Connection, s *subscription, ev outbox.Event) {
 	c.mu.Lock()
-	if c.closed {
+	if c.closed || c.subs[s.id] != s {
 		c.mu.Unlock()
 		return
 	}
@@ -626,14 +652,17 @@ func (h *Hub) overflow(c *Connection, id string, ev outbox.Event) {
 		}
 	}
 drained:
+	c.overflowFrames = make(map[Message]struct{}, len(c.subs))
 	for subID, sub := range c.subs {
 		m := Message{Type: "resync_required", SubscriptionID: subID, RequestID: sub.requestID, Generation: sub.generation}
-		if subID == id {
+		if sub == s {
 			m.EventID, m.Sequence = ev.EventID, ev.Sequence
 		}
+		c.overflowFrames[m] = struct{}{}
 		c.messages <- m
 	}
 	c.closed = true
+	c.closeReason = closeReasonOverflow
 	c.mu.Unlock()
 	h.drop(c)
 }
