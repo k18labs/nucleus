@@ -1,0 +1,154 @@
+// Package config loads and validates nucleus configuration.
+package config
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+// Config is the validated standalone nucleus configuration.
+type Config struct {
+	Server    ServerConfig    `toml:"server"`
+	Database  DatabaseConfig  `toml:"database"`
+	Storage   StorageConfig   `toml:"storage"`
+	Functions FunctionsConfig `toml:"functions"`
+	Security  SecurityConfig  `toml:"security"`
+	Limits    LimitsConfig    `toml:"limits"`
+}
+
+type ServerConfig struct {
+	Listen     string `toml:"listen"`
+	GRPCListen string `toml:"grpc_listen"`
+	PublicURL  string `toml:"public_url"`
+}
+
+type DatabaseConfig struct {
+	Driver string `toml:"driver"`
+	Path   string `toml:"path"`
+}
+
+type StorageConfig struct {
+	Driver string `toml:"driver"`
+	Path   string `toml:"path"`
+}
+
+type FunctionsConfig struct {
+	Enabled bool `toml:"enabled"`
+}
+
+type SecurityConfig struct {
+	KeyFile string `toml:"key_file"`
+}
+
+type LimitsConfig struct {
+	RequestBytes int64 `toml:"request_bytes"`
+}
+
+// Load decodes one strict TOML document and validates the supported
+// standalone configuration.
+func Load(r io.Reader) (Config, error) {
+	if r == nil {
+		return Config{}, fmt.Errorf("decode config: reader is nil")
+	}
+
+	cfg := defaultConfig()
+	metadata, err := toml.NewDecoder(r).Decode(&cfg)
+	if err != nil {
+		return Config{}, fmt.Errorf("decode config: %w", err)
+	}
+	if unknown := metadata.Undecoded(); len(unknown) != 0 {
+		return Config{}, fmt.Errorf("decode config: unknown key %q", unknown[0].String())
+	}
+	if err := cfg.validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// LoadFile opens, decodes, and validates a TOML configuration file.
+func LoadFile(path string) (Config, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("open config %q: %w", path, err)
+	}
+	defer f.Close()
+
+	cfg, err := Load(f)
+	if err != nil {
+		return Config{}, fmt.Errorf("load config %q: %w", path, err)
+	}
+	return cfg, nil
+}
+
+func defaultConfig() Config {
+	return Config{
+		Server: ServerConfig{
+			Listen:     "127.0.0.1:8080",
+			GRPCListen: "127.0.0.1:9090",
+			PublicURL:  "http://localhost:8080",
+		},
+		Database:  DatabaseConfig{Driver: "sqlite", Path: "./data/nucleus.db"},
+		Storage:   StorageConfig{Driver: "local", Path: "./data/objects"},
+		Functions: FunctionsConfig{Enabled: false},
+		Security:  SecurityConfig{KeyFile: "./keys/master.key"},
+		Limits:    LimitsConfig{RequestBytes: 1_048_576},
+	}
+}
+
+func (cfg Config) validate() error {
+	if err := validateListen("server.listen", cfg.Server.Listen); err != nil {
+		return err
+	}
+	if err := validateListen("server.grpc_listen", cfg.Server.GRPCListen); err != nil {
+		return err
+	}
+	publicURL, err := url.ParseRequestURI(cfg.Server.PublicURL)
+	if err != nil || publicURL.Host == "" || (publicURL.Scheme != "http" && publicURL.Scheme != "https") {
+		return fmt.Errorf("validate config: server.public_url must be an absolute HTTP(S) URL")
+	}
+	if cfg.Database.Driver != "sqlite" {
+		return fmt.Errorf("validate config: unsupported database.driver %q", cfg.Database.Driver)
+	}
+	if err := requirePath("database.path", cfg.Database.Path); err != nil {
+		return err
+	}
+	if cfg.Storage.Driver != "local" {
+		return fmt.Errorf("validate config: unsupported storage.driver %q", cfg.Storage.Driver)
+	}
+	if err := requirePath("storage.path", cfg.Storage.Path); err != nil {
+		return err
+	}
+	if cfg.Functions.Enabled {
+		return fmt.Errorf("validate config: functions.enabled is not supported in v0.1")
+	}
+	if err := requirePath("security.key_file", cfg.Security.KeyFile); err != nil {
+		return err
+	}
+	if cfg.Limits.RequestBytes <= 0 {
+		return fmt.Errorf("validate config: limits.request_bytes must be positive")
+	}
+	return nil
+}
+
+func validateListen(name, address string) error {
+	if strings.TrimSpace(address) != address || address == "" {
+		return fmt.Errorf("validate config: %s must not be blank or padded", name)
+	}
+	if _, _, err := net.SplitHostPort(address); err != nil {
+		return fmt.Errorf("validate config: %s must be a host:port address: %w", name, err)
+	}
+	return nil
+}
+
+func requirePath(name, path string) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("validate config: %s must not be blank", name)
+	}
+	return nil
+}

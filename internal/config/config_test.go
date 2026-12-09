@@ -1,0 +1,176 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const designExample = `[server]
+listen = "127.0.0.1:8080"
+grpc_listen = "127.0.0.1:9090"
+public_url = "http://localhost:8080"
+[database]
+driver = "sqlite"
+path = "./data/nucleus.db"
+[storage]
+driver = "local"
+path = "./data/objects"
+[functions]
+enabled = false
+[security]
+key_file = "./keys/master.key"
+[limits]
+request_bytes = 1048576
+`
+
+func TestLoadDesignExample(t *testing.T) {
+	cfg, err := Load(strings.NewReader(designExample))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	want := Config{
+		Server: ServerConfig{
+			Listen:     "127.0.0.1:8080",
+			GRPCListen: "127.0.0.1:9090",
+			PublicURL:  "http://localhost:8080",
+		},
+		Database:  DatabaseConfig{Driver: "sqlite", Path: "./data/nucleus.db"},
+		Storage:   StorageConfig{Driver: "local", Path: "./data/objects"},
+		Functions: FunctionsConfig{Enabled: false},
+		Security:  SecurityConfig{KeyFile: "./keys/master.key"},
+		Limits:    LimitsConfig{RequestBytes: 1_048_576},
+	}
+	if cfg != want {
+		t.Fatalf("Load() = %#v, want %#v", cfg, want)
+	}
+}
+
+func TestLoadAppliesStandaloneDefaults(t *testing.T) {
+	cfg, err := Load(strings.NewReader(""))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	if cfg.Database.Driver != "sqlite" || cfg.Database.Path != "./data/nucleus.db" {
+		t.Fatalf("Database = %#v, want standalone SQLite defaults", cfg.Database)
+	}
+	if cfg.Storage.Driver != "local" || cfg.Storage.Path != "./data/objects" {
+		t.Fatalf("Storage = %#v, want local storage defaults", cfg.Storage)
+	}
+	if cfg.Functions.Enabled {
+		t.Fatal("Functions.Enabled = true, want false")
+	}
+	if cfg.Server.Listen != "127.0.0.1:8080" || cfg.Server.PublicURL != "http://localhost:8080" {
+		t.Fatalf("Server = %#v, want local server defaults", cfg.Server)
+	}
+	if cfg.Security.KeyFile != "./keys/master.key" || cfg.Limits.RequestBytes != 1_048_576 {
+		t.Fatalf("Security/Limits = %#v/%#v, want safe defaults", cfg.Security, cfg.Limits)
+	}
+}
+
+func TestLoadRejectsMalformedValue(t *testing.T) {
+	_, err := Load(strings.NewReader("[limits]\nrequest_bytes = \"many\"\n"))
+	if err == nil {
+		t.Fatal("Load() error = nil, want malformed-value error")
+	}
+}
+
+func TestLoadRejectsUnknownKey(t *testing.T) {
+	_, err := Load(strings.NewReader("[server]\nlisten = \"127.0.0.1:8080\"\nmystery = true\n"))
+	if err == nil {
+		t.Fatal("Load() error = nil, want unknown-key error")
+	}
+}
+
+func TestLoadRejectsUnsupportedStandaloneModes(t *testing.T) {
+	tests := []struct {
+		name string
+		toml string
+	}{
+		{name: "database driver", toml: "[database]\ndriver = \"postgres\"\n"},
+		{name: "storage driver", toml: "[storage]\ndriver = \"s3\"\n"},
+		{name: "functions enabled", toml: "[functions]\nenabled = true\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := Load(strings.NewReader(tt.toml)); err == nil {
+				t.Fatal("Load() error = nil, want unsupported-mode error")
+			}
+		})
+	}
+}
+
+func TestLoadRejectsUnsafeBlankPaths(t *testing.T) {
+	tests := []struct {
+		name string
+		toml string
+	}{
+		{name: "database", toml: "[database]\npath = \"  \"\n"},
+		{name: "storage", toml: "[storage]\npath = \"\"\n"},
+		{name: "key file", toml: "[security]\nkey_file = \"\\t\"\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := Load(strings.NewReader(tt.toml)); err == nil {
+				t.Fatal("Load() error = nil, want blank-path error")
+			}
+		})
+	}
+}
+
+func TestLoadRejectsInvalidServerConfiguration(t *testing.T) {
+	tests := []struct {
+		name string
+		toml string
+	}{
+		{name: "HTTP listen", toml: "[server]\nlisten = \"localhost\"\n"},
+		{name: "gRPC listen", toml: "[server]\ngrpc_listen = \"  \"\n"},
+		{name: "public URL", toml: "[server]\npublic_url = \"localhost:8080\"\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := Load(strings.NewReader(tt.toml)); err == nil {
+				t.Fatal("Load() error = nil, want invalid-server error")
+			}
+		})
+	}
+}
+
+func TestLoadRejectsNonPositiveRequestLimit(t *testing.T) {
+	for _, value := range []string{"0", "-1"} {
+		t.Run(value, func(t *testing.T) {
+			document := "[limits]\nrequest_bytes = " + value + "\n"
+			if _, err := Load(strings.NewReader(document)); err == nil {
+				t.Fatal("Load() error = nil, want request-limit error")
+			}
+		})
+	}
+}
+
+func TestLoadFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nucleus.toml")
+	if err := os.WriteFile(path, []byte(designExample), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	cfg, err := LoadFile(path)
+	if err != nil {
+		t.Fatalf("LoadFile() error = %v", err)
+	}
+	if cfg.Database.Driver != "sqlite" || cfg.Storage.Driver != "local" || cfg.Functions.Enabled {
+		t.Fatalf("LoadFile() = %#v, want standalone design configuration", cfg)
+	}
+}
+
+func TestLoadFileReportsOpenError(t *testing.T) {
+	_, err := LoadFile(filepath.Join(t.TempDir(), "missing.toml"))
+	if err == nil {
+		t.Fatal("LoadFile() error = nil, want open error")
+	}
+}
