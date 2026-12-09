@@ -1,0 +1,155 @@
+package postgres
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"embed"
+	"fmt"
+	"io/fs"
+	"strconv"
+	"strings"
+)
+
+//go:embed migrations/*.sql
+var migrationFiles embed.FS
+
+// The transaction-scoped key is constant across nucleus instances and
+// releases. PostgreSQL advisory locks have database-local scope.
+const migrationLockKey int64 = 0x6e75636c65757301
+
+type migration struct {
+	version  int
+	name     string
+	contents []byte
+	checksum [sha256.Size]byte
+}
+
+// Migrate checks previously applied checksums and applies pending migration
+// files atomically, serializing concurrent runners in the same database.
+func Migrate(ctx context.Context, db *sql.DB) error {
+	return migrate(ctx, db, migrationFiles)
+}
+
+func migrate(ctx context.Context, db *sql.DB, migrationFS fs.FS) error {
+	if db == nil {
+		return fmt.Errorf("migrate PostgreSQL: database is nil")
+	}
+	migrations, err := loadMigrations(migrationFS)
+	if err != nil {
+		return err
+	}
+
+	// READ COMMITTED lets a runner that waited for the lock see the catalog
+	// committed by the previous runner, even if the database default differs.
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return fmt.Errorf("begin PostgreSQL migration: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.pg_advisory_xact_lock($1)", migrationLockKey); err != nil {
+		return fmt.Errorf("lock PostgreSQL migrations: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version integer PRIMARY KEY CHECK (version >= 20),
+		checksum bytea NOT NULL CHECK (octet_length(checksum) = 32),
+		applied_at timestamptz NOT NULL
+	)`); err != nil {
+		return fmt.Errorf("create PostgreSQL migration catalog: %w", err)
+	}
+	applied, err := checkedMigrations(ctx, tx, migrations)
+	if err != nil {
+		return err
+	}
+	for _, m := range migrations[applied:] {
+		if _, err := tx.ExecContext(ctx, string(m.contents)); err != nil {
+			return fmt.Errorf("apply PostgreSQL migration %s: %w", m.name, err)
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations(version, checksum, applied_at) VALUES ($1, $2, clock_timestamp())", m.version, m.checksum[:]); err != nil {
+			return fmt.Errorf("record PostgreSQL migration %s: %w", m.name, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit PostgreSQL migrations: %w", err)
+	}
+	return nil
+}
+
+// CheckMigrations verifies that the database exactly matches the embedded
+// migration catalog. It leaves pending migrations unapplied.
+func CheckMigrations(ctx context.Context, db *sql.DB) error {
+	if db == nil {
+		return fmt.Errorf("check PostgreSQL migrations: database is nil")
+	}
+	migrations, err := loadMigrations(migrationFiles)
+	if err != nil {
+		return err
+	}
+	applied, err := checkedMigrations(ctx, db, migrations)
+	if err != nil {
+		return err
+	}
+	if applied != len(migrations) {
+		return fmt.Errorf("PostgreSQL database has pending migrations")
+	}
+	return nil
+}
+
+func checkedMigrations(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, migrations []migration) (int, error) {
+	rows, err := db.QueryContext(ctx, "SELECT version, checksum FROM schema_migrations ORDER BY version")
+	if err != nil {
+		return 0, fmt.Errorf("read PostgreSQL migration catalog: %w", err)
+	}
+	defer rows.Close()
+	applied := 0
+	for rows.Next() {
+		var version int
+		var checksum []byte
+		if err := rows.Scan(&version, &checksum); err != nil {
+			return 0, fmt.Errorf("scan PostgreSQL migration catalog: %w", err)
+		}
+		if version < 20 || version-20 >= len(migrations) {
+			return 0, fmt.Errorf("applied PostgreSQL migration %d is missing from this binary", version)
+		}
+		m := migrations[version-20]
+		if applied >= len(migrations) || m.version != migrations[applied].version {
+			return 0, fmt.Errorf("applied PostgreSQL migration %d follows a missing earlier migration", version)
+		}
+		if !bytes.Equal(checksum, m.checksum[:]) {
+			return 0, fmt.Errorf("applied PostgreSQL migration %d checksum mismatch", version)
+		}
+		applied++
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("read PostgreSQL migration catalog: %w", err)
+	}
+	return applied, nil
+}
+
+func loadMigrations(migrationFS fs.FS) ([]migration, error) {
+	entries, err := fs.Glob(migrationFS, "migrations/*.sql")
+	if err != nil {
+		return nil, fmt.Errorf("find PostgreSQL migrations: %w", err)
+	}
+	if len(entries) == 0 || entries[0] != "migrations/0020_baseline.sql" {
+		return nil, fmt.Errorf("missing PostgreSQL schema version 20 baseline")
+	}
+	migrations := make([]migration, 0, len(entries))
+	for _, path := range entries {
+		name := strings.TrimPrefix(path, "migrations/")
+		prefix, _, found := strings.Cut(name, "_")
+		version, err := strconv.Atoi(prefix)
+		if !found || err != nil || version != 20+len(migrations) || prefix != fmt.Sprintf("%04d", version) {
+			return nil, fmt.Errorf("invalid or out-of-order PostgreSQL migration %q", name)
+		}
+		data, err := fs.ReadFile(migrationFS, path)
+		if err != nil {
+			return nil, fmt.Errorf("read PostgreSQL migration %q: %w", name, err)
+		}
+		migrations = append(migrations, migration{version: version, name: name, contents: data, checksum: sha256.Sum256(data)})
+	}
+	return migrations, nil
+}

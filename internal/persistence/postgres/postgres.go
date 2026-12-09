@@ -1,0 +1,111 @@
+// Package postgres opens PostgreSQL databases and manages their schema.
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+)
+
+const connectTimeout = 5 * time.Second
+
+// Config sets the connection URL and the bounds for one process's pool.
+type Config struct {
+	DSN             string
+	MaxOpenConns    int
+	MaxIdleConns    int
+	ConnMaxLifetime time.Duration
+}
+
+// Open connects to PostgreSQL and verifies the connection before returning
+// a pool. The caller owns the pool and must close it.
+func Open(ctx context.Context, cfg Config) (*sql.DB, error) {
+	connConfig, err := parseConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	db := stdlib.OpenDB(*connConfig, stdlib.OptionAfterConnect(func(_ context.Context, conn *pgx.Conn) error {
+		if conn.PgConn().ParameterStatus("standard_conforming_strings") != "on" {
+			return errors.New("PostgreSQL requires standard_conforming_strings=on")
+		}
+		return nil
+	}))
+	db.SetMaxOpenConns(cfg.MaxOpenConns)
+	db.SetMaxIdleConns(cfg.MaxIdleConns)
+	db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
+
+	pingCtx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	if err := db.PingContext(pingCtx); err != nil {
+		_ = db.Close()
+		// Driver errors may contain connection details. Keep the context
+		// status available without retaining or exposing those errors.
+		switch {
+		case errors.Is(err, context.Canceled):
+			return nil, fmt.Errorf("connect to PostgreSQL: %w", context.Canceled)
+		case errors.Is(err, context.DeadlineExceeded):
+			return nil, fmt.Errorf("connect to PostgreSQL: %w", context.DeadlineExceeded)
+		default:
+			return nil, errors.New("connect to PostgreSQL: could not establish a connection")
+		}
+	}
+	return db, nil
+}
+
+func parseConfig(cfg Config) (*pgx.ConnConfig, error) {
+	if cfg.MaxOpenConns < 1 || cfg.MaxOpenConns > 128 {
+		return nil, errors.New("PostgreSQL maximum open connections must be between 1 and 128")
+	}
+	if cfg.MaxIdleConns < 0 || cfg.MaxIdleConns > cfg.MaxOpenConns {
+		return nil, errors.New("PostgreSQL maximum idle connections must be between zero and the maximum open connections")
+	}
+	if cfg.ConnMaxLifetime < time.Second || cfg.ConnMaxLifetime > 24*time.Hour {
+		return nil, errors.New("PostgreSQL connection lifetime must be between 1 second and 24 hours")
+	}
+
+	target, err := url.Parse(cfg.DSN)
+	if err != nil || strings.TrimSpace(cfg.DSN) != cfg.DSN ||
+		(target.Scheme != "postgres" && target.Scheme != "postgresql") ||
+		target.Host == "" || target.Path == "" || target.Path == "/" || target.Fragment != "" {
+		return nil, errors.New("PostgreSQL requires a valid URL naming a host and database")
+	}
+	// libpq-style URLs treat a raw plus as literal and require %20 for a space.
+	query, err := url.ParseQuery(strings.ReplaceAll(target.RawQuery, "+", "%2B"))
+	if err != nil {
+		return nil, errors.New("PostgreSQL URL contains invalid options")
+	}
+	if modes, ok := query["sslmode"]; ok {
+		if len(modes) != 1 || !supportedTLSMode(modes[0]) {
+			return nil, errors.New("PostgreSQL URL specifies an invalid sslmode")
+		}
+	} else {
+		query.Set("sslmode", "verify-full")
+	}
+	target.RawQuery = strings.ReplaceAll(query.Encode(), "+", "%20")
+
+	parsed, err := pgx.ParseConfig(target.String())
+	if err != nil {
+		return nil, errors.New("could not parse PostgreSQL connection configuration")
+	}
+	parsed.RuntimeParams["standard_conforming_strings"] = "on"
+	if parsed.ConnectTimeout <= 0 || parsed.ConnectTimeout > connectTimeout {
+		parsed.ConnectTimeout = connectTimeout
+	}
+	return parsed, nil
+}
+
+func supportedTLSMode(mode string) bool {
+	switch mode {
+	case "disable", "allow", "prefer", "require", "verify-ca", "verify-full":
+		return true
+	default:
+		return false
+	}
+}
