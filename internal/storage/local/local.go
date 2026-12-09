@@ -48,26 +48,20 @@ type Adapter struct {
 	closeErr  error
 }
 
-// StagedObject describes a completed stream and carries proof of its origin.
-type StagedObject struct {
-	Size   int64
-	Digest [sha256.Size]byte
-
-	token *stageToken
-}
+var _ storage.BlobStore = (*Adapter)(nil)
 
 type stageToken struct {
+	size   int64
+	digest [sha256.Size]byte
+
 	mu    sync.Mutex
 	owner *Adapter
 	name  string
 	info  os.FileInfo
 }
 
-// RecoveryReport counts staging entries changed or kept during reconciliation.
-type RecoveryReport struct {
-	Removed   int
-	Preserved int
-}
+func (t *stageToken) Size() int64               { return t.size }
+func (t *stageToken) Digest() [sha256.Size]byte { return t.digest }
 
 // New opens or creates a private local store at an absolute path.
 func New(path string) (*Adapter, error) {
@@ -184,28 +178,28 @@ func canonicalID(value string) bool {
 }
 
 // Stage streams up to maxBytes into a new staging file and computes SHA-256.
-func (a *Adapter) Stage(ctx context.Context, uploadID string, src io.Reader, maxBytes int64) (_ StagedObject, err error) {
+func (a *Adapter) Stage(ctx context.Context, uploadID string, src io.Reader, maxBytes int64) (_ storage.StagedBlob, err error) {
 	if !canonicalID(uploadID) || src == nil || maxBytes < 0 {
-		return StagedObject{}, storage.ErrInvalid
+		return nil, storage.ErrInvalid
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if err := a.check(ctx); err != nil {
-		return StagedObject{}, err
+		return nil, err
 	}
 	a.stagingMu.RLock()
 	defer a.stagingMu.RUnlock()
 
 	file, err := createStage(a.staging, uploadID)
 	if errors.Is(err, os.ErrExist) {
-		return StagedObject{}, storage.ErrConflict
+		return nil, storage.ErrConflict
 	}
 	if err != nil {
-		return StagedObject{}, fmt.Errorf("create staged upload: %w", err)
+		return nil, fmt.Errorf("create staged upload: %w", err)
 	}
 	created, err := file.Stat()
 	if err != nil {
-		return StagedObject{}, errors.Join(err, file.Close())
+		return nil, errors.Join(err, file.Close())
 	}
 	defer func() {
 		if err != nil {
@@ -219,27 +213,26 @@ func (a *Adapter) Stage(ctx context.Context, uploadID string, src io.Reader, max
 		streamErr = file.Sync()
 	}
 	if err := errors.Join(streamErr, file.Close()); err != nil {
-		return StagedObject{}, fmt.Errorf("write staged upload: %w", err)
+		return nil, fmt.Errorf("write staged upload: %w", err)
 	}
 	// The name must still identify the file we wrote. On Windows the last
 	// write time is only guaranteed to be current after the writer closes.
 	info, err := a.staging.root.Lstat(uploadID)
 	if err != nil {
-		return StagedObject{}, fmt.Errorf("stat staged upload: %w", err)
+		return nil, fmt.Errorf("stat staged upload: %w", err)
 	}
 	if !info.Mode().IsRegular() || !os.SameFile(created, info) || info.Size() != size {
-		return StagedObject{}, fmt.Errorf("%w: staging entry changed while writing", errUnsafeEntry)
+		return nil, fmt.Errorf("%w: staging entry changed while writing", errUnsafeEntry)
 	}
 	if err := syncDirectory(a.staging); err != nil {
-		return StagedObject{}, fmt.Errorf("sync staging directory: %w", err)
+		return nil, fmt.Errorf("sync staging directory: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
-		return StagedObject{}, err
+		return nil, err
 	}
-	token := &stageToken{owner: a, name: uploadID, info: info}
-	result := StagedObject{Size: size, token: token}
-	digest.Sum(result.Digest[:0])
-	return result, nil
+	token := &stageToken{size: size, owner: a, name: uploadID, info: info}
+	digest.Sum(token.digest[:0])
+	return token, nil
 }
 
 func removeStage(staging directory, name string, owned os.FileInfo) error {
@@ -313,8 +306,8 @@ func stream(ctx context.Context, dst io.Writer, src io.Reader, limit int64) (int
 // Commit publishes the staged file under a fresh blob ID. A collision leaves
 // both the existing blob and the staged upload intact. An I/O error after
 // publication can leave an unreferenced blob for the service to clean up.
-func (a *Adapter) Commit(ctx context.Context, staged StagedObject, blobID string) (err error) {
-	token := staged.token
+func (a *Adapter) Commit(ctx context.Context, staged storage.StagedBlob, blobID string) (err error) {
+	token, _ := staged.(*stageToken)
 	if !canonicalID(blobID) || token == nil || token.owner != a {
 		return storage.ErrInvalid
 	}
@@ -328,7 +321,7 @@ func (a *Adapter) Commit(ctx context.Context, staged StagedObject, blobID string
 	token.mu.Lock()
 	defer token.mu.Unlock()
 	if token.info == nil {
-		return storage.ErrConflict
+		return storage.ErrInvalid
 	}
 
 	file, info, err := openRegular(a.staging, token.name, true)
@@ -391,7 +384,7 @@ func (a *Adapter) Remove(ctx context.Context, blobID string) error {
 
 // Reconcile removes abandoned staging entries using a stable snapshot of live
 // upload reservations. It never accesses the committed objects directory.
-func (a *Adapter) Reconcile(ctx context.Context, liveUploadIDs map[string]struct{}) (report RecoveryReport, err error) {
+func (a *Adapter) Reconcile(ctx context.Context, liveUploadIDs map[string]struct{}) (report storage.RecoveryReport, err error) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if err := a.check(ctx); err != nil {

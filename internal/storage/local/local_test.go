@@ -31,8 +31,8 @@ func TestStageReturnsSizeAndDigest(t *testing.T) {
 	adapter, _ := newAdapter(t)
 	for id, data := range map[string]string{uploadA: "", uploadB: "an exact limit"} {
 		staged := stage(t, adapter, id, data)
-		if staged.Size != int64(len(data)) || staged.Digest != sha256.Sum256([]byte(data)) {
-			t.Fatalf("Stage(%q) reported size %d and digest %x", data, staged.Size, staged.Digest)
+		if staged.Size() != int64(len(data)) || staged.Digest() != sha256.Sum256([]byte(data)) {
+			t.Fatalf("Stage(%q) reported size %d and digest %x", data, staged.Size(), staged.Digest())
 		}
 	}
 }
@@ -210,13 +210,39 @@ func TestCommitRejectsUnownedStagingToken(t *testing.T) {
 	owner, _ := newAdapter(t)
 	other, _ := newAdapter(t)
 	staged := stage(t, owner, uploadA, "first blob")
-	for _, token := range []local.StagedObject{{Size: staged.Size, Digest: staged.Digest}, staged} {
-		if err := other.Commit(t.Context(), token, blobA); !errors.Is(err, storage.ErrInvalid) {
-			t.Fatalf("Commit() with foreign token = %v, want ErrInvalid", err)
-		}
+	wrongTokens := []struct {
+		name  string
+		store storage.BlobStore
+		token storage.StagedBlob
+	}{
+		{name: "missing token", store: owner},
+		{name: "forged metadata", store: owner, token: forgedBlob{size: staged.Size(), digest: staged.Digest()}},
+		{name: "wrapped token", store: owner, token: struct{ storage.StagedBlob }{staged}},
+		{name: "different adapter", store: other, token: staged},
 	}
-	assertMissing(t, other, blobA)
+	for _, test := range wrongTokens {
+		t.Run(test.name, func(t *testing.T) {
+			if err := test.store.Commit(t.Context(), test.token, blobA); !errors.Is(err, storage.ErrInvalid) {
+				t.Fatalf("Commit() with invalid token = %v, want ErrInvalid", err)
+			}
+			assertMissing(t, test.store, blobA)
+		})
+	}
+	commit(t, owner, staged, blobA)
+	if err := owner.Commit(t.Context(), staged, blobB); !errors.Is(err, storage.ErrInvalid) {
+		t.Fatalf("Commit() with consumed token = %v, want ErrInvalid", err)
+	}
+	assertContents(t, owner, blobA, "first blob")
+	assertMissing(t, owner, blobB)
 }
+
+type forgedBlob struct {
+	size   int64
+	digest [32]byte
+}
+
+func (f forgedBlob) Size() int64      { return f.size }
+func (f forgedBlob) Digest() [32]byte { return f.digest }
 
 func TestCommitCollisionPreservesOriginal(t *testing.T) {
 	adapter, _ := newAdapter(t)
@@ -319,7 +345,7 @@ func TestReconcileRejectsLiveSymlinkAndPreservesTarget(t *testing.T) {
 	assertContents(t, adapter, blobA, "committed")
 }
 
-func newAdapter(t *testing.T) (*local.Adapter, string) {
+func newAdapter(t *testing.T) (storage.BlobStore, string) {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "root")
 	adapter, err := local.New(root)
@@ -334,7 +360,7 @@ func newAdapter(t *testing.T) (*local.Adapter, string) {
 	return adapter, root
 }
 
-func stage(t *testing.T, adapter *local.Adapter, id, data string) local.StagedObject {
+func stage(t *testing.T, adapter storage.BlobStore, id, data string) storage.StagedBlob {
 	t.Helper()
 	staged, err := adapter.Stage(t.Context(), id, strings.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -343,14 +369,14 @@ func stage(t *testing.T, adapter *local.Adapter, id, data string) local.StagedOb
 	return staged
 }
 
-func commit(t *testing.T, adapter *local.Adapter, staged local.StagedObject, id string) {
+func commit(t *testing.T, adapter storage.BlobStore, staged storage.StagedBlob, id string) {
 	t.Helper()
 	if err := adapter.Commit(t.Context(), staged, id); err != nil {
 		t.Fatalf("Commit(): %v", err)
 	}
 }
 
-func contents(t *testing.T, adapter *local.Adapter, id string) string {
+func contents(t *testing.T, adapter storage.BlobStore, id string) string {
 	t.Helper()
 	file, err := adapter.Open(t.Context(), id)
 	if err != nil {
@@ -364,14 +390,14 @@ func contents(t *testing.T, adapter *local.Adapter, id string) string {
 	return string(data)
 }
 
-func assertContents(t *testing.T, adapter *local.Adapter, id, want string) {
+func assertContents(t *testing.T, adapter storage.BlobStore, id, want string) {
 	t.Helper()
 	if data := contents(t, adapter, id); data != want {
 		t.Fatalf("blob contents = %q, want %q", data, want)
 	}
 }
 
-func assertMissing(t *testing.T, adapter *local.Adapter, id string) {
+func assertMissing(t *testing.T, adapter storage.BlobStore, id string) {
 	t.Helper()
 	file, err := adapter.Open(t.Context(), id)
 	if file != nil {
