@@ -80,12 +80,26 @@ export type Probe = {
   access_current: boolean;
   recent_password: boolean;
 };
+const probeUnlocked = (signal: AbortSignal) =>
+  request<Probe>("/v1/auth/browser/csrf", "GET", undefined, {}, signal);
 export const probe = (signal = AbortSignal.timeout(30_000)) =>
-  inBrowserSessionLock(
-    signal,
-    () => request<Probe>("/v1/auth/browser/csrf", "GET", undefined, {}, signal),
-    "shared",
-  );
+  inBrowserSessionLock(signal, () => probeUnlocked(signal), "shared");
+export function signIn(email: string, password: string, project?: string) {
+  const signal = AbortSignal.timeout(30_000);
+  return inBrowserSessionLock(signal, async () => {
+    const state = await probeUnlocked(signal);
+    // Another tab may have signed in while this form waited. The caller
+    // reloads the active workspace in either case.
+    if (state.session_id) return;
+    await request(
+      sessionRoot(project) + (project ? "" : "/session"),
+      "POST",
+      { email, password },
+      { "X-Nucleus-CSRF": state.csrf_token },
+      signal,
+    );
+  });
+}
 export type Project = { id: string; name: string; slug: string };
 export type Page<T> = { items: T[] | null; next_cursor: string | null };
 export class Client {
@@ -127,26 +141,32 @@ export class Client {
       signal,
     );
   }
-  async logout() {
-    const state = await probe();
-    // No matching session remains to revoke. The caller unmounts the old
-    // workspace and probes again, preserving a newer sign-in in another tab.
-    if (state.session_id !== this.session.session_id) return;
-    try {
-      await request(sessionRoot(this.project) + "/logout", "POST", undefined, {
-        "X-Nucleus-CSRF": state.csrf_token,
-      });
-    } catch (error) {
-      // Cookies can change between the probe and POST. If the old session
-      // disappeared, clear its view without attempting another mutation.
-      if (
-        error instanceof APIError &&
-        (error.status === 401 || error.status === 403)
-      ) {
-        if ((await probe()).session_id !== this.session.session_id) return;
+  logout() {
+    const signal = AbortSignal.timeout(30_000);
+    return inBrowserSessionLock(signal, async () => {
+      const state = await probeUnlocked(signal);
+      if (state.session_id !== this.session.session_id) return;
+      try {
+        await request(
+          sessionRoot(this.project) + "/logout",
+          "POST",
+          undefined,
+          {
+            "X-Nucleus-CSRF": state.csrf_token,
+          },
+          signal,
+        );
+      } catch (error) {
+        // The server may have expired or revoked the session since the probe.
+        if (
+          error instanceof APIError &&
+          (error.status === 401 || error.status === 403) &&
+          (await probeUnlocked(signal)).session_id !== this.session.session_id
+        )
+          return;
+        throw error;
       }
-      throw error;
-    }
+    });
   }
   async confirm(password: string) {
     const current = await this.current();

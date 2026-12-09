@@ -93,7 +93,138 @@ test(
     }
   },
 );
-async function login(p, email = "operator@example.test", project = "") {
+// The isolated request fixture receives the real server response in a separate
+// cookie jar. The tabs receive its Set-Cookie headers only after release.
+async function holdCookieResponse(page, request, path) {
+  const committed = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route(
+    "**" + path,
+    async (route) => {
+      const incoming = route.request();
+      try {
+        const response = await request.fetch(incoming.url(), {
+          method: incoming.method(),
+          headers: await incoming.allHeaders(),
+          data: incoming.postDataBuffer() ?? undefined,
+          maxRedirects: 0,
+        });
+        expect(response.ok()).toBe(true);
+        expect(
+          response
+            .headersArray()
+            .filter((h) => h.name.toLowerCase() === "set-cookie").length,
+        ).toBeGreaterThanOrEqual(2);
+        committed.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      } catch (error) {
+        committed.reject(error);
+        throw error;
+      }
+    },
+    { times: 1 },
+  );
+  return { committed: committed.promise, release: release.resolve };
+}
+async function expectQueuedSignIn(page) {
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { held, pending } = await navigator.locks.query();
+        const exclusive = (lock) =>
+          lock.name === "nucleus.browser.refresh.v1" &&
+          lock.mode === "exclusive";
+        return held.some(exclusive) && pending.some(exclusive);
+      }),
+    )
+    .toBe(true);
+}
+async function expectAccount(page, role) {
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Overview", exact: true }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      async () =>
+        (await (await fetch("/v1/auth/operator/me")).json()).platform_role,
+    ),
+  ).toBe(role);
+}
+test(
+  "a delayed successful logout releases its cookies before another tab signs in",
+  { tag: "@locking" },
+  async ({ page, context, browser, request }) => {
+    const second = await context.newPage();
+    await prepareLogin(second, "auditor@example.test");
+    // Leave a signed-out form open while an independent client signs in.
+    const initial = await browser.newContext({ baseURL: origin });
+    try {
+      await login(await initial.newPage());
+      await context.addCookies(await initial.cookies());
+    } finally {
+      await initial.close();
+    }
+    await page.goto("/console/");
+    await expect(button(page, "Create project")).toBeVisible();
+    const gate = await holdCookieResponse(
+      page,
+      request,
+      "/v1/auth/browser/operator/logout",
+    );
+    try {
+      await button(page, "Sign out").click();
+      await gate.committed;
+      await button(second, "Sign in").click();
+      await expectQueuedSignIn(second);
+    } finally {
+      gate.release();
+    }
+    await expect(
+      second.getByRole("heading", { name: "Overview", exact: true }),
+    ).toBeVisible();
+    await expectAccount(second, "auditor");
+    await expectAccount(page, "auditor");
+  },
+);
+test(
+  "overlapping sign-ins preserve the account whose login was already committed",
+  { tag: "@locking" },
+  async ({ page, context, request }) => {
+    const second = await context.newPage();
+    await prepareLogin(page, "auditor@example.test");
+    await prepareLogin(second, "operator@example.test");
+    const gate = await holdCookieResponse(
+      page,
+      request,
+      "/v1/auth/browser/operator/session",
+    );
+    let competingPosts = 0;
+    second.on("request", (r) => {
+      if (
+        r.method() === "POST" &&
+        r.url().endsWith("/v1/auth/browser/operator/session")
+      )
+        competingPosts++;
+    });
+    try {
+      await button(page, "Sign in").click();
+      await gate.committed;
+      await button(second, "Sign in").click();
+      await expectQueuedSignIn(second);
+    } finally {
+      gate.release();
+    }
+    await expect(
+      second.getByRole("heading", { name: "Overview", exact: true }),
+    ).toBeVisible();
+    await expectAccount(page, "auditor");
+    await expectAccount(second, "auditor");
+    expect(competingPosts).toBe(0);
+  },
+);
+async function prepareLogin(p, email, project = "") {
   await p.goto("/console/");
   if (project) {
     await p.getByLabel("Account type").selectOption("project");
@@ -101,6 +232,9 @@ async function login(p, email = "operator@example.test", project = "") {
   }
   await p.getByLabel("Email", { exact: true }).fill(email);
   await p.getByLabel("Password", { exact: true }).fill(password);
+}
+async function login(p, email = "operator@example.test", project = "") {
+  await prepareLogin(p, email, project);
   await button(p, "Sign in").click();
   await expect(
     p.getByRole("heading", { name: "Overview", exact: true }),

@@ -24,7 +24,8 @@ func TestConsoleChromium(t *testing.T) {
 	// Give the multi-account workflow and explicit step-up cases separate
 	// installations. Each runs with the production per-IP credential budget.
 	for _, group := range []struct{ name, flag, pattern string }{
-		{"workflow", "--grep", "@workflow"}, {"proof", "--grep", "@proof"}, {"adoption", "--grep", "@adoption"}, {"interface", "--grep-invert", "@workflow|@proof|@adoption"},
+		{"workflow", "--grep", "@workflow"}, {"proof", "--grep", "@proof"}, {"adoption", "--grep", "@adoption"},
+		{"locking", "--grep", "@locking"}, {"interface", "--grep-invert", "@workflow|@proof|@adoption|@locking"},
 	} {
 		t.Run(group.name, func(t *testing.T) { runConsoleBrowser(t, group.flag, group.pattern) })
 	}

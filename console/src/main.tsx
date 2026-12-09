@@ -5,7 +5,7 @@ import {
   probe,
   projectPath,
   request,
-  sessionRoot,
+  signIn,
   type Page,
   type Project,
 } from "./api";
@@ -59,20 +59,8 @@ function SignIn({
           label="Sign in"
           action="Sign in"
           submit={async (f) => {
-            const state = await probe();
-            if (state.session_id) {
-              throw new Error(
-                "Another account is signed in. Reload to view or sign out of that account.",
-              );
-            }
             const project = kind === "project" ? val(f, "project") : undefined;
-            const root = sessionRoot(project);
-            await request(
-              root + (project ? "" : "/session"),
-              "POST",
-              { email: val(f, "email"), password: val(f, "password") },
-              { "X-Nucleus-CSRF": state.csrf_token },
-            );
+            await signIn(val(f, "email"), val(f, "password"), project);
             done();
           }}
         >
