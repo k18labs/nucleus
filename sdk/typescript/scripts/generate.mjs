@@ -16,12 +16,15 @@ function run(args) {
 if (run(["--version"]) !== "libprotoc 36.2")
   throw new Error("Set PROTOC to protoc 36.2.");
 await mkdir(out, { recursive: true });
-const plugin = resolve(
-  root,
-  "node_modules",
-  ".bin",
-  "protoc-gen-ts_proto" + (process.platform === "win32" ? ".cmd" : ""),
-);
+const plugin =
+  process.env.TS_PROTO_PLUGIN ||
+  resolve(
+    root,
+    "node_modules",
+    ".bin",
+    "protoc-gen-ts_proto" +
+      (process.platform === "win32" ? ".cmd" : ""),
+  );
 const protoRoot = join(root, "api", "proto");
 run([
   "-I" + protoRoot,

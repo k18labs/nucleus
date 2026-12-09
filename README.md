@@ -1,6 +1,6 @@
 # nucleus
 
-nucleus is a self-hosted Go backend. The v0.4 development branch serves a browser administration console, operator and project-user sessions, typed collections and record CRUD over REST and gRPC, backed by local SQLite. Both protocols use the same authentication, project membership and database policy services.
+nucleus is a self-hosted Go backend. The v0.5 development branch serves a browser administration console, operator and project-user sessions, typed collections and record CRUD, and private local object storage. REST and gRPC share authentication, project membership and policy services; the TypeScript SDK and embedded console expose the same authorized storage operations.
 
 ## Run locally
 
@@ -33,7 +33,7 @@ Bucket and project quota include completed object bytes plus the expected size o
 
 ## TypeScript SDK
 
-A browser and Node SDK provides project sign-in, project discovery, typed collection creation, and lossless record CRUD. See the [SDK guide and version matrix](sdk/typescript/README.md) for examples and local package installation.
+A browser and Node SDK provides project sign-in, project discovery, typed collection creation, lossless record CRUD, and project-scoped bucket and object methods. See the [SDK guide and version matrix](sdk/typescript/README.md) for examples and local package installation.
 
 ## Project API
 
@@ -48,20 +48,26 @@ REST routes below are relative to `/v1/projects/{project_id}`. Project-scoped RP
 | `GET`, `POST /collections` | `DatabaseService.ListCollections`, `CreateCollection` | Access token, membership, action permission and policy |
 | `GET`, `POST /collections/{id}/records` | `ListRecords`, `CreateRecord` | Same project authorization |
 | `GET`, `PATCH`, `DELETE /collections/{id}/records/{record_id}` | `GetRecord`, `UpdateRecord`, `DeleteRecord` | Same project authorization |
+| `GET`, `POST /buckets` | `StorageService.ListBuckets`, `CreateBucket` | Project membership, bucket permission and policy |
+| `POST /buckets/{id}/uploads` | `StorageService.CreateUpload`, `CompleteUpload` | Object-create permission, policy, quota and bounded stream |
+| `GET /buckets/{id}/objects` | `StorageService.ListObjects` | Object-read permission and policy before pagination |
+| `GET`, `DELETE /buckets/{id}/objects/{object_id}` | `StorageService.GetObject`, `DeleteObject` | Concrete bucket policy; private downloads are attachment plus `nosniff` |
+| `POST /buckets/{id}/objects/{object_id}/download-url` | `StorageService.CreateDownloadURL` | Short-lived, project/object-scoped signed capability |
+| `GET`, `PUT /buckets/{id}/policies` | `AdminService.ListBucketPolicies`, `ReplaceBucketPolicies` | `policy.manage`, expected version and same-session password step-up |
 
 REST login and refresh accept JSON. gRPC takes credentials in authorization metadata. Clients send a Bearer access token for subsequent calls. Updates and deletes require the record's current version, supplied as a quoted `If-Match` value in REST or `expected_version` in gRPC. A stale write returns HTTP 412 or gRPC `Aborted`. Both transports conceal foreign-project resources with a not-found response.
 
-Collection fields support string, signed integer, fixed-precision decimal, boolean, RFC3339 timestamp, UUID, JSON and project-local record references. Collections have a 32 KiB schema limit and records have a 256 KiB data limit. List pages default to 50 and cap at 200. Follow the encrypted continuation even after an empty page. Tokens expire after 15 minutes and a restart invalidates them. Bounded typed filters operate on declared filterable fields. Timestamp predicates compare RFC3339 instants. String literals allow 1,024 UTF-8 bytes, and stored strings follow the collection schema and record size limit. See the [OpenAPI contract](api/openapi.yaml), [protobuf contract](api/proto/nucleus/v1/database.proto) and [gRPC client and generation notes](api/proto/README.md).
+Collection fields support string, signed integer, fixed-precision decimal, boolean, RFC3339 timestamp, UUID, JSON and project-local record references. Collections have a 32 KiB schema limit and records have a 256 KiB data limit. List pages default to 50 and cap at 200. Follow the encrypted continuation even after an empty page. Tokens expire after 15 minutes and a restart invalidates them. Bounded typed filters operate on declared filterable fields. Timestamp predicates compare RFC3339 instants. String literals allow 1,024 UTF-8 bytes, and stored strings follow the collection schema and record size limit. REST upload bytes are streamed, size-checked and SHA-256 verified; client MIME values are ignored. Object keys are display metadata, never paths. See the [OpenAPI contract](api/openapi.yaml), [protobuf contract](api/proto/nucleus/v1/database.proto) and [gRPC client and generation notes](api/proto/README.md).
 
 ## Milestone limits
 
 Standalone SQLite runs on a local filesystem with WAL, foreign keys, a five-second busy timeout and up to four open connections per pool. File-based configuration resolves relative paths, including TLS certificate and key paths, from the configuration directory. The read-only `doctor` command checks migration checksums and completeness, foreign keys and structural integrity. A process lock permits one active `serve`, `init` or `migrate` per canonical database path. The server drains HTTP and gRPC for up to five seconds on shutdown.
 
-Collection index declarations are metadata in this version. SQLite enforces the built-in project, name, version and reference constraints. Field-level masks, public schema evolution, migration preview, export, batch writes and per-project quotas remain open. The Go and Python SDKs, object storage, realtime/WebSocket, queues, secrets, functions, PostgreSQL and S3 belong to later milestones. See the [v0.3 decisions and limits](docs/adr/0005-standalone-database-api.md).
+Collection index declarations are metadata in this version. SQLite enforces the built-in project, name, version and reference constraints. Field-level masks, public schema evolution, migration preview, export and batch writes remain open. v0.5 supports single-process local object storage with configurable object/project/bucket quotas and a 64 MiB console upload cap. The console cap does not follow operator settings; the SDK cap is configurable. PostgreSQL/S3 storage, realtime/WebSocket, queues, secrets, functions, the Go and Python SDKs, operator MFA, backups/restore and production security assessment remain later work. See the [v0.3 decisions and limits](docs/adr/0005-standalone-database-api.md) and [v0.5 compatibility guide](docs/compatibility/v0.5.md).
 
-The [v0.4 Windows record benchmark](docs/performance/v0.4-standalone.md) reports warm sequential reads and updates. The [conformance suite and historical API baseline](tests/conformance/README.md) cover the standalone transports. The [v0.2 password benchmark](docs/performance/v0.2-argon2id-baseline.md) covers Argon2id hashing and verification. The design's Linux latency, startup and memory targets remain unmeasured.
+The [v0.5 local-storage benchmark](docs/performance/v0.5-local-storage.md) reports warm local adapter throughput and resource use on the available WSL host; it is not a run on the design's 4-vCPU/8-GiB reference host. The [v0.4 Windows record benchmark](docs/performance/v0.4-standalone.md) reports warm sequential reads and updates. The [conformance suite and historical API baseline](tests/conformance/README.md) cover the standalone transports. The [v0.2 password benchmark](docs/performance/v0.2-argon2id-baseline.md) covers Argon2id hashing and verification. The design's Linux service latency, startup, idle RSS and realtime targets remain unmeasured.
 
-See the [v0.4 compatibility and upgrade guide](docs/compatibility/v0.4.md) for the supported interfaces, limits and outstanding design work.
+See the [v0.5 compatibility and upgrade guide](docs/compatibility/v0.5.md) for the supported interfaces, limits and outstanding design work.
 
 ## Development checks
 

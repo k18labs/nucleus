@@ -1800,7 +1800,7 @@ export interface operations {
                 /** @description Expected total object bytes. */
                 "X-Upload-Size": number;
                 "X-Content-SHA256"?: string;
-                /** @description Display metadata; never a filesystem path. */
+                /** @description Display metadata only. Use RFC 8187 UTF-8 extended form (UTF-8'' prefix and percent-encoded UTF-8 bytes). Legacy ASCII values without the prefix are accepted; values with the prefix are decoded as RFC 8187. Never a filesystem path. */
                 "X-Object-Key"?: string;
             };
             path: {

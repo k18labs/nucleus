@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/k18labs/nucleus/internal/admin"
 	"github.com/k18labs/nucleus/internal/auth"
@@ -74,6 +76,44 @@ func oneHeader(h http.Header, name string, required bool) (string, error) {
 	return values[0], nil
 }
 
+func decodeObjectKey(raw string) (string, error) {
+	const prefix = "UTF-8''"
+	if !strings.HasPrefix(raw, prefix) {
+		return raw, nil // legacy ASCII header form
+	}
+	encoded := raw[len(prefix):]
+	if len(encoded) > 3*1024 {
+		return "", database.ErrInvalid
+	}
+	for i := 0; i < len(encoded); {
+		b := encoded[i]
+		if b == '%' {
+			if i+2 >= len(encoded) {
+				return "", database.ErrInvalid
+			}
+			if _, err := hex.DecodeString(encoded[i+1 : i+3]); err != nil {
+				return "", database.ErrInvalid
+			}
+			i += 3
+			continue
+		}
+		if b >= 0x80 || !rfc8187AttrChar(b) {
+			return "", database.ErrInvalid
+		}
+		i++
+	}
+	decoded, err := url.PathUnescape(encoded)
+	if err != nil || !utf8.ValidString(decoded) || len(decoded) > 1024 {
+		return "", database.ErrInvalid
+	}
+	return decoded, nil
+}
+
+func rfc8187AttrChar(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') ||
+		strings.ContainsRune("!#$&+-.^_`|~", rune(b))
+}
+
 func (h *Handler) uploadObject(w http.ResponseWriter, r request) error {
 	rawSize, err := oneHeader(r.Header, "X-Upload-Size", true)
 	if err != nil {
@@ -110,6 +150,10 @@ func (h *Handler) uploadObject(w http.ResponseWriter, r request) error {
 		digest = &sum
 	}
 	objectKey, err := oneHeader(r.Header, "X-Object-Key", false)
+	if err != nil {
+		return err
+	}
+	objectKey, err = decodeObjectKey(objectKey)
 	if err != nil {
 		return err
 	}

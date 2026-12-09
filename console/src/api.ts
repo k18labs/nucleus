@@ -1,4 +1,5 @@
 import { parse, stringify } from "lossless-json";
+import { encodeRFC8187 } from "../../sdk/typescript/src/http";
 import {
   refreshBrowserSession,
   inBrowserSessionLock,
@@ -228,7 +229,7 @@ export class Client {
         "X-Nucleus-CSRF": current.csrf_token,
         "Content-Type": "application/octet-stream",
         "X-Upload-Size": String(file.size),
-        ...(objectKey ? { "X-Object-Key": objectKey } : {}),
+        ...(objectKey ? { "X-Object-Key": encodeRFC8187(objectKey) } : {}),
       },
       signal,
     );

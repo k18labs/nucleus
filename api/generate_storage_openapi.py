@@ -90,7 +90,8 @@ upload["parameters"] += [
     {"name": "X-Content-SHA256", "in": "header", "required": False,
      "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
     {"name": "X-Object-Key", "in": "header", "required": False,
-     "schema": {"type": "string", "maxLength": 1024}, "description": "Display metadata; never a filesystem path."},
+     "schema": {"type": "string", "maxLength": 3079},
+     "description": "Display metadata only. Use RFC 8187 UTF-8 extended form (UTF-8'' prefix and percent-encoded UTF-8 bytes). Legacy ASCII values without the prefix are accepted; values with the prefix are decoded as RFC 8187. Never a filesystem path."},
 ]
 upload["requestBody"] = {"required": True, "content": {"application/octet-stream": {
     "schema": {"type": "string", "format": "binary"}}},

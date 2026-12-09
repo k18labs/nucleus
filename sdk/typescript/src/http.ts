@@ -35,6 +35,28 @@ export function segment(id: string): string {
     throw new TypeError("A resource ID is required.");
   return encodeURIComponent(id);
 }
+
+const rfc8187AttrChar = (byte: number) =>
+  (byte >= 0x30 && byte <= 0x39) ||
+  (byte >= 0x41 && byte <= 0x5a) ||
+  (byte >= 0x61 && byte <= 0x7a) ||
+  "!#$&+-.^_`|~".includes(String.fromCharCode(byte));
+
+export function encodeRFC8187(value: string): string {
+  for (const character of value) {
+    const point = character.codePointAt(0)!;
+    if (point >= 0xd800 && point <= 0xdfff)
+      throw new TypeError("Object key must be valid Unicode.");
+  }
+  let encoded = "UTF-8''";
+  for (const byte of new TextEncoder().encode(value)) {
+    encoded += rfc8187AttrChar(byte)
+      ? String.fromCharCode(byte)
+      : "%" + byte.toString(16).toUpperCase().padStart(2, "0");
+  }
+  return encoded;
+}
+
 export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export type Request = {
   path: string;

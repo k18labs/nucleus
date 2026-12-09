@@ -304,6 +304,9 @@ test("storage browser uploads, downloads, deletes and edits scoped policies", as
         });
       if (url.pathname.endsWith("/uploads") && method === "POST") {
         expect(request.headers()["x-upload-size"]).toBe("4");
+        expect(request.headers()["x-object-key"]).toBe(
+          "UTF-8''%E5%A0%B1%E5%91%8A%2F%F0%9F%98%80%2520",
+        );
         expect(request.headers()["content-type"]).toBe(
           "application/octet-stream",
         );
@@ -368,7 +371,7 @@ test("storage browser uploads, downloads, deletes and edits scoped policies", as
       mimeType: "text/html",
       buffer: Buffer.from("data"),
     });
-  await page.getByLabel("Display key (optional)").fill("reports/index.html");
+  await page.getByLabel("Display key (optional)").fill("報告/😀%20");
   await button(page, "Upload object").click();
   await expect(page.getByText("object-1", { exact: true })).toBeVisible();
   const download = page.waitForEvent("download");

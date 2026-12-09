@@ -1,13 +1,20 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/storage"
 )
 
 type readCounter struct{ reads int }
@@ -135,6 +142,113 @@ func TestRESTStorageRejectsLengthMismatchAndDigestMismatch(t *testing.T) {
 		t.Fatalf("content length mismatch status %d", response.Code)
 	}
 	f.call("POST", projectPath+"/buckets/"+bucketID+"/uploads", "abc", map[string]string{"X-Upload-Size": "3", "X-Content-SHA256": strings.Repeat("0", 64)}, 400, "INVALID_ARGUMENT")
+}
+
+func TestRESTStorageDecodesRFC8187UnicodeDisplayKey(t *testing.T) {
+	f := newRESTFixture(t)
+	enableStorageForREST(f)
+	f.login()
+	bucket := f.call("POST", projectPath+"/buckets", `{"name":"uploads"}`, nil, 201, "")
+	bucketID := bucket["id"].(string)
+	request := httptest.NewRequest("POST", projectPath+"/buckets/"+bucketID+"/uploads", strings.NewReader("x"))
+	request.Header.Set("Authorization", "Bearer "+f.token)
+	request.Header.Set("X-Upload-Size", "1")
+	request.Header.Set("X-Object-Key", "UTF-8''r%C3%A9sum%C3%A9%2F%F0%9F%98%80%2520")
+	response := httptest.NewRecorder()
+	f.app.server.Handler.ServeHTTP(response, request)
+	if response.Code != 201 {
+		t.Fatalf("upload status %d: %s", response.Code, response.Body.String())
+	}
+	var uploaded struct {
+		ObjectKey string `json:"object_key"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &uploaded); err != nil {
+		t.Fatal(err)
+	}
+	if uploaded.ObjectKey != "résumé/😀%20" {
+		t.Fatalf("display key round trip = %q", uploaded.ObjectKey)
+	}
+}
+
+func TestRESTStorageCompletedBytesSurviveRestartAndOrphanIsRecovered(t *testing.T) {
+	f := newRESTFixture(t)
+	enableStorageForREST(f)
+	f.login()
+	bucket := f.call("POST", projectPath+"/buckets", `{"name":"restart"}`, nil, 201, "")
+	bucketID := bucket["id"].(string)
+	payload := []byte("persisted object bytes")
+	upload := httptest.NewRequest("POST", projectPath+"/buckets/"+bucketID+"/uploads", strings.NewReader(string(payload)))
+	upload.Header.Set("Authorization", "Bearer "+f.token)
+	upload.Header.Set("X-Upload-Size", fmt.Sprint(len(payload)))
+	uploadResponse := httptest.NewRecorder()
+	f.app.server.Handler.ServeHTTP(uploadResponse, upload)
+	if uploadResponse.Code != 201 {
+		t.Fatalf("upload status %d: %s", uploadResponse.Code, uploadResponse.Body.String())
+	}
+	var uploaded map[string]any
+	if err := json.Unmarshal(uploadResponse.Body.Bytes(), &uploaded); err != nil {
+		t.Fatal(err)
+	}
+	objectID := uploaded["id"].(string)
+	expectedDigest := sha256.Sum256(payload)
+	if uploaded["sha256"] != hex.EncodeToString(expectedDigest[:]) {
+		t.Fatalf("upload digest %v", uploaded["sha256"])
+	}
+
+	principal, err := identity.NewPrincipal("reader", identity.PrincipalUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := identity.NewProjectScope(principal, "alpha", "editor", []string{"bucket.create", "bucket.read", "object.create", "object.read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := f.app.storage.CreateUpload(t.Context(), scope, bucketID, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphan, err := f.app.blobs.Stage(t.Context(), pending.ID, strings.NewReader("lost"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.app.blobs.Commit(t.Context(), orphan, pending.ID); err != nil {
+		t.Fatal(err)
+	}
+	interrupted, err := f.app.storage.CreateUpload(t.Context(), scope, bucketID, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.app.blobs.Stage(t.Context(), interrupted.ID, strings.NewReader("part"), 4); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = f.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := Start(t.Context(), f.cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.app = restarted
+
+	response := f.request("GET", projectPath+"/buckets/"+bucketID+"/objects/"+objectID, "", nil)
+	if response.Code != 200 || response.Body.String() != string(payload) {
+		t.Fatalf("download after restart status=%d body=%q", response.Code, response.Body.String())
+	}
+	actualDigest := sha256.Sum256(response.Body.Bytes())
+	if hex.EncodeToString(actualDigest[:]) != uploaded["sha256"] {
+		t.Fatalf("persisted bytes do not match metadata digest: %x vs %v", actualDigest, uploaded["sha256"])
+	}
+	if body, err := f.app.blobs.Open(t.Context(), pending.ID); !errors.Is(err, storage.ErrNotFound) {
+		if body != nil {
+			body.Close()
+		}
+		t.Fatalf("uncommitted published bytes survived restart: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(f.storagePath, "staging"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("staging entries after restart: %v, %v", entries, err)
+	}
 }
 
 func TestRESTStorageDisconnectReleasesReservation(t *testing.T) {

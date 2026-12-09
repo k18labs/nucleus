@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/k18labs/nucleus/internal/auth"
+	"github.com/k18labs/nucleus/internal/config"
 	"github.com/k18labs/nucleus/internal/gateway"
 )
 
@@ -23,6 +24,7 @@ type restFixture struct {
 	t           *testing.T
 	app         *App
 	token       string
+	cfg         config.Config
 	storagePath string
 }
 
@@ -46,8 +48,8 @@ func newRESTFixtureAt(t *testing.T, logger *slog.Logger, now func() time.Time, o
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { app.Close() })
-	f := &restFixture{t: t, app: app, storagePath: cfg.Storage.Path}
+	f := &restFixture{t: t, app: app, cfg: cfg, storagePath: cfg.Storage.Path}
+	t.Cleanup(func() { _ = f.app.Close() })
 	f.exec(`INSERT INTO projects(id,slug,name,status,created_at) VALUES('alpha','alpha','Alpha','active','now'),('beta','beta','Beta','active','now')`)
 	mgr, err := auth.NewPasswordManager(auth.PasswordParams{MemoryKiB: 8192, Iterations: 1, Threads: 1}, 1)
 	if err != nil {

@@ -25,7 +25,7 @@ private advisory. Please allow time for investigation before public disclosure.
 
 ## Current security boundary
 
-The v0.4 development snapshot enforces the following standalone boundaries.
+The v0.5 development snapshot enforces the following standalone boundaries.
 
 | Entry point | Required authority |
 | --- | --- |
@@ -39,6 +39,8 @@ The v0.4 development snapshot enforces the following standalone boundaries.
 | Project administration | Live membership and the action permission for the selected project |
 | Project discovery | Active identity and explicit memberships |
 | All collection and record methods | Live access session, membership, explicit action permission and applicable policy allow |
+| Bucket and object methods | Live project scope, concrete bucket policy, quota and bounded storage service; cross-project IDs do not grant access |
+| Signed object GET | Short-lived project/bucket/object/actor-bound HMAC capability; no other credential accepted; current object policy is checked again |
 
 Each scoped call rechecks the session, user status, membership and role permissions.
 Data operations load the current policy set. Deny overrides allow. Invalid
@@ -48,6 +50,17 @@ apply authorization before returning rows and pagination omits totals. API error
 use a request ID and bounded public messages. Dispatched gRPC calls log the
 operation, outcome and duration. Login and Refresh log a project ID only on
 successful credential issuance.
+
+Local object storage uses opaque server-generated IDs, a private staging directory,
+bounded streaming, size/digest checks and no-overwrite publication. A user's
+display key is metadata only; supplied MIME is ignored and downloads use a fixed
+binary content type, attachment disposition and `nosniff`. Upload reservations
+and committed bytes count against per-object, bucket and project limits. The
+local storage root is locked to one process, and startup recovery runs before
+listeners accept requests. Metadata/audit failures fail closed. Signed download
+URLs are bearer capabilities valid for at most five minutes and are invalidated
+by a process restart. Treat the full URL as a credential. The local adapter has
+Windows and Linux coverage, but Windows power-loss durability is not verified.
 
 Login and refresh each admit five attempts per TCP peer IP per fixed minute,
 with up to 4,096 tracked peers per operation. REST and gRPC share each budget.
@@ -60,13 +73,19 @@ and key and an HTTPS public URL. The default request limit is 1 MiB and dispatch
 handlers have a 30-second deadline.
 
 The host operator, host OS and local filesystem are trusted. Standalone SQLite
-permits one active server per database. Collection creation commits its scoped
-audit event with the schema or rolls both back. Audit rows have append-only application
-and SQL controls, subject to host administrator access. Registration stays
-disabled until a verification delivery adapter exists. Operator MFA, production
-backup/restore, audit retention, per-project quotas and independent production
-security assessment remain outstanding. The embedded browser console is available on the development branch. The project-user TypeScript SDK uses same-origin cookies in browsers and an explicit per-account token provider in Node. Object storage, realtime, queues,
-secrets, functions, PostgreSQL and S3 are later milestones.
+permits one active server per database; one local storage root also permits one
+server process. Collection and storage mutations commit their scoped audit event
+with metadata or roll both back. Audit rows have append-only application and SQL
+controls, subject to host administrator access. Registration stays disabled
+until a verification delivery adapter exists. Operator MFA, production
+backup/restore, audit retention and independent production security assessment
+remain outstanding. The console's upload cap is fixed at 64 MiB even when the
+operator configures a larger server limit. Recovery currently scans all
+non-completed upload rows at startup, so startup work grows with their history.
+The local object adapter has not been assessed for physical power-loss behavior
+on Windows. Realtime, queues, secrets, functions, PostgreSQL and S3 are later
+milestones. See the [v0.5 compatibility guide](docs/compatibility/v0.5.md) and
+[measured local storage results](docs/performance/v0.5-local-storage.md).
 
 The fresh-install test uses ephemeral local passwords and real terminal enrollment. CI uses read-only repository permissions and checks runtime module license digests against the tracked inventory. Independent security assessment, restore drills and signed releases are pending.
 

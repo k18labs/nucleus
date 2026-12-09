@@ -1,4 +1,4 @@
-import { segment, signalFor, type Call } from "./http.js";
+import { encodeRFC8187, segment, signalFor, type Call } from "./http.js";
 import type { CallOptions, ListOptions, NumericInput } from "./types.js";
 import type { components } from "./generated/openapi.js";
 import { LosslessNumber } from "lossless-json";
@@ -167,7 +167,9 @@ export function storageAPI(
           "Content-Type": "application/octet-stream",
           "X-Upload-Size": String(file.size),
           ...(options.sha256 ? { "X-Content-SHA256": options.sha256 } : {}),
-          ...(options.objectKey ? { "X-Object-Key": options.objectKey } : {}),
+          ...(options.objectKey
+            ? { "X-Object-Key": encodeRFC8187(options.objectKey) }
+            : {}),
         },
         signal,
       });
