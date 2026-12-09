@@ -44,11 +44,11 @@ type resourceSelector struct {
 	list bool
 }
 
-func (s *Service) operation(ctx context.Context, scope identity.ProjectScope, resourceType, action string, selector resourceSelector) (operation, error) {
+func (s *Service) operation(ctx context.Context, scope identity.ProjectScope, resourceType, action, collectionID string, selector resourceSelector) (operation, error) {
 	if !scope.Valid() || !scope.HasPermission(action) {
 		return operation{}, ErrDenied
 	}
-	rules, err := s.policies.ListRules(ctx, scope, resourceType, action)
+	rules, err := s.policies.ListRules(ctx, scope, resourceType, action, collectionID)
 	if err != nil && !errors.Is(err, policy.ErrInvalidRules) {
 		return operation{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
@@ -56,11 +56,14 @@ func (s *Service) operation(ctx context.Context, scope identity.ProjectScope, re
 		return operation{}, ErrDenied
 	}
 	for _, rule := range rules {
+		if rule.CollectionID != "" && rule.CollectionID != collectionID {
+			continue
+		}
 		if !selector.list && rule.ResourceID != "" && rule.ResourceID != selector.id {
 			continue
 		}
 		if rule.Effect == policy.EffectAllow && rule.ProjectID == scope.ProjectID() && rule.ResourceType == resourceType && rule.Action == action {
-			return operation{request: policy.Request{Scope: scope, ResourceType: resourceType, Action: action}, rules: rules}, nil
+			return operation{request: policy.Request{Scope: scope, CollectionID: collectionID, ResourceType: resourceType, Action: action}, rules: rules}, nil
 		}
 	}
 	return operation{}, ErrDenied
@@ -77,7 +80,7 @@ func (op operation) allowed(id string, data map[string]json.RawMessage) (bool, e
 	if data != nil {
 		req.Values = make(map[string]policy.Value)
 		for _, rule := range op.rules {
-			if rule.ResourceID != "" && rule.ResourceID != id {
+			if (rule.CollectionID != "" && rule.CollectionID != req.CollectionID) || (rule.ResourceID != "" && rule.ResourceID != id) {
 				continue
 			}
 			if err := collectValues(rule.Condition, req.AllowedFields, data, req.Values); err != nil {
@@ -107,7 +110,7 @@ func (op operation) require(id string, data map[string]json.RawMessage) error {
 }
 
 func (s *Service) CreateCollection(ctx context.Context, scope identity.ProjectScope, name string, schema CollectionSchema) (Collection, error) {
-	op, err := s.operation(ctx, scope, "collection", "collection.create", resourceSelector{})
+	op, err := s.operation(ctx, scope, "collection", "collection.create", "", resourceSelector{})
 	if err != nil {
 		return Collection{}, err
 	}
@@ -123,7 +126,7 @@ func (s *Service) ListCollections(ctx context.Context, scope identity.ProjectSco
 }
 
 func (s *Service) ListCollectionsPage(ctx context.Context, scope identity.ProjectScope, afterCreatedAt time.Time, afterID string, limit int) ([]Collection, time.Time, string, bool, error) {
-	op, err := s.operation(ctx, scope, "collection", "collection.read", resourceSelector{list: true})
+	op, err := s.operation(ctx, scope, "collection", "collection.read", "", resourceSelector{list: true})
 	if err != nil {
 		return nil, time.Time{}, "", false, err
 	}
@@ -163,7 +166,7 @@ func (s *Service) ListCollectionsPage(ctx context.Context, scope identity.Projec
 }
 
 func (s *Service) recordOperation(ctx context.Context, scope identity.ProjectScope, collectionID, action string, selector resourceSelector) (operation, CollectionSchema, error) {
-	op, err := s.operation(ctx, scope, "record", action, selector)
+	op, err := s.operation(ctx, scope, "record", action, collectionID, selector)
 	if err != nil {
 		return operation{}, CollectionSchema{}, err
 	}

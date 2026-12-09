@@ -300,7 +300,7 @@ func (s *Service) ResolveProjectScope(ctx context.Context, authenticated Authent
 	if resolvedPrincipal.Type() == identity.PrincipalUser && (!storedProject.Valid || storedProject.String != projectID) {
 		return identity.ProjectScope{}, ErrProjectAccessDenied
 	}
-	active, err := s.principalActive(ctx, tx, resolvedPrincipal, storedProject)
+	active, err := principalActive(ctx, tx, resolvedPrincipal, storedProject)
 	if err != nil {
 		return identity.ProjectScope{}, err
 	}
@@ -471,7 +471,7 @@ func (s *Service) refresh(ctx context.Context, rawToken string, expectedType ide
 	if err != nil {
 		return Credentials{}, fmt.Errorf("read session principal: %w", err)
 	}
-	active, err := s.principalActive(ctx, tx, principal, projectID)
+	active, err := principalActive(ctx, tx, principal, projectID)
 	if err != nil {
 		return Credentials{}, err
 	}
@@ -782,7 +782,7 @@ func (s *Service) appendAuthAudit(ctx context.Context, tx *sql.Tx, projectID str
 	return nil
 }
 
-func (s *Service) principalActive(ctx context.Context, tx *sql.Tx, principal identity.Principal, projectID sql.NullString) (bool, error) {
+func principalActive(ctx context.Context, tx *sql.Tx, principal identity.Principal, projectID sql.NullString) (bool, error) {
 	var status string
 	if principal.Type() == identity.PrincipalOperator {
 		if projectID.Valid {

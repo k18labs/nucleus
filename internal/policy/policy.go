@@ -92,6 +92,7 @@ const (
 )
 
 type Rule struct {
+	CollectionID string // empty matches every collection in the project
 	ProjectID    string
 	ResourceType string
 	ResourceID   string // empty matches any resource of ResourceType
@@ -101,6 +102,7 @@ type Rule struct {
 }
 
 type Request struct {
+	CollectionID string
 	Scope        identity.ProjectScope
 	ResourceType string
 	ResourceID   string
@@ -126,8 +128,7 @@ func DecodeUnbound(data []byte) (Expression, error) {
 	return decode(data, fieldSet{unbound: true})
 }
 
-// Stored rules are loaded for an entire project action before a collection
-// schema is known. Their shape and literals are checked on load. Authorize
+// Applicable stored rules are loaded before a collection schema is known. Their shape and literals are checked on load. Authorize
 // then binds field names and types to the trusted request schema.
 func decode(data []byte, fields fieldSet) (Expression, error) {
 	if len(data) == 0 || len(data) > MaxPolicyBytes {
@@ -585,47 +586,18 @@ func Authorize(request Request, rules []Rule) (bool, error) {
 	if !request.Scope.HasPermission(request.Action) {
 		return false, nil
 	}
-	if len(rules) > MaxRules || len(request.AllowedFields) > MaxFields || len(request.Values) > MaxFields || len(request.PrincipalAttributes) > MaxAttributes {
+	if len(rules) > MaxRules {
 		return false, fmt.Errorf("authorization input exceeds configured policy bounds")
 	}
-	allowedFields := make(map[string]Kind, len(request.AllowedFields)+4)
-	for name, kind := range request.AllowedFields {
-		if !strings.HasPrefix(name, "record.") {
-			return false, fmt.Errorf("only validated record fields may be supplied by the caller")
-		}
-		allowedFields[name] = kind
+	allowedFields, values, err := request.operands()
+	if err != nil {
+		return false, err
 	}
-	for name := range map[string]struct{}{"principal.id": {}, "principal.type": {}, "principal.project_id": {}, "record.project_id": {}} {
-		allowedFields[name] = KindString
-	}
-	values := make(map[string]Value, len(request.Values)+4)
-	for name, value := range request.Values {
-		if !strings.HasPrefix(name, "record.") {
-			return false, fmt.Errorf("caller supplied a reserved policy field %q", name)
-		}
-		values[name] = value
-	}
-	for name, value := range request.PrincipalAttributes {
-		field := "principal.attributes." + name
-		if !validAttributeName(name) || len(field) > maxFieldBytes {
-			return false, fmt.Errorf("caller supplied an invalid principal attribute name")
-		}
-		if _, err := bindLiteral(value, value.Kind); err != nil {
-			return false, fmt.Errorf("caller supplied an invalid principal attribute value")
-		}
-		allowedFields[field] = value.Kind
-		values[field] = value
-	}
-	principal := request.Scope.Principal()
-	values["principal.id"] = String(principal.ID())
-	values["principal.type"] = String(string(principal.Type()))
-	values["principal.project_id"] = String(request.Scope.ProjectID())
-	values["record.project_id"] = String(request.Scope.ProjectID())
 
 	var allowed, denied bool
 	var missing error
 	for _, rule := range rules {
-		if rule.ProjectID != request.Scope.ProjectID() || rule.ResourceType != request.ResourceType || rule.Action != request.Action || (rule.ResourceID != "" && rule.ResourceID != request.ResourceID) {
+		if rule.ProjectID != request.Scope.ProjectID() || (rule.CollectionID != "" && rule.CollectionID != request.CollectionID) || rule.ResourceType != request.ResourceType || rule.Action != request.Action || (rule.ResourceID != "" && rule.ResourceID != request.ResourceID) {
 			continue
 		}
 		if rule.Effect != EffectAllow && rule.Effect != EffectDeny {
@@ -649,6 +621,63 @@ func Authorize(request Request, rules []Rule) (bool, error) {
 		}
 	}
 	return allowed && !denied && missing == nil, missing
+}
+
+// WithProjectFields adds the built-in fields bound by the trusted project scope.
+func WithProjectFields(recordFields map[string]Kind) map[string]Kind {
+	allowedFields := make(map[string]Kind, len(recordFields)+4)
+	for name, kind := range recordFields {
+		allowedFields[name] = kind
+	}
+	for _, name := range [...]string{"principal.id", "principal.type", "principal.project_id", "record.project_id"} {
+		allowedFields[name] = KindString
+	}
+	return allowedFields
+}
+
+// EvaluateCondition evaluates one condition using the same identity bindings as Authorize.
+func (request Request) EvaluateCondition(expression Expression) (bool, error) {
+	fields, values, err := request.operands()
+	if err != nil {
+		return false, err
+	}
+	return Evaluate(expression, fields, values)
+}
+
+func (request Request) operands() (map[string]Kind, map[string]Value, error) {
+	if !request.Scope.Valid() || len(request.AllowedFields) > MaxFields || len(request.Values) > MaxFields || len(request.PrincipalAttributes) > MaxAttributes {
+		return nil, nil, fmt.Errorf("invalid scope or oversized policy operands")
+	}
+	allowedFields := WithProjectFields(request.AllowedFields)
+	for name := range request.AllowedFields {
+		if !strings.HasPrefix(name, "record.") {
+			return nil, nil, fmt.Errorf("only validated record fields may be supplied by the caller")
+		}
+	}
+	values := make(map[string]Value, len(request.Values)+4)
+	for name, value := range request.Values {
+		if !strings.HasPrefix(name, "record.") {
+			return nil, nil, fmt.Errorf("caller supplied a reserved policy field %q", name)
+		}
+		values[name] = value
+	}
+	for name, value := range request.PrincipalAttributes {
+		field := "principal.attributes." + name
+		if !validAttributeName(name) || len(field) > maxFieldBytes {
+			return nil, nil, fmt.Errorf("caller supplied an invalid principal attribute name")
+		}
+		if _, err := bindLiteral(value, value.Kind); err != nil {
+			return nil, nil, fmt.Errorf("caller supplied an invalid principal attribute value")
+		}
+		allowedFields[field] = value.Kind
+		values[field] = value
+	}
+	principal := request.Scope.Principal()
+	values["principal.id"] = String(principal.ID())
+	values["principal.type"] = String(string(principal.Type()))
+	values["principal.project_id"] = String(request.Scope.ProjectID())
+	values["record.project_id"] = String(request.Scope.ProjectID())
+	return allowedFields, values, nil
 }
 
 func validAttributeName(name string) bool {

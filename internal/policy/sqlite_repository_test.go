@@ -71,7 +71,7 @@ func TestSQLiteRulesScopedBoundedAndValidated(t *testing.T) {
 		}
 	}
 	repo := NewSQLiteRepository(db)
-	load := func() ([]Rule, error) { return repo.ListRules(ctx, scope, "record", "record.read") }
+	load := func() ([]Rule, error) { return repo.ListRules(ctx, scope, "record", "record.read", "") }
 	insert("other", "bad", "record", "record.read", "bad")
 	insert(scope.ProjectID(), "bad-action", "record", "record.delete", "bad")
 	insert(scope.ProjectID(), "bad-resource", "collection", "record.read", "bad")
@@ -80,7 +80,7 @@ func TestSQLiteRulesScopedBoundedAndValidated(t *testing.T) {
 	if err != nil || len(rules) != 1 || rules[0].Condition.CompareField != "principal.id" || rules[0].ResourceID != "" || rules[0].ProjectID != scope.ProjectID() {
 		t.Fatalf("rules = %+v, %v", rules, err)
 	}
-	if _, err := repo.ListRules(ctx, identity.ProjectScope{}, "record", "record.read"); err == nil {
+	if _, err := repo.ListRules(ctx, identity.ProjectScope{}, "record", "record.read", ""); err == nil {
 		t.Fatal("missing scope accepted")
 	}
 	for _, bad := range []string{

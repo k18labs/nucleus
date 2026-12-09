@@ -168,7 +168,21 @@ func (r *sqliteRepository) GetCollection(ctx context.Context, scope identity.Pro
 	if err := r.checkScope(scope); err != nil {
 		return Collection{}, err
 	}
-	collection, err := scanCollection(r.db.QueryRowContext(ctx, `SELECT `+collectionColumns+`
+	return getCollection(ctx, r.db, scope, collectionID)
+}
+
+// GetCollectionTx reads the current validated schema in an ongoing administrative transaction.
+func GetCollectionTx(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope, collectionID string) (Collection, error) {
+	if !scope.Valid() {
+		return Collection{}, ErrInvalid
+	}
+	return getCollection(ctx, tx, scope, collectionID)
+}
+
+func getCollection(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, scope identity.ProjectScope, collectionID string) (Collection, error) {
+	collection, err := scanCollection(q.QueryRowContext(ctx, `SELECT `+collectionColumns+`
 		FROM collections WHERE project_id = ? AND id = ?`, scope.ProjectID(), collectionID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Collection{}, ErrNotFound

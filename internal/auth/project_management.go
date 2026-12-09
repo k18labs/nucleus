@@ -71,7 +71,7 @@ func (s *Service) grantRole(ctx context.Context, scope identity.ProjectScope, pr
 		if err != nil {
 			return ErrProjectTargetNotFound
 		}
-		active, err := s.principalActive(ctx, tx, target, sql.NullString{String: projectID, Valid: true})
+		active, err := principalActive(ctx, tx, target, sql.NullString{String: projectID, Valid: true})
 		if err != nil {
 			return err
 		}
@@ -189,21 +189,9 @@ func (s *Service) manageProject(ctx context.Context, scope identity.ProjectScope
 		return err
 	}
 
-	actor := scope.Principal()
-	actorProject := sql.NullString{String: scope.ProjectID(), Valid: actor.Type() == identity.PrincipalUser}
-	active, err := s.principalActive(ctx, tx, actor, actorProject)
+	current, err := RequireProjectPermissionTx(ctx, tx, scope, permission)
 	if err != nil {
 		return err
-	}
-	if !active {
-		return ErrProjectAccessDenied
-	}
-	current, err := readProjectRoles(ctx, tx, actor, scope.ProjectID())
-	if err != nil {
-		return err
-	}
-	if !current.HasPermission(permission) {
-		return ErrProjectAccessDenied
 	}
 	if err := mutate(tx, current); err != nil {
 		return err
@@ -212,6 +200,31 @@ func (s *Service) manageProject(ctx context.Context, scope identity.ProjectScope
 		return fmt.Errorf("commit project administration: %w", err)
 	}
 	return nil
+}
+
+// RequireProjectPermissionTx verifies both the supplied request scope and the
+// actor's current status and memberships in the caller's transaction.
+func RequireProjectPermissionTx(ctx context.Context, tx *sql.Tx, scope identity.ProjectScope, permission string) (identity.ProjectScope, error) {
+	if !scope.Valid() || !scope.HasPermission(permission) {
+		return identity.ProjectScope{}, ErrProjectAccessDenied
+	}
+	actor := scope.Principal()
+	actorProject := sql.NullString{String: scope.ProjectID(), Valid: actor.Type() == identity.PrincipalUser}
+	active, err := principalActive(ctx, tx, actor, actorProject)
+	if err != nil {
+		return identity.ProjectScope{}, err
+	}
+	if !active {
+		return identity.ProjectScope{}, ErrProjectAccessDenied
+	}
+	current, err := readProjectRoles(ctx, tx, actor, scope.ProjectID())
+	if err != nil {
+		return identity.ProjectScope{}, err
+	}
+	if !current.HasPermission(permission) {
+		return identity.ProjectScope{}, ErrProjectAccessDenied
+	}
+	return current, nil
 }
 
 func lockProjectWrites(ctx context.Context, tx *sql.Tx, projectID string) error {

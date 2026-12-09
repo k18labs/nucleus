@@ -1,0 +1,226 @@
+package admin_test
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/k18labs/nucleus/internal/admin"
+	"github.com/k18labs/nucleus/internal/audit"
+	"github.com/k18labs/nucleus/internal/database"
+	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/policy"
+)
+
+const ownedCondition = `{"op":"eq","field":"record.owner","compare_field":"principal.id"}`
+
+func policyCollection(t *testing.T, db *sql.DB, owner identity.ProjectScope) (database.Repository, string) {
+	t.Helper()
+	repo := database.NewSQLiteRepository(db)
+	c, err := repo.CreateCollection(t.Context(), owner, "notes", database.CollectionSchema{Fields: map[string]database.Field{"owner": {Type: database.FieldTypeString, Required: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return repo, c.ID
+}
+
+func TestPolicyReplacementPreservesLegacyRulesAndEmptyVersion(t *testing.T) {
+	db, service, _, owner, _ := prepareProjectIdentity(t)
+	ctx := audit.WithRequestID(t.Context(), "00000000-0000-4000-8000-000000000004")
+	repo, collection := policyCollection(t, db, owner)
+	data := map[string]json.RawMessage{"owner": json.RawMessage(`"other"`)}
+	record, err := repo.CreateRecord(ctx, owner, collection, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := database.NewService(repo, policy.NewSQLiteRepository(db))
+	execSQL(t, db, `INSERT INTO policies(project_id,id,resource_type,action,effect,expression_json,version,created_at) VALUES (?,'legacy','record','record.read','allow','{ "op": "true" }',5,'before')`, owner.ProjectID())
+	set, err := service.ListPolicies(ctx, owner, collection, "record.read")
+	if err != nil || set.Version != 0 || len(set.Rules) != 0 {
+		t.Fatalf("initial set: %+v %v", set, err)
+	}
+	rules := []admin.PolicyRule{{Effect: policy.EffectAllow, Expression: json.RawMessage(ownedCondition)}, {Effect: policy.EffectDeny, Expression: json.RawMessage(`{"op":"true"}`)}}
+	set, err = service.ReplacePolicy(ctx, owner, collection, "record.read", 0, rules)
+	if err != nil || set.Version != 1 {
+		t.Fatalf("first replacement: %+v %v", set, err)
+	}
+	if _, err := records.GetRecord(ctx, owner, collection, record.ID); !errors.Is(err, database.ErrDenied) {
+		t.Fatalf("scoped deny with legacy allow: %v", err)
+	}
+	set, err = service.ListPolicies(ctx, owner, collection, "record.read")
+	if err != nil || set.Version != 1 || len(set.Rules) != 2 || set.Rules[0].Effect != policy.EffectAllow || string(set.Rules[0].Expression) != ownedCondition {
+		t.Fatalf("list: %+v %v", set, err)
+	}
+	set, err = service.ReplacePolicy(ctx, owner, collection, "record.read", 1, nil)
+	if err != nil || set.Version != 2 || len(set.Rules) != 0 {
+		t.Fatalf("clear: %+v %v", set, err)
+	}
+	if _, err := records.GetRecord(ctx, owner, collection, record.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, stale := range []int64{0, 1} {
+		if _, err := service.ReplacePolicy(ctx, owner, collection, "record.read", stale, rules); !errors.Is(err, database.ErrConflict) {
+			t.Fatalf("stale %d after clear: %v", stale, err)
+		}
+	}
+	set, err = service.ListPolicies(ctx, owner, collection, "record.read")
+	if err != nil || set.Version != 2 || len(set.Rules) != 0 {
+		t.Fatalf("empty head: %+v %v", set, err)
+	}
+	var events, legacy int
+	err = db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM audit_events WHERE project_id=? AND actor_id=? AND target_id=? AND target_type='collection' AND action='policy.replace' AND outcome='success' AND request_id='00000000-0000-4000-8000-000000000004'),
+		(SELECT count(*) FROM policies WHERE id='legacy' AND collection_id IS NULL AND expression_json='{ "op": "true" }' AND created_at='before' AND version=5)`, owner.ProjectID(), owner.Principal().ID(), collection).Scan(&events, &legacy)
+	if err != nil || events != 2 || legacy != 1 {
+		t.Fatalf("events=%d legacy=%d err=%v", events, legacy, err)
+	}
+}
+
+func TestPolicyManagementValidatesScopeSchemaBoundsAndPreview(t *testing.T) {
+	db, service, login, owner, authenticated := prepareProjectIdentity(t)
+	_, collection := policyCollection(t, db, owner)
+	ctx := t.Context()
+	sample := map[string]json.RawMessage{"owner": json.RawMessage(`"project-creator"`)}
+	limited, err := identity.NewProjectScope(owner.Principal(), owner.ProjectID(), owner.RoleID(), []string{"record.read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	platform, err := login.ResolvePlatformScope(ctx, authenticated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := service.CreateProject(ctx, platform, "Foreign", "foreign")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := login.ResolveProjectScope(ctx, authenticated, other.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		scope identity.ProjectScope
+		want  error
+	}{{limited, admin.ErrDenied}, {foreign, admin.ErrNotFound}} {
+		if _, err := service.ListPolicies(ctx, tc.scope, collection, "record.read"); !errors.Is(err, tc.want) {
+			t.Fatalf("list: %v", err)
+		}
+		if _, err := service.ReplacePolicy(ctx, tc.scope, collection, "record.read", 0, nil); !errors.Is(err, tc.want) {
+			t.Fatalf("replace: %v", err)
+		}
+		if _, err := service.PreviewPolicy(ctx, tc.scope, collection, "record.read", json.RawMessage(ownedCondition), sample); !errors.Is(err, tc.want) {
+			t.Fatalf("preview: %v", err)
+		}
+	}
+	for _, raw := range []string{`{"op":"false","op":"true"}`, `{"op":"eq","field":"record.unknown","compare_field":"principal.id"}`, `{"op":"eq","field":"record.owner","value":{"kind":"boolean","boolean":true}}`, strings.Repeat(" ", policy.MaxPolicyBytes) + `{"op":"true"}`} {
+		rules := []admin.PolicyRule{{Effect: policy.EffectAllow, Expression: json.RawMessage(raw)}}
+		if _, err := service.ReplacePolicy(ctx, owner, collection, "record.write", 0, rules); !errors.Is(err, database.ErrInvalid) {
+			t.Fatalf("invalid AST replacement: %v", err)
+		}
+		if _, err := service.PreviewPolicy(ctx, owner, collection, "record.write", json.RawMessage(raw), sample); !errors.Is(err, database.ErrInvalid) {
+			t.Fatalf("invalid AST preview: %v", err)
+		}
+	}
+	for _, rules := range [][]admin.PolicyRule{make([]admin.PolicyRule, policy.MaxRules+1), {{Effect: "bogus", Expression: json.RawMessage(`{"op":"true"}`)}}} {
+		if _, err := service.ReplacePolicy(ctx, owner, collection, "record.write", 0, rules); !errors.Is(err, database.ErrInvalid) {
+			t.Fatalf("invalid rule set: %v", err)
+		}
+	}
+	if _, err := service.ReplacePolicy(ctx, owner, collection, "collection.create", 0, nil); !errors.Is(err, database.ErrInvalid) {
+		t.Fatalf("unsupported action: %v", err)
+	}
+	for _, bad := range []map[string]json.RawMessage{nil, {"owner": json.RawMessage("1")}, {"principal.id": json.RawMessage(`"other"`)}, {"owner": json.RawMessage(strings.Repeat(" ", database.MaxRecordBytes) + `"x"`)}} {
+		if _, err := service.PreviewPolicy(ctx, owner, collection, "record.read", json.RawMessage(ownedCondition), bad); !errors.Is(err, database.ErrInvalid) {
+			t.Fatalf("invalid sample: %v", err)
+		}
+	}
+	// A preview with no records table must still evaluate solely against the sample.
+	execSQL(t, db, "DROP TABLE records")
+	manager, err := identity.NewProjectScope(owner.Principal(), owner.ProjectID(), owner.RoleID(), []string{"policy.manage"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actualID, _ := json.Marshal(owner.Principal().ID())
+	sample["owner"] = actualID
+	match, err := service.PreviewPolicy(ctx, manager, collection, "record.read", json.RawMessage(ownedCondition), sample)
+	if err != nil || !match {
+		t.Fatalf("preview caller: %t %v", match, err)
+	}
+	sample["owner"] = json.RawMessage(`"someone-else"`)
+	match, err = service.PreviewPolicy(ctx, manager, collection, "record.read", json.RawMessage(ownedCondition), sample)
+	if err != nil || match {
+		t.Fatalf("preview someone else: %t %v", match, err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM audit_events WHERE action LIKE 'policy.%') + (SELECT count(*) FROM policies WHERE collection_id IS NOT NULL) + (SELECT count(*) FROM collection_policy_versions)`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("preview/invalid edit persisted %d changes: %v", count, err)
+	}
+}
+
+func TestPolicyManagementRechecksRevokedPermission(t *testing.T) {
+	db, service, _, owner, _ := prepareProjectIdentity(t)
+	_, collection := policyCollection(t, db, owner)
+	ctx := t.Context()
+	execSQL(t, db, "DELETE FROM memberships WHERE project_id=? AND principal_id=?", owner.ProjectID(), owner.Principal().ID())
+	if _, err := service.ReplacePolicy(ctx, owner, collection, "record.write", 0, nil); !errors.Is(err, admin.ErrDenied) {
+		t.Errorf("stale edit: %v", err)
+	}
+	if _, err := service.ListPolicies(ctx, owner, collection, "record.write"); !errors.Is(err, admin.ErrDenied) {
+		t.Errorf("stale list: %v", err)
+	}
+	if _, err := service.PreviewPolicy(ctx, owner, collection, "record.write", json.RawMessage(`{"op":"true"}`), map[string]json.RawMessage{"owner": json.RawMessage(`"other"`)}); !errors.Is(err, admin.ErrDenied) {
+		t.Errorf("stale preview: %v", err)
+	}
+}
+
+func TestPolicyReplacementCountsLegacyRulesAndListChecksStoredSchema(t *testing.T) {
+	db, service, _, owner, _ := prepareProjectIdentity(t)
+	_, collection := policyCollection(t, db, owner)
+	ctx := t.Context()
+	execSQL(t, db, `WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<255)
+		INSERT INTO policies(project_id,id,resource_type,resource_id,action,effect,expression_json,version,created_at)
+		SELECT ?,printf('legacy-%d',i),'record',printf('r%d',i),'record.read','allow','{"op":"true"}',5,'before' FROM seq`, owner.ProjectID())
+	rule := admin.PolicyRule{Effect: policy.EffectAllow, Expression: json.RawMessage(ownedCondition)}
+	if _, err := service.ReplacePolicy(ctx, owner, collection, "record.read", 0, []admin.PolicyRule{rule, rule}); !errors.Is(err, database.ErrInvalid) {
+		t.Fatalf("exceeded effective rule limit: %v", err)
+	}
+	if _, err := service.ReplacePolicy(ctx, owner, collection, "record.read", 0, []admin.PolicyRule{rule}); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, db, `UPDATE policies SET expression_json='{"op":"eq","field":"record.undeclared","compare_field":"principal.id"}' WHERE collection_id=?`, collection)
+	if _, err := service.ListPolicies(ctx, owner, collection, "record.read"); !errors.Is(err, policy.ErrInvalidRules) {
+		t.Fatalf("invalid stored schema binding: %v", err)
+	}
+}
+
+func TestPolicyConcurrentWritersAndAuditRollback(t *testing.T) {
+	db, service, _, owner, _ := prepareProjectIdentity(t)
+	_, collection := policyCollection(t, db, owner)
+	ctx := t.Context()
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	rules := []admin.PolicyRule{{Effect: policy.EffectDeny, Expression: json.RawMessage(`{"op":"true"}`)}}
+	for range 2 {
+		go func() {
+			<-start
+			_, err := service.ReplacePolicy(ctx, owner, collection, "record.delete", 0, rules)
+			results <- err
+		}()
+	}
+	close(start)
+	a, b := <-results, <-results
+	if a != nil {
+		a, b = b, a
+	}
+	if a != nil || !errors.Is(b, database.ErrConflict) {
+		t.Fatalf("concurrent replacements: %v, %v", a, b)
+	}
+	execSQL(t, db, `CREATE TRIGGER fail_policy_audit BEFORE INSERT ON audit_events WHEN NEW.action='policy.replace' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END`)
+	if _, err := service.ReplacePolicy(ctx, owner, collection, "record.delete", 1, nil); err == nil {
+		t.Fatal("accepted edit without audit")
+	}
+	set, err := service.ListPolicies(ctx, owner, collection, "record.delete")
+	if err != nil || set.Version != 1 || len(set.Rules) != 1 || set.Rules[0].Effect != policy.EffectDeny {
+		t.Fatalf("audit rollback: %+v, %v", set, err)
+	}
+}

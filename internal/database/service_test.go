@@ -292,7 +292,7 @@ func TestOversizedStoredRuleDisablesEntireAction(t *testing.T) {
 	// This is below SQLite's character limit but above the policy byte limit.
 	expr := `{"op":"eq","field":"principal.id","value":{"kind":"string","string":"` + strings.Repeat("界", 6000) + `"}}`
 	addRule(t, db, a, "record", "record.read", "", "deny", expr)
-	if got, err := rules.ListRules(ctx, a, "record", "record.read"); err == nil || len(got) != 0 {
+	if got, err := rules.ListRules(ctx, a, "record", "record.read", ""); err == nil || len(got) != 0 {
 		t.Fatalf("oversized rule: %+v %v", got, err)
 	}
 	if _, err := svc.GetRecord(ctx, a, c.ID, r.ID); !errors.Is(err, ErrDenied) {
@@ -305,9 +305,9 @@ type countingRules struct {
 	calls int
 }
 
-func (r *countingRules) ListRules(ctx context.Context, s identity.ProjectScope, k, a string) ([]policy.Rule, error) {
+func (r *countingRules) ListRules(ctx context.Context, s identity.ProjectScope, k, a, collectionID string) ([]policy.Rule, error) {
 	r.calls++
-	return r.Repository.ListRules(ctx, s, k, a)
+	return r.Repository.ListRules(ctx, s, k, a, collectionID)
 }
 
 func TestServiceListScansBoundedCandidatesAndFiltersBeforePagination(t *testing.T) {
@@ -464,7 +464,7 @@ func TestMalformedPolicyVersionDeniesEntireAction(t *testing.T) {
 		if _, err := db.Exec("UPDATE policies SET version=? WHERE project_id=? AND effect='deny'", version, scope.ProjectID()); err != nil {
 			t.Fatal(err)
 		}
-		got, err := rules.ListRules(t.Context(), scope, "collection", "collection.create")
+		got, err := rules.ListRules(t.Context(), scope, "collection", "collection.create", "")
 		if len(got) != 0 || !errors.Is(err, policy.ErrInvalidRules) {
 			t.Fatalf("version %T: rules %v, err %v", version, got, err)
 		}
