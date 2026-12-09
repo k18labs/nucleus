@@ -9,16 +9,16 @@ import (
 	"time"
 
 	"github.com/k18labs/nucleus/internal/audit"
+	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/projects"
 )
 
 var (
-	ErrDenied             = errors.New("project administration access denied")
-	ErrStarterUnavailable = errors.New("starter project unavailable for adoption")
+	ErrDenied              = errors.New("project administration access denied")
+	ErrStarterUnavailable  = errors.New("starter project unavailable for adoption")
+	ErrStarterSeedConflict = errors.New("starter project has incompatible seed metadata")
 )
-
-const projectListLimit = 100
 
 type Service struct {
 	db       *sql.DB
@@ -56,11 +56,12 @@ func (s *Service) CreateProject(ctx context.Context, scope identity.PlatformScop
 
 // ListProjects is for an authenticated principal. An installation role does
 // not contribute to project discovery.
-func (s *Service) ListProjects(ctx context.Context, principal identity.Principal) ([]projects.Project, error) {
-	if !principal.Valid() {
-		return nil, ErrDenied
+func (s *Service) ListProjects(ctx context.Context, authenticated auth.AuthenticatedPrincipal, after projects.PagePosition, limit int) (projects.Page, error) {
+	principal := authenticated.Principal()
+	if authenticated.SessionID() == "" || !principal.Valid() {
+		return projects.Page{}, ErrDenied
 	}
-	return s.projects.ListForPrincipal(ctx, principal, projectListLimit)
+	return s.projects.ListForPrincipal(ctx, principal, authenticated.ProjectID(), after, limit)
 }
 
 // AdoptStarter claims the reserved project under the same write lock used to
@@ -91,36 +92,28 @@ func (s *Service) AdoptStarter(ctx context.Context, scope identity.PlatformScope
 	return project, nil
 }
 
-const ownerRoleID = "owner"
-
 // The initial collection policy is gated by collection.create, which only
 // the seeded owner role grants. Record permissions require an explicit allow policy.
 func (s *Service) establishOwnership(ctx context.Context, tx *sql.Tx, scope identity.PlatformScope, projectID, action string) error {
-	roles := [...]struct {
-		id, name, permissions string
-	}{
-		{ownerRoleID, "owner", `["audit.read","collection.create","collection.read","membership.manage","policy.manage","record.delete","record.read","record.write","user.manage"]`},
-		{"administrator", "administrator", `["audit.read","collection.read","membership.manage","policy.manage","user.manage"]`},
-		{"developer", "developer", `["collection.read"]`},
-		{"auditor", "auditor", `["audit.read"]`},
-		{"application-user", "application user", `["record.delete","record.read","record.write"]`},
-	}
-	for _, role := range roles {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO roles(project_id, id, name, permissions_json, version) VALUES (?, ?, ?, ?, 1)`,
-			projectID, role.id, role.name, role.permissions); err != nil {
-			return fmt.Errorf("seed project role %q: %w", role.name, err)
+	var assignedRoleID string
+	for _, role := range builtInRoles {
+		id, err := seedProjectRole(ctx, tx, projectID, role)
+		if err != nil {
+			return err
+		}
+		if role.id == ownerRoleID {
+			assignedRoleID = id
 		}
 	}
 
 	principal := scope.Principal()
 	createdAt := time.Now().UTC().Format(time.RFC3339Nano)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO memberships(project_id, principal_type, principal_id, role_id, created_at)
-		VALUES (?, ?, ?, ?, ?)`, projectID, principal.Type(), principal.ID(), ownerRoleID, createdAt); err != nil {
+		VALUES (?, ?, ?, ?, ?)`, projectID, principal.Type(), principal.ID(), assignedRoleID, createdAt); err != nil {
 		return fmt.Errorf("create owner membership: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO policies(project_id, id, resource_type, action, effect, expression_json, version, created_at)
-		VALUES (?, 'owner-collection-create', 'collection', 'collection.create', 'allow', '{"op":"true"}', 1, ?)`, projectID, createdAt); err != nil {
-		return fmt.Errorf("seed collection creation policy: %w", err)
+	if err := seedCollectionCreationPolicy(ctx, tx, projectID, createdAt); err != nil {
+		return err
 	}
 
 	requestID, err := audit.RequestID(ctx)

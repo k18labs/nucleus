@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -51,7 +52,7 @@ func TestCreateProjectSeedsOnlyBoundedProjectAccess(t *testing.T) {
 	if _, err := authService.ResolveProjectScope(ctx, authenticated, other.ID); !errors.Is(err, auth.ErrProjectAccessDenied) {
 		t.Fatalf("operator has implicit access to a second project: %v", err)
 	}
-	assertProjects(t, service, scope.Principal(), project.ID)
+	assertProjects(t, service, authenticated, project.ID)
 }
 
 func TestApplicationUserRecordAccessRequiresMatchingPolicy(t *testing.T) {
@@ -127,38 +128,114 @@ func TestApplicationUserRecordAccessRequiresMatchingPolicy(t *testing.T) {
 
 func TestListProjectsRequiresExplicitTypedMembership(t *testing.T) {
 	db, service := setupAdmin(t)
-	owner := operatorScope(t, db, "shared-id", identity.PlatformRoleOperator)
-	other := operatorScope(t, db, "unassigned", identity.PlatformRoleOperator)
+	_, ownerSession, owner := loginOperator(t, db, "shared-id")
+	_, otherSession, _ := loginOperator(t, db, "unassigned")
 	project, err := service.CreateProject(t.Context(), owner, "Owned", "owned")
 	if err != nil {
 		t.Fatal(err)
 	}
-	userProject := newProject(t, db, "user-project")
 	execSQL(t, db, "INSERT INTO memberships VALUES (?, 'operator', ?, 'developer', 'now')", project.ID, owner.Principal().ID())
+	userProject := newProject(t, db, "user-project")
 	addUserMembership(t, db, userProject.ID, owner.Principal().ID())
-	user, err := identity.NewPrincipal(owner.Principal().ID(), identity.PrincipalUser)
+	assertProjects(t, service, ownerSession, project.ID)
+	assertProjects(t, service, otherSession)
+
+	execSQL(t, db, "UPDATE operators SET status = 'disabled' WHERE id = ?", owner.Principal().ID())
+	assertProjects(t, service, ownerSession)
+	if _, err := service.ListProjects(t.Context(), auth.AuthenticatedPrincipal{}, projects.PagePosition{}, 1); !errors.Is(err, admin.ErrDenied) {
+		t.Fatalf("ListProjects(zero session) error = %v", err)
+	}
+}
+
+func TestListProjectsUsesTheAuthenticatedUsersProject(t *testing.T) {
+	db, service := setupAdmin(t)
+	ctx := t.Context()
+	passwords, err := auth.NewPasswordManager(auth.PasswordParams{MemoryKiB: 8192, Iterations: 1, Threads: 1}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertProjects(t, service, owner.Principal(), project.ID)
-	assertProjects(t, service, other.Principal())
-	assertProjects(t, service, user, userProject.ID)
+	authService, err := auth.NewService(db, passwords)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const userID, password = "same-user-id", "a shared test passphrase"
+	hash, err := passwords.Hash(ctx, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := newProject(t, db, "first-user-project")
+	second := newProject(t, db, "second-user-project")
+	sessions := make([]auth.AuthenticatedPrincipal, 0, 2)
+	for _, project := range []projects.Project{first, second} {
+		addUserMembership(t, db, project.ID, userID)
+		execSQL(t, db, "UPDATE users SET password_hash = ?, verified_at = 'now' WHERE project_id = ? AND id = ?", hash, project.ID, userID)
+		credentials, err := authService.AuthenticateUser(ctx, project.ID, userID+"@example.test", password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session, err := authService.ValidateAccess(ctx, credentials.AccessToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessions = append(sessions, session)
+	}
+	assertProjects(t, service, sessions[0], first.ID)
+	assertProjects(t, service, sessions[1], second.ID)
+	execSQL(t, db, "UPDATE users SET status = 'disabled' WHERE project_id = ? AND id = ?", second.ID, userID)
+	assertProjects(t, service, sessions[0], first.ID)
+	assertProjects(t, service, sessions[1])
+	execSQL(t, db, "DELETE FROM memberships WHERE project_id = ? AND principal_type = 'user' AND principal_id = ?", first.ID, userID)
+	assertProjects(t, service, sessions[0])
+}
 
-	// A user ID is local to its project. An ambiguous ID cannot justify revealing either project.
-	duplicateUserProject := newProject(t, db, "duplicate-user-project")
-	addUserMembership(t, db, duplicateUserProject.ID, user.ID())
-	assertProjects(t, service, user)
-	execSQL(t, db, "UPDATE operators SET status = 'disabled' WHERE id = ?", owner.Principal().ID())
-	assertProjects(t, service, owner.Principal())
-	if _, err := service.ListProjects(t.Context(), identity.Principal{}); !errors.Is(err, admin.ErrDenied) {
-		t.Fatalf("ListProjects(zero principal) error = %v", err)
+func TestListProjectsTraversesMoreThanOneHundredMemberships(t *testing.T) {
+	db, service := setupAdmin(t)
+	_, authenticated, scope := loginOperator(t, db, "operator")
+	// Give every project the same timestamp to exercise the ID tie-breaker.
+	execSQL(t, db, `WITH RECURSIVE sequence(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM sequence WHERE n < 102)
+		INSERT INTO projects(id, slug, name, status, created_at)
+		SELECT printf('project-%03d', n), printf('project-%03d', n), 'Project', 'active', '2026-12-09T00:00:00Z' FROM sequence`)
+	execSQL(t, db, "INSERT INTO roles SELECT id, 'reader', 'reader', '[]', 1 FROM projects")
+	execSQL(t, db, `INSERT INTO memberships
+		SELECT id, 'operator', ?, 'reader', 'now' FROM projects WHERE id <> 'project-050'`, scope.Principal().ID())
+
+	ctx := t.Context()
+	page, err := service.ListProjects(ctx, authenticated, projects.PagePosition{}, 100)
+	if err != nil || len(page.Items) != 100 || page.Next == nil || page.Next.ID != page.Items[99].ID || !page.Next.CreatedAt.Equal(page.Items[99].CreatedAt) {
+		t.Fatalf("first page has %d projects and continuation %+v: %v", len(page.Items), page.Next, err)
+	}
+	var want []string
+	for n := 1; n <= 102; n++ {
+		if n != 50 {
+			want = append(want, fmt.Sprintf("project-%03d", n))
+		}
+	}
+	var got []string
+	for _, project := range page.Items {
+		got = append(got, project.ID)
+	}
+	page, err = service.ListProjects(ctx, authenticated, *page.Next, 100)
+	if err != nil || len(page.Items) != 1 || page.Next != nil {
+		t.Fatalf("last page = %+v: %v", page, err)
+	}
+	got = append(got, page.Items[0].ID)
+	if !slices.Equal(got, want) {
+		t.Fatalf("paged project IDs = %v, want %v", got, want)
+	}
+
+	defaultPage, err := service.ListProjects(ctx, authenticated, projects.PagePosition{}, 0)
+	if err != nil || len(defaultPage.Items) != 50 || defaultPage.Next == nil {
+		t.Fatalf("default page has %d projects and continuation %+v: %v", len(defaultPage.Items), defaultPage.Next, err)
+	}
+	if _, err := service.ListProjects(ctx, authenticated, projects.PagePosition{ID: "incomplete-cursor"}, 100); !errors.Is(err, projects.ErrInvalidPage) {
+		t.Fatalf("incomplete page position error = %v", err)
 	}
 }
 
 func TestCreateProjectRejectsDuplicatesAndReservedSlug(t *testing.T) {
 	db, service := setupAdmin(t)
 	ctx := t.Context()
-	owner := operatorScope(t, db, "owner", identity.PlatformRoleOperator)
+	_, authenticated, owner := loginOperator(t, db, "owner")
 	if _, err := service.CreateProject(ctx, owner, "Fake Starter", "starter"); !errors.Is(err, projects.ErrSlugExists) {
 		t.Fatalf("CreateProject(reserved slug) error = %v", err)
 	}
@@ -172,7 +249,7 @@ func TestCreateProjectRejectsDuplicatesAndReservedSlug(t *testing.T) {
 	if _, err := service.CreateProject(ctx, owner, "Second", "duplicate"); !errors.Is(err, projects.ErrSlugExists) {
 		t.Fatalf("CreateProject(duplicate slug) error = %v", err)
 	}
-	assertProjects(t, service, owner.Principal(), project.ID)
+	assertProjects(t, service, authenticated, project.ID)
 	assertCount(t, db, 1, "SELECT count(*) FROM audit_events WHERE action = 'project.create'")
 	assertCount(t, db, 5, "SELECT count(*) FROM roles")
 }
@@ -194,7 +271,6 @@ func TestProjectMutationsDenyUnprivilegedScopes(t *testing.T) {
 			t.Fatalf("AdoptStarter(%q) error = %v", scope.Role(), err)
 		}
 	}
-	assertProjects(t, service, auditor.Principal())
 	assertCount(t, db, 1, "SELECT count(*) FROM projects")
 	assertCount(t, db, 0, "SELECT count(*) FROM roles")
 	assertCount(t, db, 0, "SELECT count(*) FROM audit_events")
@@ -204,8 +280,8 @@ func TestAdoptStarterAcceptsOnlyTheReservedUnassignedProject(t *testing.T) {
 	db, service := setupAdmin(t)
 	const requestID = "00000000-0000-4000-8000-000000000002"
 	ctx := audit.WithRequestID(t.Context(), requestID)
-	owner := operatorScope(t, db, "owner", identity.PlatformRoleOperator)
-	other := operatorScope(t, db, "other", identity.PlatformRoleOperator)
+	_, ownerSession, owner := loginOperator(t, db, "owner")
+	_, otherSession, other := loginOperator(t, db, "other")
 	starter := newStarter(t, db)
 	regular := newProject(t, db, "other")
 	for _, id := range []string{regular.ID, "unknown", "starter", ""} {
@@ -213,14 +289,14 @@ func TestAdoptStarterAcceptsOnlyTheReservedUnassignedProject(t *testing.T) {
 			t.Fatalf("AdoptStarter(%q) error = %v", id, err)
 		}
 	}
-	assertProjects(t, service, owner.Principal())
+	assertProjects(t, service, ownerSession)
 
 	adopted, err := service.AdoptStarter(ctx, owner, starter.ID)
 	if err != nil || adopted != starter {
 		t.Fatalf("AdoptStarter(reserved) = %+v, %v", adopted, err)
 	}
-	assertProjects(t, service, owner.Principal(), starter.ID)
-	assertProjects(t, service, other.Principal())
+	assertProjects(t, service, ownerSession, starter.ID)
+	assertProjects(t, service, otherSession)
 	assertProjectSeed(t, db, starter.ID, owner.Principal())
 	assertProjectAudit(t, db, "project.adopt", starter.ID, owner.Principal().ID(), requestID)
 	if _, err := service.AdoptStarter(ctx, other, starter.ID); !errors.Is(err, admin.ErrStarterUnavailable) {
@@ -450,18 +526,18 @@ func assertProjectSeed(t *testing.T, db *sql.DB, projectID string, owner identit
 	assertCount(t, db, 1, "SELECT count(*) FROM policies WHERE project_id = ? AND resource_type = 'collection' AND action = 'collection.create' AND effect = 'allow' AND resource_id IS NULL AND version = 1", projectID)
 }
 
-func assertProjects(t *testing.T, service *admin.Service, principal identity.Principal, want ...string) {
+func assertProjects(t *testing.T, service *admin.Service, authenticated auth.AuthenticatedPrincipal, want ...string) {
 	t.Helper()
 	var ids []string
-	got, err := service.ListProjects(t.Context(), principal)
+	got, err := service.ListProjects(t.Context(), authenticated, projects.PagePosition{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, project := range got {
+	for _, project := range got.Items {
 		ids = append(ids, project.ID)
 	}
 	if !slices.Equal(ids, want) {
-		t.Fatalf("ListProjects(%v, %q) = %v, want %v", principal.Type(), principal.ID(), ids, want)
+		t.Fatalf("ListProjects(%v, %q) = %v, want %v", authenticated.Principal().Type(), authenticated.Principal().ID(), ids, want)
 	}
 }
 

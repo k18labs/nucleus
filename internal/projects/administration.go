@@ -5,15 +5,21 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/k18labs/nucleus/internal/identity"
 )
 
-const starterSlug = "starter"
+const (
+	starterSlug      = "starter"
+	DefaultListLimit = 50
+	MaxListLimit     = 200
+)
 
 var (
 	ErrSlugExists     = errors.New("project slug already exists or is reserved")
 	ErrInvalidProject = errors.New("invalid project")
+	ErrInvalidPage    = errors.New("invalid project page")
 )
 
 // CreateTx creates project metadata inside the caller's transaction.
@@ -67,19 +73,38 @@ func ClaimStarterTx(ctx context.Context, tx *sql.Tx, projectID string) (Project,
 	return scanProject(tx.QueryRowContext(ctx, `SELECT id, name, slug, status, created_at FROM projects WHERE id = ?`, claimedID))
 }
 
-func (r *sqliteRepository) ListForPrincipal(ctx context.Context, principal identity.Principal, limit int) ([]Project, error) {
-	if !principal.Valid() {
-		return nil, fmt.Errorf("list project memberships: invalid principal")
+// ListForPrincipal returns a page of explicit memberships. For a user,
+// projectID is the project of the authenticated session.
+func (r *sqliteRepository) ListForPrincipal(ctx context.Context, principal identity.Principal, projectID string, after PagePosition, limit int) (Page, error) {
+	if !principal.Valid() || (principal.Type() == identity.PrincipalUser) != (projectID != "") {
+		return Page{}, fmt.Errorf("list project memberships: invalid principal or session project")
 	}
-	// User IDs are project-local. Fail closed if an ID without a project
-	// context could identify more than one user, including disabled users.
-	return r.list(ctx, limit, `SELECT p.id, p.name, p.slug, p.status, p.created_at
-		FROM (SELECT DISTINCT project_id FROM memberships WHERE principal_type = ?1 AND principal_id = ?2) AS m
+	if limit < 0 || after.CreatedAt.IsZero() != (after.ID == "") {
+		return Page{}, ErrInvalidPage
+	}
+	if limit == 0 {
+		limit = DefaultListLimit
+	}
+	limit = min(limit, MaxListLimit)
+	items, err := r.list(ctx, `SELECT p.id, p.name, p.slug, p.status, p.created_at
+		FROM (SELECT DISTINCT project_id FROM memberships
+			WHERE principal_type = ?1 AND principal_id = ?2 AND (?3 = '' OR project_id = ?3)) AS m
 		JOIN projects AS p ON p.id = m.project_id
-		WHERE (?1 = 'operator' AND EXISTS (SELECT 1 FROM operators WHERE id = ?2 AND status = 'active'))
-		   OR (?1 = 'user' AND EXISTS (
-			   SELECT 1 FROM users AS u WHERE u.project_id = p.id AND u.id = ?2 AND u.status = 'active'
-			     AND NOT EXISTS (SELECT 1 FROM users AS other WHERE other.id = u.id AND other.project_id <> u.project_id)
-		   ))
-		ORDER BY p.created_at, p.id LIMIT ?3`, principal.Type(), principal.ID())
+		WHERE (
+			(?3 = '' AND EXISTS (SELECT 1 FROM operators WHERE id = ?2 AND status = 'active'))
+			OR (?3 <> '' AND EXISTS (
+				SELECT 1 FROM users WHERE project_id = ?3 AND id = ?2 AND status = 'active' AND verified_at IS NOT NULL
+			))
+		)
+		AND (?4 = '' OR (p.created_at, p.id) > (?5, ?4))
+		ORDER BY p.created_at, p.id LIMIT ?6`,
+		principal.Type(), principal.ID(), projectID, after.ID, after.CreatedAt.UTC().Format(time.RFC3339Nano), limit+1)
+	if err != nil {
+		return Page{}, err
+	}
+	if len(items) <= limit {
+		return Page{Items: items}, nil
+	}
+	last := items[limit-1]
+	return Page{Items: items[:limit], Next: &PagePosition{CreatedAt: last.CreatedAt, ID: last.ID}}, nil
 }

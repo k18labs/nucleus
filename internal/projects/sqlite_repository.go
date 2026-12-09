@@ -73,17 +73,17 @@ func (r *sqliteRepository) Get(ctx context.Context, id string) (Project, error) 
 }
 
 func (r *sqliteRepository) List(ctx context.Context, limit int) ([]Project, error) {
-	return r.list(ctx, limit, `SELECT id, name, slug, status, created_at FROM projects ORDER BY created_at, id LIMIT ?`)
-}
-
-func (r *sqliteRepository) list(ctx context.Context, limit int, query string, args ...any) ([]Project, error) {
 	if limit < 1 || limit > maxListLimit {
 		return nil, fmt.Errorf("list projects: limit must be between 1 and %d", maxListLimit)
 	}
+	return r.list(ctx, `SELECT id, name, slug, status, created_at FROM projects ORDER BY created_at, id LIMIT ?`, limit)
+}
+
+func (r *sqliteRepository) list(ctx context.Context, query string, args ...any) ([]Project, error) {
 	if r.db == nil {
 		return nil, fmt.Errorf("list projects: database is nil")
 	}
-	rows, err := r.db.QueryContext(ctx, query, append(args, limit)...)
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list projects: %w", err)
 	}

@@ -14,3 +14,15 @@ type Project struct {
 	Status    Status
 	CreatedAt time.Time
 }
+
+// PagePosition is an internal keyset position for the transport to encode in a cursor.
+type PagePosition struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+// Page contains a bounded project list and its continuation, if more projects exist.
+type Page struct {
+	Items []Project
+	Next  *PagePosition
+}
