@@ -356,6 +356,14 @@ func (r *sqliteRepository) UpdateRecord(ctx context.Context, scope identity.Proj
 }
 
 func (r *sqliteRepository) DeleteRecord(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string, expectedVersion int64) error {
+	return r.deleteRecord(ctx, scope, collectionID, recordID, expectedVersion, nil)
+}
+
+func (r *sqliteRepository) DeleteRecordWithSnapshot(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string, expectedVersion int64, snapshot map[string]json.RawMessage) error {
+	return r.deleteRecord(ctx, scope, collectionID, recordID, expectedVersion, snapshot)
+}
+
+func (r *sqliteRepository) deleteRecord(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string, expectedVersion int64, snapshot map[string]json.RawMessage) error {
 	if err := r.checkScope(scope); err != nil {
 		return err
 	}
@@ -367,6 +375,21 @@ func (r *sqliteRepository) DeleteRecord(ctx context.Context, scope identity.Proj
 		return fmt.Errorf("begin record deletion: %w", err)
 	}
 	defer tx.Rollback()
+	_, err = scanRecord(tx.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM records WHERE project_id=? AND collection_id=? AND id=? AND version=?`, scope.ProjectID(), collectionID, recordID, expectedVersion))
+	if errors.Is(err, sql.ErrNoRows) {
+		return missingRecordMutation(ctx, tx, scope, collectionID, recordID)
+	}
+	if err != nil {
+		return fmt.Errorf("read record for deletion authorization tombstone: %w", err)
+	}
+	dataToStore := map[string]json.RawMessage{}
+	if snapshot != nil {
+		dataToStore = snapshot
+	}
+	deletedData, err := json.Marshal(dataToStore)
+	if err != nil {
+		return fmt.Errorf("encode deleted record authorization data: %w", err)
+	}
 
 	result, err := tx.ExecContext(ctx, `DELETE FROM records
 		WHERE project_id = ? AND collection_id = ? AND id = ? AND version = ?`, scope.ProjectID(), collectionID, recordID, expectedVersion)
@@ -383,6 +406,9 @@ func (r *sqliteRepository) DeleteRecord(ctx context.Context, scope identity.Proj
 	if deleted == 0 {
 		return missingRecordMutation(ctx, tx, scope, collectionID, recordID)
 	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO record_tombstones(project_id,collection_id,record_id,record_version,data_json,deleted_at) VALUES(?,?,?,?,?,?)`, scope.ProjectID(), collectionID, recordID, expectedVersion, string(deletedData), sqliteTimestamp(time.Now())); err != nil {
+		return fmt.Errorf("store deleted record authorization snapshot: %w", err)
+	}
 	if err := outbox.AppendRecordTx(ctx, tx, scope, collectionID, recordID, outbox.EventRecordDeleted, expectedVersion); err != nil {
 		return fmt.Errorf("append record deletion event: %w", err)
 	}
@@ -390,6 +416,32 @@ func (r *sqliteRepository) DeleteRecord(ctx context.Context, scope identity.Proj
 		return fmt.Errorf("commit record deletion: %w", err)
 	}
 	return nil
+}
+
+func (r *sqliteRepository) GetDeletedRecord(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string) (Record, error) {
+	if err := r.checkScope(scope); err != nil {
+		return Record{}, err
+	}
+	var raw, deletedAt string
+	record := Record{ProjectID: scope.ProjectID(), CollectionID: collectionID, ID: recordID}
+	if err := r.db.QueryRowContext(ctx, `SELECT data_json,record_version,deleted_at FROM record_tombstones WHERE project_id=? AND collection_id=? AND record_id=?`, scope.ProjectID(), collectionID, recordID).Scan(&raw, &record.Version, &deletedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Record{}, ErrNotFound
+		}
+		return Record{}, fmt.Errorf("read deleted record authorization snapshot: %w", err)
+	}
+	if err := json.Unmarshal([]byte(raw), &record.Data); err != nil {
+		return Record{}, fmt.Errorf("decode deleted record authorization snapshot: %w", err)
+	}
+	if record.Data == nil {
+		return Record{}, fmt.Errorf("invalid deleted record authorization snapshot")
+	}
+	updatedAt, err := time.Parse(sqliteTimestampLayout, deletedAt)
+	if err != nil {
+		return Record{}, fmt.Errorf("decode deleted record timestamp: %w", err)
+	}
+	record.UpdatedAt = updatedAt
+	return record, nil
 }
 
 func insertRecordReferences(ctx context.Context, tx *sql.Tx, record Record, schema CollectionSchema, normalized map[string]json.RawMessage) error {

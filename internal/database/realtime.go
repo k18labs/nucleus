@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -16,20 +17,20 @@ func (s *Service) AuthorizeRecordEvent(ctx context.Context, scope identity.Proje
 		return false, ErrDenied
 	}
 	if eventType == "record.deleted" {
-		if filter != nil {
+		reader, ok := s.records.(interface {
+			GetDeletedRecord(context.Context, identity.ProjectScope, string, string) (Record, error)
+		})
+		if !ok {
 			return false, nil
 		}
-		op, _, err := s.recordOperation(ctx, scope, collectionID, "record.read", resourceSelector{id: recordID})
-		if errors.Is(err, ErrDenied) {
-			return s.classifyRealtimeRecordDenial(ctx, scope, collectionID)
-		}
+		record, err := reader.GetDeletedRecord(ctx, scope, collectionID, recordID)
 		if errors.Is(err, ErrNotFound) {
 			return false, nil
 		}
 		if err != nil {
 			return false, err
 		}
-		return op.allowed(recordID, nil)
+		return s.authorizeDeletedRecord(ctx, scope, collectionID, recordID, record.Data, filter)
 	}
 	if eventType != "record.created" && eventType != "record.updated" {
 		return false, ErrInvalid
@@ -65,6 +66,56 @@ func (s *Service) AuthorizeRecordEvent(ctx context.Context, scope identity.Proje
 	}
 	if err != nil {
 		return false, fmt.Errorf("%w: evaluate realtime filter: %w", ErrUnavailable, err)
+	}
+	return matches, nil
+}
+
+// AuthorizeRecordDeleteSnapshot evaluates a deleted event from the minimal
+// policy-field snapshot captured in the same transaction as the outbox row.
+func (s *Service) AuthorizeRecordDeleteSnapshot(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string, raw json.RawMessage, filter *policy.Expression) (bool, error) {
+	if len(raw) == 0 {
+		return s.AuthorizeRecordEvent(ctx, scope, collectionID, recordID, "record.deleted", filter)
+	}
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return false, fmt.Errorf("%w: decode deleted event authorization fields: %v", ErrUnavailable, err)
+	}
+	return s.authorizeDeletedRecord(ctx, scope, collectionID, recordID, data, filter)
+}
+
+func (s *Service) authorizeDeletedRecord(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string, data map[string]json.RawMessage, filter *policy.Expression) (bool, error) {
+	op, _, err := s.recordOperation(ctx, scope, collectionID, "record.read", resourceSelector{id: recordID})
+	if errors.Is(err, ErrDenied) {
+		return s.classifyRealtimeRecordDenial(ctx, scope, collectionID)
+	}
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	allowed, err := op.allowed(recordID, data)
+	if err != nil || !allowed || filter == nil {
+		return allowed, err
+	}
+	collection, err := s.records.GetCollection(ctx, scope, collectionID)
+	if err != nil {
+		return false, err
+	}
+	fields := recordFields(collection.Schema)
+	if err := policy.Validate(*filter, fields); err != nil {
+		return false, ErrDenied
+	}
+	values := make(map[string]policy.Value)
+	if err := collectValues(*filter, fields, data, values); err != nil {
+		return false, ErrDenied
+	}
+	matches, err := policy.Evaluate(*filter, fields, values)
+	if errors.Is(err, policy.ErrMissingValue) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("%w: evaluate deleted record filter: %w", ErrUnavailable, err)
 	}
 	return matches, nil
 }

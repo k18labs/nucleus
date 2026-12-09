@@ -59,7 +59,6 @@ type authHub interface {
 }
 type Hub struct {
 	mu            sync.Mutex
-	retentionMu   sync.RWMutex
 	auth          authHub
 	db            *database.Service
 	events        outbox.Repository
@@ -213,52 +212,74 @@ func (c *Connection) SubscribeCursorRequest(ctx context.Context, id, collection 
 	}
 	after := int64(0)
 	watermark := Message{Type: "subscribed", SubscriptionID: id}
+	resolveLatest := func() (cursorAuthorization, error) {
+		if !hasLatest {
+			return cursorAuthorization{}, nil
+		}
+		resolved, resolveErr := c.hub.events.ResolveCursor(ctx, scope, latestEventID)
+		if errors.Is(resolveErr, outbox.ErrNotFound) {
+			return cursorAuthorization{}, nil
+		}
+		if resolveErr != nil {
+			return cursorAuthorization{}, resolveErr
+		}
+		return c.hub.authorizeResolvedCursor(ctx, scope, collection, filter, latestEventID, latestSequence, resolved)
+	}
+	resyncAtLatest := func() error {
+		watermark.Type = "resync_required"
+		after = latestSequence
+		result, resolveErr := resolveLatest()
+		if resolveErr != nil {
+			return resolveErr
+		}
+		if result.allowed && result.eventBearing {
+			watermark.EventID, watermark.Sequence = latestEventID, latestSequence
+		}
+		return nil
+	}
 	if cursor != nil {
 		if *cursor == "" {
 			if prunedThrough > 0 {
-				watermark.Type = "resync_required"
-				after = latestSequence
-				if hasLatest {
-					if allowed, checkErr := c.hub.authorizeEventCursor(ctx, scope, collection, filter, latestEventID, latestSequence); checkErr != nil {
-						return checkErr
-					} else if allowed {
-						watermark.EventID, watermark.Sequence = latestEventID, latestSequence
-					}
+				if err := resyncAtLatest(); err != nil {
+					return err
 				}
 			}
 		} else {
-			seq, e := c.hub.events.FindSequence(ctx, scope, *cursor)
-			if e == nil && seq >= prunedThrough {
-				after = seq
-				if allowed, checkErr := c.hub.authorizeEventCursor(ctx, scope, collection, filter, *cursor, seq); checkErr != nil {
-					return checkErr
-				} else if allowed {
-					watermark.EventID, watermark.Sequence = *cursor, seq
-				} else {
-					watermark.Type = "resync_required"
-					after = latestSequence
+			resolved, resolveErr := c.hub.events.ResolveCursor(ctx, scope, *cursor)
+			if errors.Is(resolveErr, outbox.ErrNotFound) || (resolveErr == nil && resolved.Sequence < prunedThrough) {
+				if err := resyncAtLatest(); err != nil {
+					return err
 				}
-			} else if errors.Is(e, outbox.ErrNotFound) || e == nil {
-				watermark = Message{Type: "resync_required", SubscriptionID: id}
-				after = latestSequence
-				if hasLatest {
-					if allowed, checkErr := c.hub.authorizeEventCursor(ctx, scope, collection, filter, latestEventID, latestSequence); checkErr != nil {
-						return checkErr
-					} else if allowed {
-						watermark.EventID, watermark.Sequence = latestEventID, latestSequence
+			} else if resolveErr != nil {
+				return resolveErr
+			} else {
+				result, authErr := c.hub.authorizeResolvedCursor(ctx, scope, collection, filter, *cursor, resolved.Sequence, resolved)
+				if authErr != nil {
+					return authErr
+				}
+				if !result.allowed {
+					if err := resyncAtLatest(); err != nil {
+						return err
+					}
+				} else {
+					after = resolved.Sequence
+					if result.eventBearing {
+						watermark.EventID, watermark.Sequence = *cursor, resolved.Sequence
+					} else if resolved.Kind != outbox.CursorWatermarkAlias || (resolved.EventType == outbox.EventRecordDeleted && filter != nil) {
+						watermark.Type = "resync_required"
 					}
 				}
-			} else {
-				return e
 			}
 		}
 	} else if hasLatest {
 		after = latestSequence
-		if allowed, checkErr := c.hub.authorizeEventCursor(ctx, scope, collection, filter, latestEventID, latestSequence); checkErr != nil {
-			return checkErr
-		} else if allowed {
+		result, resolveErr := resolveLatest()
+		if resolveErr != nil {
+			return resolveErr
+		}
+		if result.allowed && result.eventBearing {
 			watermark.EventID, watermark.Sequence = latestEventID, latestSequence
-		} else if cursor, resolveErr := c.hub.events.ResolveCursor(ctx, scope, latestEventID); resolveErr == nil && cursor.Kind == outbox.CursorWatermarkAlias && cursor.CollectionID == "" {
+		} else if result.allowed || prunedThrough > 0 {
 			watermark.Type = "resync_required"
 		}
 	}
@@ -312,64 +333,82 @@ func (c *Connection) SubscribeCursorRequest(ctx context.Context, id, collection 
 // authorizeEventCursor verifies that an event cursor belongs to this
 // subscription's collection and that the current principal may see its row.
 func (h *Hub) authorizeEventCursor(ctx context.Context, scope identity.ProjectScope, collectionID string, filter *policy.Expression, eventID string, sequence int64) (bool, error) {
+	result, err := h.authorizeEventCursorDetails(ctx, scope, collectionID, filter, eventID, sequence)
+	return result.allowed && result.eventBearing, err
+}
+
+type cursorAuthorization struct{ allowed, eventBearing bool }
+
+func (h *Hub) authorizeEventCursorDetails(ctx context.Context, scope identity.ProjectScope, collectionID string, filter *policy.Expression, eventID string, sequence int64) (cursorAuthorization, error) {
 	if eventID == "" || sequence < 1 {
-		return false, nil
+		return cursorAuthorization{}, nil
 	}
 	cursor, err := h.events.ResolveCursor(ctx, scope, eventID)
 	if errors.Is(err, outbox.ErrNotFound) {
-		return false, nil
+		return cursorAuthorization{}, nil
 	}
 	if err != nil {
-		return false, err
+		return cursorAuthorization{}, err
 	}
+	return h.authorizeResolvedCursor(ctx, scope, collectionID, filter, eventID, sequence, cursor)
+}
+
+func (h *Hub) authorizeResolvedCursor(ctx context.Context, scope identity.ProjectScope, collectionID string, filter *policy.Expression, eventID string, sequence int64, cursor outbox.CursorResolution) (cursorAuthorization, error) {
 	if cursor.Sequence != sequence {
-		return false, nil
+		return cursorAuthorization{}, nil
 	}
 	if cursor.Kind == outbox.CursorWatermarkAlias {
 		if cursor.CollectionID == collectionID && cursor.ResourceID != "" && cursor.EventType != "" {
-			rowFilter := filter
-			if cursor.EventType == outbox.EventRecordDeleted {
-				rowFilter = nil
-			}
-			allowed, err := h.db.AuthorizeRecordEvent(ctx, scope, collectionID, cursor.ResourceID, string(cursor.EventType), rowFilter)
+			allowed, err := h.db.AuthorizeRecordEvent(ctx, scope, collectionID, cursor.ResourceID, string(cursor.EventType), filter)
 			if errors.Is(err, database.ErrDenied) || errors.Is(err, database.ErrNotFound) {
-				return false, nil
+				allowed = false
+			} else if err != nil {
+				return cursorAuthorization{}, err
 			}
-			if err != nil {
-				return false, err
+			if !allowed {
+				if authErr := h.db.AuthorizeCollectionResync(ctx, scope, collectionID); authErr != nil {
+					if errors.Is(authErr, database.ErrDenied) || errors.Is(authErr, database.ErrNotFound) {
+						return cursorAuthorization{}, nil
+					}
+					return cursorAuthorization{}, authErr
+				}
+				return cursorAuthorization{allowed: true}, nil
 			}
-			return allowed, nil
+			return cursorAuthorization{allowed: true, eventBearing: !(cursor.EventType == outbox.EventRecordDeleted && filter != nil)}, nil
 		}
 		if cursor.CollectionID != "" {
-			return false, nil
+			return cursorAuthorization{}, nil
 		}
 		if err := h.db.AuthorizeCollectionResync(ctx, scope, collectionID); err != nil {
 			if errors.Is(err, database.ErrDenied) || errors.Is(err, database.ErrNotFound) {
-				return false, nil
+				return cursorAuthorization{}, nil
 			}
-			return false, err
+			return cursorAuthorization{}, err
 		}
-		return false, nil
+		return cursorAuthorization{allowed: true}, nil
 	}
 	events, err := h.events.ListAfter(ctx, scope, sequence-1, 1)
 	if err != nil {
-		return false, err
+		return cursorAuthorization{}, err
 	}
 	if len(events) != 1 || events[0].Sequence != sequence || events[0].EventID != eventID || events[0].CollectionID != collectionID {
-		return false, nil
+		return cursorAuthorization{}, nil
 	}
-	rowFilter := filter
-	if events[0].Type == outbox.EventRecordDeleted {
-		rowFilter = nil
-	}
-	allowed, err := h.db.AuthorizeRecordEvent(ctx, scope, events[0].CollectionID, events[0].ResourceID, string(events[0].Type), rowFilter)
+	allowed, err := h.authorizeOutboxEvent(ctx, scope, events[0], filter)
 	if errors.Is(err, database.ErrDenied) || errors.Is(err, database.ErrNotFound) {
-		return false, nil
+		return cursorAuthorization{}, nil
 	}
 	if err != nil {
-		return false, err
+		return cursorAuthorization{}, err
 	}
-	return allowed, nil
+	return cursorAuthorization{allowed: allowed, eventBearing: allowed && !(events[0].Type == outbox.EventRecordDeleted && filter != nil)}, nil
+}
+
+func (h *Hub) authorizeOutboxEvent(ctx context.Context, scope identity.ProjectScope, event outbox.Event, filter *policy.Expression) (bool, error) {
+	if event.Type == outbox.EventRecordDeleted {
+		return h.db.AuthorizeRecordDeleteSnapshot(ctx, scope, event.CollectionID, event.ResourceID, event.DeleteSnapshot, filter)
+	}
+	return h.db.AuthorizeRecordEvent(ctx, scope, event.CollectionID, event.ResourceID, string(event.Type), filter)
 }
 
 func (c *Connection) Unsubscribe(id string) error {
@@ -542,8 +581,6 @@ func (h *Hub) Run(ctx context.Context) error {
 	}
 }
 func (h *Hub) poll(ctx context.Context) error {
-	h.retentionMu.RLock()
-	defer h.retentionMu.RUnlock()
 	h.mu.Lock()
 	conns := make([]*Connection, 0, len(h.conns))
 	for c := range h.conns {
@@ -569,11 +606,35 @@ func (h *Hub) poll(ctx context.Context) error {
 			continue
 		}
 		blockedReplay := make(map[*subscription]bool)
-		prunedThrough, err := h.events.PrunedThrough(ctx, serviceScope)
-		if err != nil {
-			continue
+		type replayPage struct {
+			floor  int64
+			after  int64
+			events []outbox.Event
 		}
-		if prunedThrough > 0 {
+		pages := make(map[*subscription]replayPage, len(targets))
+		for _, t := range targets {
+			c, s := t.conn, t.sub
+			c.mu.Lock()
+			live, after := c.subs[s.id] == s && !c.closed, s.after
+			c.mu.Unlock()
+			if !live {
+				continue
+			}
+			floor, events, pageErr := h.events.ReadReplayPage(ctx, serviceScope, after, h.cfg.ReplayPageSize)
+			if pageErr != nil {
+				blockedReplay[s] = true
+				continue
+			}
+			pages[s] = replayPage{floor: floor, after: after, events: events}
+		}
+		hasGap := false
+		for _, t := range targets {
+			if page, ok := pages[t.sub]; ok && page.floor > page.after {
+				hasGap = true
+				break
+			}
+		}
+		if hasGap {
 			watermarkID, watermarkSequence, hasWatermark, err := h.events.Watermark(ctx, serviceScope)
 			if err != nil {
 				continue
@@ -581,7 +642,8 @@ func (h *Hub) poll(ctx context.Context) error {
 			for _, t := range targets {
 				c, s := t.conn, t.sub
 				c.mu.Lock()
-				needsResync := !c.closed && c.subs[s.id] == s && s.after < prunedThrough
+				page, pageOK := pages[s]
+				needsResync := pageOK && !c.closed && c.subs[s.id] == s && s.after < page.floor
 				c.mu.Unlock()
 				if !needsResync {
 					continue
@@ -599,12 +661,12 @@ func (h *Hub) poll(ctx context.Context) error {
 				if hasWatermark {
 					cursor, lookupErr := h.events.ResolveCursor(ctx, currentScope, watermarkID)
 					if lookupErr == nil {
-						allowed, authErr := h.authorizeEventCursor(ctx, currentScope, s.collection, s.filter, watermarkID, cursor.Sequence)
+						result, authErr := h.authorizeResolvedCursor(ctx, currentScope, s.collection, s.filter, watermarkID, cursor.Sequence, cursor)
 						if authErr != nil {
 							blockedReplay[s] = true
 							continue
 						}
-						if allowed && cursor.Sequence == watermarkSequence {
+						if result.allowed && result.eventBearing && cursor.Sequence == watermarkSequence {
 							m.EventID, m.Sequence = watermarkID, watermarkSequence
 						}
 					} else if !errors.Is(lookupErr, outbox.ErrNotFound) {
@@ -644,20 +706,10 @@ func (h *Hub) poll(ctx context.Context) error {
 		}
 		items := make([]replayItem, 0)
 		for _, t := range targets {
-			c, s := t.conn, t.sub
-			c.mu.Lock()
-			live := c.subs[s.id] == s && !c.closed
-			after := s.after
-			c.mu.Unlock()
-			if !live {
-				continue
-			}
-			events, err := h.events.ListAfter(ctx, serviceScope, after, h.cfg.ReplayPageSize)
-			if err != nil {
-				continue
-			}
-			for _, ev := range events {
-				items = append(items, replayItem{target: t, event: ev})
+			if page, ok := pages[t.sub]; ok {
+				for _, ev := range page.events {
+					items = append(items, replayItem{target: t, event: ev})
+				}
 			}
 		}
 		sort.SliceStable(items, func(i, j int) bool { return items[i].event.Sequence < items[j].event.Sequence })
@@ -712,7 +764,7 @@ func (h *Hub) dispatchSubscriptionEvent(ctx context.Context, c *Connection, s *s
 		if ev.Type == outbox.EventRecordDeleted && s.filter != nil {
 			// The old row cannot be tested against the filter. Authorize its actual
 			// resource, then send only a collection-authorized, eventless snapshot cue.
-			allowed, err := h.db.AuthorizeRecordEvent(ctx, scope, ev.CollectionID, ev.ResourceID, string(ev.Type), nil)
+			allowed, err := h.authorizeOutboxEvent(ctx, scope, ev, s.filter)
 			if errors.Is(err, database.ErrDenied) {
 				h.stopSubscription(c, s, ev)
 				return false
@@ -737,7 +789,7 @@ func (h *Hub) dispatchSubscriptionEvent(ctx context.Context, c *Connection, s *s
 				return false
 			}
 		} else {
-			allowed, err := h.db.AuthorizeRecordEvent(ctx, scope, ev.CollectionID, ev.ResourceID, string(ev.Type), s.filter)
+			allowed, err := h.authorizeOutboxEvent(ctx, scope, ev, s.filter)
 			if errors.Is(err, database.ErrDenied) {
 				h.stopSubscription(c, s, ev)
 				return false
@@ -877,6 +929,7 @@ func (c *Connection) WriteMessageIfCurrent(m Message, write func() error) (bool,
 func (c *Connection) WriteMessageIfCurrentContext(ctx context.Context, m Message, write func() error) (bool, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	queuedMessage := m
 	c.mu.Lock()
 	valid := false
 	overflowMarker := false
@@ -921,25 +974,13 @@ func (c *Connection) WriteMessageIfCurrentContext(ctx context.Context, m Message
 		if err == nil && sub == nil {
 			err = database.ErrDenied
 		}
-		if err == nil && m.EventID == "" {
-			if m.Sequence != 0 {
-				err = outbox.ErrInvalid
-			} else {
-				err = c.hub.db.AuthorizeCollectionResync(ctx, scope, sub.collection)
-			}
-		} else if err == nil {
-			if m.Sequence <= 0 {
-				err = outbox.ErrInvalid
-			} else {
-				var allowed bool
-				allowed, err = c.hub.authorizeEventCursor(ctx, scope, sub.collection, sub.filter, m.EventID, m.Sequence)
-				if err == nil && !allowed {
-					err = database.ErrDenied
-				}
-			}
+		if err == nil {
+			m, err = c.hub.authorizeQueuedMarker(ctx, scope, sub, m)
 		}
 		if err != nil {
-			c.hub.dropAsync(c)
+			if errors.Is(err, database.ErrDenied) || errors.Is(err, database.ErrNotFound) {
+				c.hub.dropAsync(c)
+			}
 			return false, nil
 		}
 		if c.beforeAdmission != nil {
@@ -947,7 +988,7 @@ func (c *Connection) WriteMessageIfCurrentContext(ctx context.Context, m Message
 		}
 		c.mu.Lock()
 		valid = c.closed && c.closeReason == closeReasonOverflow
-		if _, ok := c.overflowFrames[m]; !ok {
+		if _, ok := c.overflowFrames[queuedMessage]; !ok {
 			valid = false
 		}
 		if valid {
@@ -960,22 +1001,19 @@ func (c *Connection) WriteMessageIfCurrentContext(ctx context.Context, m Message
 		}
 	} else if ordinaryMarker {
 		scope, err := c.hub.currentScope(ctx, id)
-		if err == nil && m.EventID == "" {
-			if m.Sequence != 0 {
-				err = outbox.ErrInvalid
-			} else {
-				err = c.hub.db.AuthorizeCollectionResync(ctx, scope, sub.collection)
-			}
-		} else if err == nil {
-			var allowed bool
-			allowed, err = c.hub.authorizeEventCursor(ctx, scope, sub.collection, sub.filter, m.EventID, m.Sequence)
-			if err == nil && !allowed {
-				err = database.ErrDenied
-			}
-		}
-		if err != nil {
+		if errors.Is(err, ErrInvalidTicket) {
 			c.hub.dropAsync(c)
 			return false, nil
+		}
+		if err == nil {
+			m, err = c.hub.authorizeQueuedMarker(ctx, scope, sub, m)
+		}
+		if err != nil {
+			if errors.Is(err, database.ErrDenied) || errors.Is(err, database.ErrNotFound) {
+				c.hub.stopSubscription(c, sub, outbox.Event{})
+				return false, nil
+			}
+			return false, err
 		}
 		c.mu.Lock()
 		valid = !c.closed && c.subs[m.SubscriptionID] == sub && sub.generation == m.Generation && sub.requestID == m.RequestID
@@ -998,10 +1036,37 @@ func (c *Connection) WriteMessageIfCurrentContext(ctx context.Context, m Message
 		c.admittedFrame = nil
 	}
 	if err == nil && overflowMarker {
-		delete(c.overflowFrames, m)
+		delete(c.overflowFrames, queuedMessage)
 	}
 	c.mu.Unlock()
 	return true, err
+}
+
+func (h *Hub) authorizeQueuedMarker(ctx context.Context, scope identity.ProjectScope, sub *subscription, m Message) (Message, error) {
+	if sub == nil {
+		return Message{}, database.ErrDenied
+	}
+	if m.EventID == "" {
+		if m.Sequence != 0 {
+			return Message{}, outbox.ErrInvalid
+		}
+		return m, h.db.AuthorizeCollectionResync(ctx, scope, sub.collection)
+	}
+	result, err := h.authorizeEventCursorDetails(ctx, scope, sub.collection, sub.filter, m.EventID, m.Sequence)
+	if err != nil && !errors.Is(err, database.ErrDenied) && !errors.Is(err, database.ErrNotFound) {
+		if collectionErr := h.db.AuthorizeCollectionResync(ctx, scope, sub.collection); collectionErr != nil {
+			return Message{}, collectionErr
+		}
+	}
+	if err == nil && result.allowed && result.eventBearing {
+		return m, nil
+	}
+	if err := h.db.AuthorizeCollectionResync(ctx, scope, sub.collection); err != nil {
+		return Message{}, err
+	}
+	m.Type = "resync_required"
+	m.EventID, m.Sequence, m.CollectionID, m.ResourceID, m.Version = "", 0, "", "", 0
+	return m, nil
 }
 func (h *Hub) stopSubscription(c *Connection, s *subscription, ev outbox.Event) {
 	c.mu.Lock()
@@ -1136,8 +1201,6 @@ func (h *Hub) prune(ctx context.Context) error {
 }
 
 func (h *Hub) pruneStep(ctx context.Context) (bool, error) {
-	h.retentionMu.Lock()
-	defer h.retentionMu.Unlock()
 	h.mu.Lock()
 	after := h.pruneAfter
 	h.mu.Unlock()

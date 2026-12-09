@@ -251,7 +251,37 @@ func (s *Service) DeleteRecord(ctx context.Context, scope identity.ProjectScope,
 	if err := checkVersion(expectedVersion, current.Version); err != nil {
 		return err
 	}
+	if writer, ok := s.records.(interface {
+		DeleteRecordWithSnapshot(context.Context, identity.ProjectScope, string, string, int64, map[string]json.RawMessage) error
+	}); ok {
+		rules, err := s.policies.ListRules(ctx, scope, "record", "record.read", collectionID)
+		if err != nil {
+			return fmt.Errorf("%w: load read policy for delete snapshot: %w", ErrUnavailable, err)
+		}
+		needed := make(map[string]struct{})
+		for _, rule := range rules {
+			collectPolicyRecordFields(rule.Condition, needed)
+		}
+		minimal := make(map[string]json.RawMessage, len(needed))
+		for field := range needed {
+			if value, ok := current.Data[field]; ok {
+				minimal[field] = append(json.RawMessage(nil), value...)
+			}
+		}
+		return writer.DeleteRecordWithSnapshot(ctx, scope, collectionID, recordID, expectedVersion, minimal)
+	}
 	return s.records.DeleteRecord(ctx, scope, collectionID, recordID, expectedVersion)
+}
+
+func collectPolicyRecordFields(expr policy.Expression, fields map[string]struct{}) {
+	for _, operand := range []string{expr.Field, expr.CompareField} {
+		if strings.HasPrefix(operand, "record.") {
+			fields[strings.TrimPrefix(operand, "record.")] = struct{}{}
+		}
+	}
+	for _, child := range expr.Children {
+		collectPolicyRecordFields(child, fields)
+	}
 }
 
 // Verify that the mutation predicate names the exact row version authorized

@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -22,8 +23,9 @@ func (r *sqliteRepository) ListAfter(ctx context.Context, scope identity.Project
 	if afterSequence < 0 || limit < 1 || limit > MaxPageSize {
 		return nil, ErrInvalid
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT project_id, sequence, event_id, event_type, collection_id, resource_id, record_version, created_at
-		FROM outbox WHERE project_id=? AND sequence>? ORDER BY sequence LIMIT ?`, scope.ProjectID(), afterSequence, limit)
+	rows, err := r.db.QueryContext(ctx, `SELECT event.project_id, event.sequence, event.event_id, event.event_type, event.collection_id, event.resource_id, event.record_version, event.created_at,
+		(SELECT data_json FROM record_tombstones WHERE project_id=event.project_id AND collection_id=event.collection_id AND record_id=event.resource_id AND event.event_type='record.deleted')
+		FROM outbox AS event WHERE event.project_id=? AND event.sequence>? ORDER BY event.sequence LIMIT ?`, scope.ProjectID(), afterSequence, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list project outbox events: %w", err)
 	}
@@ -40,6 +42,55 @@ func (r *sqliteRepository) ListAfter(ctx context.Context, scope identity.Project
 		return nil, fmt.Errorf("read project outbox events: %w", err)
 	}
 	return events, nil
+}
+
+// ReadReplayPage reads the coverage floor and page from one SQLite snapshot.
+// The transaction ends before callers authorize or enqueue any event.
+func (r *sqliteRepository) ReadReplayPage(ctx context.Context, scope identity.ProjectScope, afterSequence int64, limit int) (int64, []Event, error) {
+	if err := checkRead(scope); err != nil {
+		return 0, nil, err
+	}
+	if afterSequence < 0 || limit < 1 || limit > MaxPageSize {
+		return 0, nil, ErrInvalid
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, nil, fmt.Errorf("begin project outbox replay snapshot: %w", err)
+	}
+	defer tx.Rollback()
+	var floor int64
+	err = tx.QueryRowContext(ctx, `SELECT pruned_through FROM outbox_sequence WHERE project_id=?`, scope.ProjectID()).Scan(&floor)
+	if errors.Is(err, sql.ErrNoRows) {
+		floor = 0
+	} else if err != nil {
+		return 0, nil, fmt.Errorf("read project outbox replay floor: %w", err)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT event.project_id, event.sequence, event.event_id, event.event_type, event.collection_id, event.resource_id, event.record_version, event.created_at,
+		(SELECT data_json FROM record_tombstones WHERE project_id=event.project_id AND collection_id=event.collection_id AND record_id=event.resource_id AND event.event_type='record.deleted')
+		FROM outbox AS event WHERE event.project_id=? AND event.sequence>? ORDER BY event.sequence LIMIT ?`, scope.ProjectID(), afterSequence, limit)
+	if err != nil {
+		return 0, nil, fmt.Errorf("list project outbox replay snapshot: %w", err)
+	}
+	events := make([]Event, 0, min(limit, 32))
+	for rows.Next() {
+		event, scanErr := scanEvent(rows)
+		if scanErr != nil {
+			rows.Close()
+			return 0, nil, scanErr
+		}
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, nil, fmt.Errorf("read project outbox replay snapshot: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, nil, fmt.Errorf("close project outbox replay snapshot: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, nil, fmt.Errorf("finish project outbox replay snapshot: %w", err)
+	}
+	return floor, events, nil
 }
 
 func (r *sqliteRepository) FindSequence(ctx context.Context, scope identity.ProjectScope, eventID string) (int64, error) {
@@ -145,8 +196,9 @@ func (r *sqliteRepository) Latest(ctx context.Context, scope identity.ProjectSco
 	if err := checkRead(scope); err != nil {
 		return Event{}, false, err
 	}
-	event, err := scanEvent(r.db.QueryRowContext(ctx, `SELECT project_id, sequence, event_id, event_type, collection_id, resource_id, record_version, created_at
-		FROM outbox WHERE project_id=? ORDER BY sequence DESC LIMIT 1`, scope.ProjectID()))
+	event, err := scanEvent(r.db.QueryRowContext(ctx, `SELECT event.project_id, event.sequence, event.event_id, event.event_type, event.collection_id, event.resource_id, event.record_version, event.created_at,
+		(SELECT data_json FROM record_tombstones WHERE project_id=event.project_id AND collection_id=event.collection_id AND record_id=event.resource_id AND event.event_type='record.deleted')
+		FROM outbox AS event WHERE event.project_id=? ORDER BY event.sequence DESC LIMIT 1`, scope.ProjectID()))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Event{}, false, nil
 	}
@@ -192,6 +244,14 @@ func (r *sqliteRepository) Prune(ctx context.Context, scope identity.ProjectScop
 	)`, scope.ProjectID(), cutoff, batch).Scan(&through); err != nil {
 		return 0, fmt.Errorf("find pruned outbox range: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM record_tombstones WHERE rowid IN (
+		SELECT tombstone.rowid FROM record_tombstones AS tombstone
+		JOIN outbox AS event ON event.project_id=tombstone.project_id AND event.collection_id=tombstone.collection_id AND event.resource_id=tombstone.record_id
+		WHERE event.rowid IN (SELECT rowid FROM outbox WHERE project_id=? AND created_at < ? ORDER BY created_at,sequence LIMIT ?)
+		  AND event.event_type='record.deleted'
+	)`, scope.ProjectID(), cutoff, batch); err != nil {
+		return 0, fmt.Errorf("prune deleted record authorization snapshots: %w", err)
+	}
 	result, err := tx.ExecContext(ctx, `DELETE FROM outbox WHERE rowid IN (
 		SELECT rowid FROM outbox WHERE project_id=? AND created_at < ? ORDER BY created_at, sequence LIMIT ?
 	)`, scope.ProjectID(), cutoff, batch)
@@ -214,16 +274,7 @@ func (r *sqliteRepository) Prune(ctx context.Context, scope identity.ProjectScop
 		} else if aliasErr != nil {
 			return 0, fmt.Errorf("read existing retention watermark: %w", aliasErr)
 		}
-		var coverageThrough int64
-		if err := tx.QueryRowContext(ctx, `SELECT max(
-			coalesce((SELECT max(event.sequence-1) FROM outbox AS event
-				WHERE event.project_id=? AND event.sequence>1
-				  AND NOT EXISTS(SELECT 1 FROM outbox AS previous WHERE previous.project_id=event.project_id AND previous.sequence=event.sequence-1)), 0),
-			CASE WHEN EXISTS(SELECT 1 FROM outbox WHERE project_id=? AND sequence=?) THEN 0 ELSE ? END
-		)`, scope.ProjectID(), scope.ProjectID(), lastSequence, lastSequence).Scan(&coverageThrough); err != nil {
-			return 0, fmt.Errorf("check retained sequence gaps: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE outbox_sequence SET pruned_through=max(pruned_through, ?), last_event_id=? WHERE project_id=?`, coverageThrough, watermarkID, scope.ProjectID()); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE outbox_sequence SET pruned_through=max(pruned_through, ?), last_event_id=? WHERE project_id=?`, through, watermarkID, scope.ProjectID()); err != nil {
 			return 0, fmt.Errorf("advance project retention watermark: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO outbox_cursor_alias(project_id,event_id,sequence,collection_id,resource_id,event_type) VALUES(?,?,?,?,?,?)`, scope.ProjectID(), watermarkID, lastSequence, collectionID, resourceID, eventType); err != nil {
@@ -251,13 +302,17 @@ type scanner interface{ Scan(...any) error }
 func scanEvent(row scanner) (Event, error) {
 	var event Event
 	var eventType, createdAt string
-	if err := row.Scan(&event.ProjectID, &event.Sequence, &event.EventID, &eventType, &event.CollectionID, &event.ResourceID, &event.Version, &createdAt); err != nil {
+	var deleteSnapshot sql.NullString
+	if err := row.Scan(&event.ProjectID, &event.Sequence, &event.EventID, &eventType, &event.CollectionID, &event.ResourceID, &event.Version, &createdAt, &deleteSnapshot); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Event{}, err
 		}
 		return Event{}, fmt.Errorf("scan outbox event: %w", err)
 	}
 	event.Type = EventType(eventType)
+	if deleteSnapshot.Valid {
+		event.DeleteSnapshot = json.RawMessage(deleteSnapshot.String)
+	}
 	parsed, err := time.Parse(time.RFC3339Nano, createdAt)
 	if err != nil {
 		return Event{}, fmt.Errorf("decode outbox event time: %w", err)

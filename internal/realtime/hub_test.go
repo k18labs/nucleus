@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/outbox"
@@ -22,6 +23,16 @@ import (
 type countingOutbox struct {
 	outbox.Repository
 	listAfterCalls atomic.Int64
+}
+
+type countingAuthHub struct {
+	authHub
+	validations atomic.Int64
+}
+
+func (a *countingAuthHub) ValidateAccess(ctx context.Context, token string) (auth.AuthenticatedPrincipal, error) {
+	a.validations.Add(1)
+	return a.authHub.ValidateAccess(ctx, token)
 }
 
 type failOncePolicyRepository struct {
@@ -40,6 +51,11 @@ func (r *failOncePolicyRepository) ListRules(ctx context.Context, scope identity
 func (r *countingOutbox) ListAfter(ctx context.Context, scope identity.ProjectScope, after int64, limit int) ([]outbox.Event, error) {
 	r.listAfterCalls.Add(1)
 	return r.Repository.ListAfter(ctx, scope, after, limit)
+}
+
+func (r *countingOutbox) ReadReplayPage(ctx context.Context, scope identity.ProjectScope, after int64, limit int) (int64, []outbox.Event, error) {
+	r.listAfterCalls.Add(1)
+	return r.Repository.ReadReplayPage(ctx, scope, after, limit)
 }
 
 type hubHarness struct {
@@ -360,6 +376,17 @@ func TestSubscribeCursorStorageErrorFailsWithoutCreatingSubscription(t *testing.
 		t.Fatalf("storage error created subscription or watermark: subscriptions=%d queued=%d", subs, queued)
 	}
 	c.Close()
+	c2 := h.open(t)
+	if err := c2.SubscribeCursorRequest(t.Context(), "storage-error-omitted", h.collection.ID, nil, nil, "storage-error-omitted-request"); !errors.Is(err, storageErr) {
+		t.Fatalf("omitted cursor lookup error=%v, want injected failure", err)
+	}
+	c2.mu.Lock()
+	subs, queued = len(c2.subs), len(c2.messages)
+	c2.mu.Unlock()
+	if subs != 0 || queued != 0 {
+		t.Fatalf("omitted cursor storage error created subscription or marker: subscriptions=%d queued=%d", subs, queued)
+	}
+	c2.Close()
 }
 
 func TestHubLiveSubscriptionDoesNotWaitForAnotherSubscriptionsReplayBacklog(t *testing.T) {
@@ -864,14 +891,15 @@ func TestOverflowMarkerUsesActualEventPolicyAndOwnerCollectionAccess(t *testing.
 		t.Fatal(err)
 	}
 	deniedMarker := Message{Type: "resync_required", SubscriptionID: deniedSub.id, RequestID: deniedSub.requestID, Generation: deniedSub.generation, EventID: deniedEvent.EventID, Sequence: deniedEvent.Sequence}
-	wrote := false
-	if written, err := c.WriteMessageIfCurrent(deniedMarker, func() error { wrote = true; return nil }); err != nil || written || wrote {
-		t.Fatalf("actual-record denial allowed overflow marker: written=%v callback=%v err=%v", written, wrote, err)
-	}
-	select {
-	case <-c.Revoked():
-	case <-time.After(time.Second):
-		t.Fatal("record denial did not revoke the overflow connection")
+	wrote, sanitized := false, false
+	if written, err := c.WriteMessageIfCurrent(deniedMarker, func() error {
+		wrote = true
+		c.mu.Lock()
+		sanitized = c.admittedFrame != nil && c.admittedFrame.Type == "resync_required" && c.admittedFrame.EventID == "" && c.admittedFrame.Sequence == 0
+		c.mu.Unlock()
+		return nil
+	}); err != nil || !written || !wrote || !sanitized {
+		t.Fatalf("actual-record denial did not fall back to eventless overflow marker: written=%v callback=%v sanitized=%v err=%v", written, wrote, sanitized, err)
 	}
 	c.Close()
 
@@ -1171,6 +1199,40 @@ func TestRetentionBoundaryCursorResumesAfterAppendOnNewConnection(t *testing.T) 
 	c.Close()
 }
 
+func TestMetadataFreeLegacyAliasResumesAfterAppendWithoutEcho(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	oldRecord := h.record(t, "legacy-pruned-head")
+	old := h.append(t, oldRecord, outbox.EventRecordCreated)
+	legacyAlias := "f2a5ab15-0d7e-4a0c-bcf1-8744e2b5ed19"
+	if _, err := h.f.db.ExecContext(t.Context(), `INSERT INTO outbox_cursor_alias(project_id,event_id,sequence) VALUES(?,?,?)`, h.scope.ProjectID(), legacyAlias, old.Sequence); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `UPDATE outbox_sequence SET pruned_through=? WHERE project_id=?`, old.Sequence, h.scope.ProjectID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `DELETE FROM outbox WHERE project_id=? AND event_id=?`, h.scope.ProjectID(), old.EventID); err != nil {
+		t.Fatal(err)
+	}
+	newRecord := h.record(t, "after-legacy-head")
+	newEvent := h.append(t, newRecord, outbox.EventRecordCreated)
+	c := h.open(t)
+	if err := c.SubscribeCursorRequest(t.Context(), "legacy-resume", h.collection.ID, &legacyAlias, nil, "legacy-resume-request"); err != nil {
+		t.Fatal(err)
+	}
+	ack := readMessage(t, c)
+	if ack.Type != "subscribed" || ack.EventID != "" || ack.Sequence != 0 {
+		t.Fatalf("legacy continuation echoed an unscoped cursor or forced resync: %+v", ack)
+	}
+	if err := h.hub.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := readMessage(t, c)
+	if got.EventID != newEvent.EventID || got.Sequence != newEvent.Sequence {
+		t.Fatalf("legacy cursor did not resume retained event: got=%+v want=%+v", got, newEvent)
+	}
+	c.Close()
+}
+
 func TestQueuedEventBearingWatermarkRechecksCurrentPolicyBeforeWrite(t *testing.T) {
 	h := newHubHarness(t, DefaultConfig())
 	record := h.record(t, "policy-revoked-before-write")
@@ -1183,13 +1245,36 @@ func TestQueuedEventBearingWatermarkRechecksCurrentPolicyBeforeWrite(t *testing.
 	if queued.EventID != event.EventID {
 		t.Fatalf("initial cursor marker=%+v", queued)
 	}
+	h.subscribe(t, c, "unrelated-subscription", "", nil)
 	if _, err := h.f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,resource_type,action,resource_id,effect,expression_json,version,created_at) VALUES(?,hex(randomblob(16)),'record','record.read',?,'deny','{"op":"true"}',1,?)`, h.scope.ProjectID(), record.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
-	wrote := false
-	valid, err := c.WriteMessageIfCurrentContext(t.Context(), queued, func() error { wrote = true; return nil })
-	if err != nil || valid || wrote {
-		t.Fatalf("queued marker survived policy revocation: valid=%v wrote=%v err=%v", valid, wrote, err)
+	wrote, sanitized := false, false
+	valid, err := c.WriteMessageIfCurrentContext(t.Context(), queued, func() error {
+		wrote = true
+		c.mu.Lock()
+		sanitized = c.admittedFrame != nil && c.admittedFrame.Type == "resync_required" && c.admittedFrame.EventID == "" && c.admittedFrame.Sequence == 0
+		c.mu.Unlock()
+		return nil
+	})
+	if err != nil || !valid || !wrote || !sanitized {
+		t.Fatalf("queued marker was not sanitized after policy revocation: valid=%v wrote=%v sanitized=%v err=%v", valid, wrote, sanitized, err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for c.IsClosed() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if c.IsClosed() {
+		t.Fatal("row-specific cursor denial closed unrelated subscriptions")
+	}
+	other := h.record(t, "still-subscribed")
+	otherEvent := h.append(t, other, outbox.EventRecordCreated)
+	if err := h.hub.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	notification := readMessage(t, c)
+	if notification.EventID != otherEvent.EventID {
+		t.Fatalf("unrelated subscription stopped after cursor denial: %+v", notification)
 	}
 	c.Close()
 }
@@ -1430,6 +1515,91 @@ func TestFilteredDeleteNeverExposesDeniedResourceCursor(t *testing.T) {
 	c.Close()
 }
 
+func TestFilteredOwnerDeleteInvalidatesOnlyPreviouslyVisibleOwnerSnapshot(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	collection, err := h.records.CreateCollection(t.Context(), h.scope, "owner-delete", database.CollectionSchema{Fields: map[string]database.Field{
+		"label": {Type: database.FieldTypeString, Required: true},
+		"owner": {Type: database.FieldTypeString, Required: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerID := h.id.principal.Principal().ID()
+	if _, err := h.f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,collection_id,resource_type,action,effect,expression_json,version,created_at) VALUES(?,?,?,'record','record.read','allow','{"op":"eq","field":"record.owner","compare_field":"principal.id"}',1,?)`, h.scope.ProjectID(), uuid.NewString(), collection.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.f.db.ExecContext(t.Context(), `INSERT INTO policies(project_id,id,collection_id,resource_type,action,effect,expression_json,version,created_at) VALUES(?,?,?,'record','record.delete','allow','{"op":"true"}',1,?)`, h.scope.ProjectID(), uuid.NewString(), collection.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	owned, err := h.records.CreateRecord(t.Context(), h.scope, collection.ID, map[string]json.RawMessage{"label": json.RawMessage(`"show"`), "owner": json.RawMessage(`"` + ownerID + `"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := h.records.CreateRecord(t.Context(), h.scope, collection.ID, map[string]json.RawMessage{"label": json.RawMessage(`"show"`), "owner": json.RawMessage(`"another-owner"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	show := policy.String("show")
+	filter := policy.Expression{Op: policy.OpEqual, Field: "record.label", Value: &show}
+	latest, ok, err := h.events.Latest(t.Context(), h.scope)
+	if err != nil || !ok {
+		t.Fatalf("latest owner event=%+v ok=%v err=%v", latest, ok, err)
+	}
+	c := h.open(t)
+	if err := c.SubscribeCursorRequest(t.Context(), "owner-delete", collection.ID, &latest.EventID, &filter, "owner-delete-request"); err != nil {
+		t.Fatal(err)
+	}
+	_ = readMessage(t, c)
+	if err := h.dbService.DeleteRecord(t.Context(), h.scope, collection.ID, owned.ID, owned.Version); err != nil {
+		t.Fatal(err)
+	}
+	var tombstoneJSON string
+	if err := h.f.db.QueryRowContext(t.Context(), `SELECT data_json FROM record_tombstones WHERE project_id=? AND collection_id=? AND record_id=?`, h.scope.ProjectID(), collection.ID, owned.ID).Scan(&tombstoneJSON); err != nil {
+		t.Fatal(err)
+	}
+	var snapshot map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(tombstoneJSON), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot) != 1 || len(snapshot["owner"]) == 0 || len(snapshot["label"]) != 0 {
+		t.Fatalf("delete tombstone retained fields outside policy authorization: %s", tombstoneJSON)
+	}
+	if err := h.hub.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ownerDelete := readMessage(t, c)
+	if ownerDelete.Type != "resync_required" || ownerDelete.EventID != "" || ownerDelete.ResourceID != "" {
+		t.Fatalf("owner delete should cause eventless snapshot invalidation: %+v", ownerDelete)
+	}
+	if err := h.dbService.DeleteRecord(t.Context(), h.scope, collection.ID, other.ID, other.Version); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hub.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case m := <-c.Messages():
+		t.Fatalf("other-owner deletion leaked activity: %+v", m)
+	case <-time.After(20 * time.Millisecond):
+	}
+	serviceScope, err := identity.NewServiceScope("delete-retention-test", h.scope.ProjectID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := h.events.Prune(t.Context(), serviceScope, time.Now().Add(time.Hour), 1); err != nil || removed != 1 { t.Fatalf("prune create event batch=%d err=%v", removed, err) }
+	var remaining int
+	if err := h.f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM record_tombstones WHERE project_id=?`, h.scope.ProjectID()).Scan(&remaining); err != nil { t.Fatal(err) }
+	if remaining != 2 { t.Fatalf("pruning a create event removed unrelated tombstones: %d remain, want 2", remaining) }
+	if _, err := h.events.Prune(t.Context(), serviceScope, time.Now().Add(time.Hour), 1); err != nil { t.Fatal(err) }
+	if _, err := h.events.Prune(t.Context(), serviceScope, time.Now().Add(time.Hour), 1); err != nil { t.Fatal(err) }
+	if err := h.f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM record_tombstones WHERE project_id=?`, h.scope.ProjectID()).Scan(&remaining); err != nil { t.Fatal(err) }
+	if remaining != 1 { t.Fatalf("pruning first delete event left %d tombstones, want one", remaining) }
+	if _, err := h.events.Prune(t.Context(), serviceScope, time.Now().Add(time.Hour), 1); err != nil { t.Fatal(err) }
+	if err := h.f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM record_tombstones WHERE project_id=?`, h.scope.ProjectID()).Scan(&remaining); err != nil { t.Fatal(err) }
+	if remaining != 0 { t.Fatalf("pruning matching delete events left %d authorization tombstones", remaining) }
+	c.Close()
+}
+
 type pageBarrierOutbox struct {
 	*countingOutbox
 	started chan struct{}
@@ -1437,9 +1607,10 @@ type pageBarrierOutbox struct {
 	once    sync.Once
 }
 
-func (r *pageBarrierOutbox) ListAfter(ctx context.Context, scope identity.ProjectScope, after int64, limit int) ([]outbox.Event, error) {
+func (r *pageBarrierOutbox) ReadReplayPage(ctx context.Context, scope identity.ProjectScope, after int64, limit int) (int64, []outbox.Event, error) {
+	floor, events, err := r.countingOutbox.ReadReplayPage(ctx, scope, after, limit)
 	r.once.Do(func() { close(r.started); <-r.release })
-	return r.countingOutbox.ListAfter(ctx, scope, after, limit)
+	return floor, events, err
 }
 
 func TestRetentionBetweenCoverageAndReplayPageCannotSkipGap(t *testing.T) {
@@ -1828,8 +1999,11 @@ func TestHubRetentionFailureIsReturnedAndCounted(t *testing.T) {
 func TestRetentionCleanupDoesNotBlockRealtimePolling(t *testing.T) {
 	h := newHubHarness(t, DefaultConfig())
 	h.hub.cfg.PollInterval = 20 * time.Millisecond
+	h.hub.cfg.IdentityCheckInterval = 20 * time.Millisecond
 	c := h.open(t)
 	h.subscribe(t, c, "cleanup-responsive", "", nil)
+	countingAuth := &countingAuthHub{authHub: h.hub.auth}
+	h.hub.auth = countingAuth
 	blocking := &blockingPruneOutbox{countingOutbox: h.events, started: make(chan struct{}), release: make(chan struct{})}
 	h.hub.events = blocking
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1841,12 +2015,23 @@ func TestRetentionCleanupDoesNotBlockRealtimePolling(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("retention worker did not start")
 	}
+	priorPages := blocking.listAfterCalls.Load()
+	priorValidations := countingAuth.validations.Load()
+	fresh := h.record(t, "after-prune-barrier")
+	freshEvent := h.append(t, fresh, outbox.EventRecordCreated)
 	deadline := time.Now().Add(time.Second)
-	for blocking.listAfterCalls.Load() == 0 && time.Now().Before(deadline) {
+	for (blocking.listAfterCalls.Load() <= priorPages || countingAuth.validations.Load() <= priorValidations) && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if blocking.listAfterCalls.Load() == 0 {
-		t.Fatal("poll loop stopped while retention prune was blocked")
+	if blocking.listAfterCalls.Load() <= priorPages {
+		t.Fatal("fresh poll did not run while retention prune was blocked")
+	}
+	if countingAuth.validations.Load() <= priorValidations {
+		t.Fatal("identity refresh did not run while retention prune was blocked")
+	}
+	msg := readMessage(t, c)
+	if msg.EventID != freshEvent.EventID {
+		t.Fatalf("fresh event was not delivered during blocked prune: %+v", msg)
 	}
 	close(blocking.release)
 	cancel()

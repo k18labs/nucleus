@@ -4,6 +4,7 @@ package outbox
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -31,14 +32,15 @@ const (
 // Event deliberately contains no record data. Consumers must fetch a current
 // record through the authorized database service before any delivery.
 type Event struct {
-	ProjectID    string
-	Sequence     int64
-	EventID      string
-	Type         EventType
-	CollectionID string
-	ResourceID   string
-	Version      int64
-	CreatedAt    time.Time
+	ProjectID      string
+	Sequence       int64
+	EventID        string
+	Type           EventType
+	CollectionID   string
+	ResourceID     string
+	Version        int64
+	CreatedAt      time.Time
+	DeleteSnapshot json.RawMessage
 }
 
 type CursorKind uint8
@@ -61,6 +63,7 @@ type CursorResolution struct {
 // and bounded so retention cleanup cannot hold a long write transaction.
 type Repository interface {
 	ListAfter(ctx context.Context, scope identity.ProjectScope, afterSequence int64, limit int) ([]Event, error)
+	ReadReplayPage(ctx context.Context, scope identity.ProjectScope, afterSequence int64, limit int) (prunedThrough int64, events []Event, err error)
 	FindSequence(ctx context.Context, scope identity.ProjectScope, eventID string) (int64, error)
 	ResolveCursor(ctx context.Context, scope identity.ProjectScope, eventID string) (CursorResolution, error)
 	Latest(ctx context.Context, scope identity.ProjectScope) (Event, bool, error)

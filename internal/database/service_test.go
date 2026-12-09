@@ -176,8 +176,8 @@ func TestAuthorizeRecordEventReturnsOnlyCurrentDecision(t *testing.T) {
 		t.Fatalf("static delete authorization = %v, %v", allowed, err)
 	}
 	allowed, err = svc.AuthorizeRecordEvent(ctx, scope, c.ID, record.ID, "record.deleted", &filter)
-	if err != nil || allowed {
-		t.Fatalf("filtered delete must fail closed = %v, %v", allowed, err)
+	if err != nil || !allowed {
+		t.Fatalf("unknown historical filter membership should authorize only a safe invalidation cue = %v, %v", allowed, err)
 	}
 }
 

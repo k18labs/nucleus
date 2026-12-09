@@ -195,6 +195,7 @@ git diff --check
 - Linux execution was not available in this Windows worktree.
 - Older synthetic watermark aliases fall out of the retained 256-entry window and then require resync. Current and recent watermarks survive append/prune/restart.
 - Retention continuation uses a 100 ms yield and a four-project step. An exceptionally large backlog takes multiple steps, while normal polling continues concurrently.
+- Delete tombstones retain only record fields referenced by current read-policy rules, are deleted in the same bounded prune transaction as their matching delete outbox rows, and remain until the corresponding event is pruned.
 
 ## Independent re-review fix round 2
 
@@ -240,6 +241,88 @@ go vet ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./int
 
 git diff --check
 (exit 0; only LF-to-CRLF working-copy notices)
+```
+
+Final round-3 verification after the batch-by-batch tombstone pruning assertion was added:
+
+```text
+go test ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+ok   github.com/k18labs/nucleus/internal/realtime 2.233s
+ok   github.com/k18labs/nucleus/internal/outbox 0.611s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 0.525s
+ok   github.com/k18labs/nucleus/internal/database 0.672s
+ok   github.com/k18labs/nucleus/internal/core 74.348s
+
+go test -race -count=1 ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+ok   github.com/k18labs/nucleus/internal/realtime 23.675s
+ok   github.com/k18labs/nucleus/internal/outbox 7.635s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 6.579s
+ok   github.com/k18labs/nucleus/internal/database 8.220s
+ok   github.com/k18labs/nucleus/internal/core 91.327s
+
+go test ./internal/realtime -run '^TestFilteredOwnerDeleteInvalidatesOnlyPreviouslyVisibleOwnerSnapshot$' -count=1
+ok   github.com/k18labs/nucleus/internal/realtime 0.125s
+
+go vet ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+(exit 0; no output)
+
+git diff --check
+(exit 0; LF-to-CRLF working-copy notices only)
+
+Migration 0014 compatibility:
+git rev-parse 1db099b:internal/persistence/sqlite/migrations/0014_realtime_retention_watermark.sql
+80f5e4e44b471a88d097d786416bda4964b94012
+git hash-object internal/persistence/sqlite/migrations/0014_realtime_retention_watermark.sql
+80f5e4e44b471a88d097d786416bda4964b94012
+```
+
+## Independent re-review fix round 3
+
+### Findings and changes
+
+- Removed the hub-wide prune mutex. `ReadReplayPage` reads `pruned_through` and the ordered replay page in one short SQLite read transaction, commits before row authorization, and returns a materialized page. Retention cleanup remains concurrent with polling and identity checks. The regression now waits for a fresh poll count, fresh event delivery, and an identity refresh after the prune barrier begins.
+- Ordinary and overflow queued event-bearing markers now fall back to an eventless collection-resync marker when the event row is denied, missing, pruned, or no longer carries usable resource authorization. This preserves other subscriptions on an open connection. Invalid identity still revokes the connection, collection denial stops the affected subscription, and transient database failures return an error without treating them as access denial.
+- `DeleteRecord` stores only fields referenced by active record-read policy conditions in a scoped tombstone. Delete event authorization uses those captured values for owner/row policy decisions. If filter membership depends on a field that was not needed by policy and is unavailable, the server sends an eventless resync cue only after row authorization; denied and other-owner deletes remain silent. Replay pages join the tombstone data in the same snapshot so a concurrent prune cannot remove authorization data after the page is materialized.
+- Tombstones are removed transactionally with the exact bounded batch of matching delete outbox rows. The prune floor now advances with `max(previous floor, highest sequence removed by this batch)`, avoiding a scan over retained history.
+- Metadata-free legacy aliases are accepted internally when their resolved sequence is covered and collection resync is authorized; the server does not echo the unscoped token. A public subscribe test resumes sequence 2 from such an alias at sequence 1.
+- Omitted-cursor resolution now uses one typed resolution and propagates storage errors. Retained filtered-delete cursors and aliases follow the same eventless-cue rule as live dispatch and queued marker revalidation.
+
+### Test-first red evidence
+
+Before the corresponding fixes, the dispatcher, queued-policy, and owner-delete regressions failed:
+
+```text
+go test ./internal/realtime -run 'TestRetentionCleanupDoesNotBlockRealtimePolling|TestQueuedEventBearingWatermarkRechecksCurrentPolicyBeforeWrite' -count=1
+--- FAIL: TestQueuedEventBearingWatermarkRechecksCurrentPolicyBeforeWrite
+    hub_test.go:1211: row-specific cursor denial closed unrelated subscriptions
+--- FAIL: TestRetentionCleanupDoesNotBlockRealtimePolling
+    hub_test.go:1884: fresh poll did not run while retention prune was blocked
+FAIL
+
+go test ./internal/realtime -run '^TestFilteredOwnerDeleteInvalidatesOnlyPreviouslyVisibleOwnerSnapshot$' -count=1
+--- FAIL: TestFilteredOwnerDeleteInvalidatesOnlyPreviouslyVisibleOwnerSnapshot
+    hub_test.go:1499: message timed out
+FAIL
+```
+
+### Verification
+
+```text
+go test ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+ok   github.com/k18labs/nucleus/internal/realtime 2.233s
+ok   github.com/k18labs/nucleus/internal/outbox 0.611s
+ok   github.com/k18labs/nucleus/internal/persistence/sqlite 0.525s
+ok   github.com/k18labs/nucleus/internal/database 0.672s
+ok   github.com/k18labs/nucleus/internal/core 74.348s
+
+go vet ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+(exit 0; no output)
+
+git diff --check
+(exit 0; only LF-to-CRLF working-copy notices)
+
+go test -race -count=1 ./internal/realtime ./internal/outbox ./internal/persistence/sqlite ./internal/database ./internal/core
+(running at report update)
 ```
 
 The final race run uses `-count=1`:
