@@ -107,20 +107,25 @@ func (s *Service) CreateCollection(ctx context.Context, scope identity.ProjectSc
 }
 
 func (s *Service) ListCollections(ctx context.Context, scope identity.ProjectScope, limit int) ([]Collection, error) {
+	items, _, _, _, err := s.ListCollectionsPage(ctx, scope, time.Time{}, "", limit)
+	return items, err
+}
+
+func (s *Service) ListCollectionsPage(ctx context.Context, scope identity.ProjectScope, afterCreatedAt time.Time, afterID string, limit int) ([]Collection, time.Time, string, bool, error) {
 	op, err := s.operation(ctx, scope, "collection", "collection.read", resourceSelector{list: true})
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, "", false, err
 	}
 	limit, err = pageLimit(limit)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, "", false, err
 	}
 	// Collection rules depend only on the trusted scope and resource ID.
 	// Their wildcard decision and bounded list of exceptions let storage
 	// apply authorization before the page limit, regardless of project size.
 	wildcard, err := op.wildcard().allowed("", nil)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, "", false, err
 	}
 	seen := make(map[string]bool)
 	var exceptions []string
@@ -132,13 +137,18 @@ func (s *Service) ListCollections(ctx context.Context, scope identity.ProjectSco
 		seen[id] = true
 		allowed, err := op.allowed(id, nil)
 		if err != nil {
-			return nil, err
+			return nil, time.Time{}, "", false, err
 		}
 		if allowed != wildcard {
 			exceptions = append(exceptions, id)
 		}
 	}
-	return s.records.ListCollectionsByID(ctx, scope, exceptions, wildcard, limit)
+	items, more, err := s.records.ListCollectionsPage(ctx, scope, exceptions, wildcard, afterCreatedAt, afterID, limit)
+	if len(items) > 0 {
+		last := items[len(items)-1]
+		afterCreatedAt, afterID = last.CreatedAt, last.ID
+	}
+	return items, afterCreatedAt, afterID, more, err
 }
 
 func (s *Service) recordOperation(ctx context.Context, scope identity.ProjectScope, collectionID, action string, selector resourceSelector) (operation, CollectionSchema, error) {
@@ -234,7 +244,7 @@ func checkVersion(expected, current int64) error {
 		return fmt.Errorf("%w: expected version must be positive", ErrInvalid)
 	}
 	if expected != current {
-		return ErrConflict
+		return ErrStaleVersion
 	}
 	return nil
 }

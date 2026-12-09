@@ -368,6 +368,18 @@ func (s *Service) ResolveProjectScope(ctx context.Context, authenticated Authent
 // Refresh rotates the refresh credential transactionally. Any replay of a
 // previously consumed token revokes the complete session family.
 func (s *Service) Refresh(ctx context.Context, rawToken string) (Credentials, error) {
+	return s.refresh(ctx, rawToken, "")
+}
+
+// RefreshProject rotates a project user's credential only within its original project.
+func (s *Service) RefreshProject(ctx context.Context, projectID, rawToken string) (Credentials, error) {
+	if projectID == "" {
+		return Credentials{}, ErrProjectAccessDenied
+	}
+	return s.refresh(ctx, rawToken, projectID)
+}
+
+func (s *Service) refresh(ctx context.Context, rawToken, expectedProject string) (Credentials, error) {
 	if s == nil || s.db == nil {
 		return Credentials{}, fmt.Errorf("refresh session: auth service is unavailable")
 	}
@@ -408,6 +420,9 @@ func (s *Service) Refresh(ctx context.Context, rawToken string) (Credentials, er
 	}
 	if err != nil {
 		return Credentials{}, fmt.Errorf("read refresh token: %w", err)
+	}
+	if expectedProject != "" && (!projectID.Valid || projectID.String != expectedProject) {
+		return Credentials{}, ErrProjectAccessDenied
 	}
 	if consumedAt.Valid || string(currentRefreshHash) != string(oldHash[:]) {
 		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL`, formatAuthTime(s.now().UTC()), familyID); err != nil {

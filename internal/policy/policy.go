@@ -113,6 +113,12 @@ func Decode(data []byte, allowedFields map[string]Kind) (Expression, error) {
 	return decode(data, fieldSet{declared: allowedFields})
 }
 
+// DecodeUnbound checks the bounded wire representation before a collection
+// schema is available. Callers must validate field types against that schema.
+func DecodeUnbound(data []byte) (Expression, error) {
+	return decode(data, fieldSet{unbound: true})
+}
+
 // Stored rules are loaded for an entire project action before a collection
 // schema is known. Their shape and literals are checked on load. Authorize
 // then binds field names and types to the trusted request schema.

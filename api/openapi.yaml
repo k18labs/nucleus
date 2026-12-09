@@ -1,0 +1,862 @@
+openapi: 3.1.0
+info:
+  title: nucleus REST API
+  version: 0.3.0
+  description: Project-scoped standalone database API. JSON timestamps use UTC RFC3339. Error responses
+    include a server-generated request_id. Project registration requires verification delivery and is
+    disabled in this milestone.
+paths:
+  /health/live:
+    get:
+      operationId: getLiveness
+      summary: Liveness probe
+      security: []
+      responses:
+        '200':
+          description: Healthy.
+          content:
+            text/plain:
+              schema:
+                type: string
+  /health/ready:
+    get:
+      operationId: getReadiness
+      summary: Readiness probe
+      security: []
+      responses:
+        '200':
+          description: Healthy.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '503':
+          description: Unavailable.
+          content:
+            text/plain:
+              schema:
+                type: string
+  /v1/projects/{project_id}/auth/login:
+    post:
+      operationId: login
+      summary: Authenticate a verified project user
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Login'
+      responses:
+        '200':
+          description: Authenticate a verified project user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credentials'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/Limited'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/projects/{project_id}/auth/refresh:
+    post:
+      operationId: refresh
+      summary: Rotate a project refresh credential
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Refresh'
+      responses:
+        '200':
+          description: Rotate a project refresh credential
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credentials'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/projects/{project_id}/auth/logout:
+    post:
+      operationId: logout
+      summary: Revoke the current session
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      responses:
+        '204':
+          description: Revoke the current session
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/projects/{project_id}/auth/me:
+    get:
+      operationId: getMe
+      summary: Read the current project identity
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      responses:
+        '200':
+          description: Read the current project identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Identity'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/projects/{project_id}/collections:
+    get:
+      operationId: listCollections
+      summary: List authorized collections
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: List authorized collections
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CollectionPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    post:
+      operationId: createCollection
+      summary: Create a collection
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCollection'
+      responses:
+        '201':
+          description: Create a collection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Collection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/projects/{project_id}/collections/{id}/records:
+    get:
+      operationId: listRecords
+      summary: List authorized records
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Collection'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Filter'
+      responses:
+        '200':
+          description: List authorized records
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    post:
+      operationId: createRecord
+      summary: Create a record
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Collection'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecordData'
+      responses:
+        '201':
+          description: Create a record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Record'
+          headers:
+            ETag:
+              description: Current quoted record version.
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/projects/{project_id}/collections/{id}/records/{record_id}:
+    get:
+      operationId: getRecord
+      summary: Read a record
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Collection'
+      - $ref: '#/components/parameters/Record'
+      responses:
+        '200':
+          description: Read a record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Record'
+          headers:
+            ETag:
+              description: Current quoted record version.
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    patch:
+      operationId: updateRecord
+      summary: Update a record
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Collection'
+      - $ref: '#/components/parameters/Record'
+      - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecordData'
+      responses:
+        '200':
+          description: Update a record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Record'
+          headers:
+            ETag:
+              description: Current quoted record version.
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/Stale'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    delete:
+      operationId: deleteRecord
+      summary: Delete a record
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Collection'
+      - $ref: '#/components/parameters/Record'
+      - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: Delete a record
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/Stale'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: Opaque access token
+  parameters:
+    Project:
+      name: project_id
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+      description: Opaque project identifier.
+    Collection:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+      description: Opaque collection identifier.
+    Record:
+      name: record_id
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+      description: Opaque record identifier.
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        default: 50
+      description: Maximum items requested. Values above 200 are capped at 200.
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      schema:
+        type: string
+        maxLength: 4096
+      description: Opaque continuation, signed for this project, principal, path, filter and effective
+        limit. Expires after 15 minutes and on restart.
+    Filter:
+      name: filter
+      in: query
+      required: false
+      schema:
+        type: string
+        maxLength: 21846
+        contentMediaType: application/json
+        contentSchema:
+          $ref: '#/components/schemas/Filter'
+      description: Unpadded base64url encoding of a UTF-8 Filter expression, at most 16384 decoded bytes.
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      schema:
+        type: string
+        pattern: ^"[1-9][0-9]*"$
+      description: One quoted positive signed 64-bit version of the record.
+  responses:
+    BadRequest:
+      description: INVALID_ARGUMENT. Malformed input, cursor, precondition or filter.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthenticated:
+      description: UNAUTHENTICATED. Credentials are absent or invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Denied:
+      description: PERMISSION_DENIED. The operation is denied by policy.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: NOT_FOUND. Resource is absent or concealed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: ABORTED. A uniqueness or referential constraint prevents the operation.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Stale:
+      description: ABORTED. The record version has changed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooLarge:
+      description: RESOURCE_EXHAUSTED. Body exceeds limits.request_bytes.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Limited:
+      description: RESOURCE_EXHAUSTED. Login attempt or tracked source limit reached.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unavailable:
+      description: UNAVAILABLE. Service or dependency is unavailable.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      type: object
+      additionalProperties: false
+      required:
+      - code
+      - message
+      - request_id
+      properties:
+        code:
+          type: string
+          enum:
+          - INVALID_ARGUMENT
+          - UNAUTHENTICATED
+          - PERMISSION_DENIED
+          - NOT_FOUND
+          - ABORTED
+          - RESOURCE_EXHAUSTED
+          - UNAVAILABLE
+        message:
+          type: string
+        request_id:
+          type: string
+          format: uuid
+    Login:
+      type: object
+      additionalProperties: false
+      required:
+      - email
+      - password
+      properties:
+        email:
+          type: string
+          minLength: 1
+        password:
+          type: string
+          minLength: 1
+          writeOnly: true
+    Refresh:
+      type: object
+      additionalProperties: false
+      required:
+      - refresh_token
+      properties:
+        refresh_token:
+          type: string
+          minLength: 1
+          writeOnly: true
+    Credentials:
+      type: object
+      additionalProperties: false
+      required:
+      - access_token
+      - refresh_token
+      - access_expires_at
+      - refresh_expires_at
+      - token_type
+      properties:
+        access_token:
+          type: string
+          minLength: 1
+        refresh_token:
+          type: string
+          minLength: 1
+        access_expires_at:
+          type: string
+          format: date-time
+        refresh_expires_at:
+          type: string
+          format: date-time
+        token_type:
+          const: Bearer
+          type: string
+    Identity:
+      type: object
+      additionalProperties: false
+      required:
+      - principal_id
+      - principal_type
+      - project_id
+      - role_ids
+      properties:
+        principal_id:
+          type: string
+          minLength: 1
+        principal_type:
+          type: string
+          enum:
+          - operator
+          - user
+        project_id:
+          type: string
+          minLength: 1
+        role_ids:
+          type: array
+          items:
+            type: string
+            minLength: 1
+    Field:
+      type: object
+      additionalProperties: false
+      required:
+      - type
+      properties:
+        type:
+          type: string
+          enum:
+          - string
+          - integer
+          - decimal
+          - boolean
+          - timestamp
+          - uuid
+          - json
+          - reference
+        required:
+          type: boolean
+        nullable:
+          type: boolean
+        default: {}
+        precision:
+          type: integer
+        scale:
+          type: integer
+        reference_collection:
+          type: string
+          minLength: 1
+        min_length:
+          type: integer
+        max_length:
+          type: integer
+        minimum: {}
+        maximum: {}
+        enum:
+          type: array
+          items: {}
+    Index:
+      type: object
+      additionalProperties: false
+      required:
+      - name
+      - fields
+      properties:
+        name:
+          type: string
+          minLength: 1
+        fields:
+          type: array
+          items:
+            type: string
+            minLength: 1
+        unique:
+          type: boolean
+    CollectionSchema:
+      type: object
+      additionalProperties: false
+      required:
+      - fields
+      properties:
+        fields:
+          type: object
+          maxProperties: 128
+          additionalProperties:
+            $ref: '#/components/schemas/Field'
+        indexes:
+          type: array
+          items:
+            $ref: '#/components/schemas/Index'
+          maxItems: 32
+      description: Maximum 32768 UTF-8 bytes. The service validates field-specific constraints and index
+        definitions.
+    CreateCollection:
+      type: object
+      additionalProperties: false
+      required:
+      - name
+      - schema
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Trimmed Unicode collection name without NUL characters.
+        schema:
+          $ref: '#/components/schemas/CollectionSchema'
+    Collection:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - project_id
+      - name
+      - schema
+      - schema_version
+      - created_at
+      properties:
+        id:
+          type: string
+          minLength: 1
+        project_id:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+        schema:
+          $ref: '#/components/schemas/CollectionSchema'
+        schema_version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+    RecordData:
+      type: object
+      additionalProperties: false
+      required:
+      - data
+      properties:
+        data:
+          type: object
+          additionalProperties: true
+    Record:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - project_id
+      - collection_id
+      - data
+      - version
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          minLength: 1
+        project_id:
+          type: string
+          minLength: 1
+        collection_id:
+          type: string
+          minLength: 1
+        data:
+          type: object
+          additionalProperties: true
+        version:
+          type: integer
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CollectionPage:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Collection'
+          maxItems: 200
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          maxLength: 4096
+    RecordPage:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Record'
+          maxItems: 200
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          maxLength: 4096
+    FilterValue:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - string
+        properties:
+          kind:
+            const: string
+          string:
+            type: string
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - integer
+        properties:
+          kind:
+            const: integer
+          integer:
+            type: integer
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - boolean
+        properties:
+          kind:
+            const: boolean
+          boolean:
+            type: boolean
+    Filter:
+      type: object
+      additionalProperties: false
+      required:
+      - op
+      properties:
+        op:
+          type: string
+          enum:
+          - and
+          - or
+          - not
+          - 'true'
+          - 'false'
+          - eq
+          - neq
+          - in
+          - gt
+          - gte
+          - lt
+          - lte
+        field:
+          type: string
+          minLength: 1
+        value:
+          $ref: '#/components/schemas/FilterValue'
+        compare_field:
+          type: string
+          minLength: 1
+        values:
+          type: array
+          items:
+            $ref: '#/components/schemas/FilterValue'
+          maxItems: 32
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/Filter'
+      description: At most 64 nodes and depth 8. Comparisons require typed operands and declared record
+        fields. Only logical operators use children.

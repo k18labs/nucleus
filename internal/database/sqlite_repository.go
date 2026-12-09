@@ -96,21 +96,29 @@ func (r *sqliteRepository) ListCollections(ctx context.Context, scope identity.P
 }
 
 func (r *sqliteRepository) ListCollectionsByID(ctx context.Context, scope identity.ProjectScope, ids []string, exclude bool, limit int) ([]Collection, error) {
+	items, _, err := r.ListCollectionsPage(ctx, scope, ids, exclude, time.Time{}, "", limit)
+	return items, err
+}
+
+func (r *sqliteRepository) ListCollectionsPage(ctx context.Context, scope identity.ProjectScope, ids []string, exclude bool, afterCreatedAt time.Time, afterID string, limit int) ([]Collection, bool, error) {
 	if err := r.checkScope(scope); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := checkListLimit(limit); err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	if afterCreatedAt.IsZero() != (afterID == "") {
+		return nil, false, fmt.Errorf("%w: incomplete collection cursor", ErrInvalid)
 	}
 	if len(ids) > policy.MaxRules {
-		return nil, fmt.Errorf("%w: too many collection IDs", ErrInvalid)
+		return nil, false, fmt.Errorf("%w: too many collection IDs", ErrInvalid)
 	}
 	query := `SELECT ` + collectionColumns + ` FROM collections WHERE project_id = ?`
 	args := []any{scope.ProjectID()}
 	if len(ids) > 0 {
 		encoded, err := json.Marshal(ids)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if exclude {
 			query += " AND id NOT IN"
@@ -120,24 +128,31 @@ func (r *sqliteRepository) ListCollectionsByID(ctx context.Context, scope identi
 		query += " (SELECT value FROM json_each(?))"
 		args = append(args, string(encoded))
 	} else if !exclude {
-		return []Collection{}, nil
+		return []Collection{}, false, nil
+	}
+	if afterID != "" {
+		query += " AND (created_at, id) > (?, ?)"
+		args = append(args, sqliteTimestamp(afterCreatedAt), afterID)
 	}
 	query += " ORDER BY created_at, id LIMIT ?"
-	args = append(args, limit)
+	args = append(args, limit+1)
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("list collections: %w", err)
+		return nil, false, fmt.Errorf("list collections: %w", err)
 	}
 	defer rows.Close()
 	collections := make([]Collection, 0)
 	for rows.Next() {
+		if len(collections) == limit {
+			return collections, true, nil
+		}
 		collection, err := scanCollection(rows)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		collections = append(collections, collection)
 	}
-	return collections, rows.Err()
+	return collections, false, rows.Err()
 }
 
 func (r *sqliteRepository) GetCollection(ctx context.Context, scope identity.ProjectScope, collectionID string) (Collection, error) {
@@ -380,7 +395,7 @@ func mutationMiss(row *sql.Row) error {
 	case err != nil:
 		return fmt.Errorf("read mutation target: %w", err)
 	default:
-		return ErrConflict
+		return ErrStaleVersion
 	}
 }
 

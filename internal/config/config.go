@@ -3,6 +3,8 @@ package config
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -65,9 +68,11 @@ type Config struct {
 }
 
 type ServerConfig struct {
-	Listen     string `toml:"listen"`
-	GRPCListen string `toml:"grpc_listen"`
-	PublicURL  string `toml:"public_url"`
+	Listen      string `toml:"listen"`
+	GRPCListen  string `toml:"grpc_listen"`
+	PublicURL   string `toml:"public_url"`
+	TLSCertFile string `toml:"tls_cert_file,omitempty"`
+	TLSKeyFile  string `toml:"tls_key_file,omitempty"`
 }
 
 type DatabaseConfig struct {
@@ -154,6 +159,9 @@ func (cfg Config) validate() error {
 	if err != nil || publicURL.Host == "" || (publicURL.Scheme != "http" && publicURL.Scheme != "https") {
 		return fmt.Errorf("validate config: server.public_url must be an absolute HTTP(S) URL")
 	}
+	if _, err := cfg.Server.ListenerTLS(cfg.Server.Listen); err != nil {
+		return err
+	}
 	if cfg.Database.Driver != "sqlite" {
 		return fmt.Errorf("validate config: unsupported database.driver %q", cfg.Database.Driver)
 	}
@@ -193,4 +201,39 @@ func requirePath(name, path string) error {
 		return fmt.Errorf("validate config: %s must not be blank", name)
 	}
 	return nil
+}
+
+// ListenerTLS validates transport security before opening a listener.
+// Only a loopback address may use cleartext.
+func (s ServerConfig) ListenerTLS(address string) (*tls.Config, error) {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, fmt.Errorf("invalid listener: %w", err)
+	}
+	loopback := strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
+	if !loopback {
+		u, err := url.ParseRequestURI(s.PublicURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+			return nil, fmt.Errorf("external listener requires an HTTPS server.public_url")
+		}
+	}
+	if loopback && s.TLSCertFile == "" && s.TLSKeyFile == "" {
+		return nil, nil
+	}
+	if s.TLSCertFile == "" || s.TLSKeyFile == "" {
+		return nil, fmt.Errorf("listener requires both server.tls_cert_file and server.tls_key_file")
+	}
+	pair, err := tls.LoadX509KeyPair(s.TLSCertFile, s.TLSKeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load listener certificate and key: %w", err)
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return nil, fmt.Errorf("parse listener certificate: %w", err)
+	}
+	now := time.Now()
+	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+		return nil, fmt.Errorf("listener certificate is outside its validity period")
+	}
+	return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}, nil
 }

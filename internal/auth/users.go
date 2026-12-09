@@ -290,7 +290,18 @@ func (s *Service) recordProjectAttempt(ctx context.Context, projectID string, ac
 		return fmt.Errorf("begin project authentication audit: %w", err)
 	}
 	defer tx.Rollback()
-	if err := s.appendProjectAudit(ctx, tx, projectID, actor, action, "user", targetID, outcome); err != nil {
+	// An anonymous attempt at a nonexistent project cannot use a project
+	// audit row. Record it without caller-supplied identifiers.
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?)", projectID).Scan(&exists); err != nil {
+		return fmt.Errorf("resolve authentication audit project: %w", err)
+	}
+	if !exists && actor == nil {
+		err = s.appendAuthAudit(ctx, tx, "", nil, action, outcome, targetID)
+	} else {
+		err = s.appendProjectAudit(ctx, tx, projectID, actor, action, "user", targetID, outcome)
+	}
+	if err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

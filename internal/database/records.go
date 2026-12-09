@@ -17,9 +17,10 @@ const (
 )
 
 var (
-	ErrInvalid  = errors.New("invalid database input")
-	ErrNotFound = errors.New("database resource not found")
-	ErrConflict = errors.New("database resource conflict")
+	ErrInvalid      = errors.New("invalid database input")
+	ErrNotFound     = errors.New("database resource not found")
+	ErrConflict     = errors.New("database resource conflict")
+	ErrStaleVersion = fmt.Errorf("%w: stale record version", ErrConflict)
 )
 
 type Collection struct {
@@ -47,6 +48,7 @@ type Repository interface {
 	ListCollections(ctx context.Context, scope identity.ProjectScope, limit int) ([]Collection, error)
 	// ListCollectionsByID includes or excludes the supplied IDs before applying the limit.
 	ListCollectionsByID(ctx context.Context, scope identity.ProjectScope, ids []string, exclude bool, limit int) ([]Collection, error)
+	ListCollectionsPage(ctx context.Context, scope identity.ProjectScope, ids []string, exclude bool, afterCreatedAt time.Time, afterID string, limit int) ([]Collection, bool, error)
 	GetCollection(ctx context.Context, scope identity.ProjectScope, collectionID string) (Collection, error)
 	CreateRecord(ctx context.Context, scope identity.ProjectScope, collectionID string, data map[string]json.RawMessage) (Record, error)
 	GetRecord(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string) (Record, error)

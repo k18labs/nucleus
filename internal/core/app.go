@@ -3,6 +3,7 @@ package core
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -18,8 +19,13 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/config"
+	"github.com/k18labs/nucleus/internal/database"
+	"github.com/k18labs/nucleus/internal/gateway"
+	"github.com/k18labs/nucleus/internal/gateway/rest"
 	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
+	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/projects"
 )
 
@@ -117,7 +123,7 @@ type App struct {
 }
 
 // Start validates the listener, exclusively opens and migrates the database,
-// wires local services, then opens the loopback listener.
+// wires local services, then opens the HTTP listener.
 func Start(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -125,7 +131,11 @@ func Start(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, e
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if err := validateLoopback(cfg.Server.Listen); err != nil {
+	if cfg.Limits.RequestBytes <= 0 {
+		return nil, fmt.Errorf("request byte limit must be positive")
+	}
+	tlsConfig, err := cfg.Server.ListenerTLS(cfg.Server.Listen)
+	if err != nil {
 		return nil, err
 	}
 	lock, err := AcquireDatabaseLock(cfg.Database.Path)
@@ -153,9 +163,29 @@ func Start(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, e
 		return nil, err
 	}
 
+	passwords, err := auth.NewDefaultPasswordManager(2)
+	if err != nil {
+		return nil, err
+	}
+	authService, err := auth.NewService(db, passwords)
+	if err != nil {
+		return nil, err
+	}
+	dataService := database.NewService(database.NewSQLiteRepository(db), policy.NewSQLiteRepository(db))
+	cursors, err := gateway.NewCursors()
+	if err != nil {
+		return nil, err
+	}
+	api := rest.New(authService, dataService, cursors, new(gateway.LoginLimiter), cfg.Limits.RequestBytes)
 	listener, err := net.Listen("tcp", cfg.Server.Listen)
 	if err != nil {
 		return nil, fmt.Errorf("listen on %q: %w", cfg.Server.Listen, err)
+	}
+	if tlsConfig != nil {
+		listener = tls.NewListener(listener, tlsConfig)
+	} else if !listener.Addr().(*net.TCPAddr).IP.IsLoopback() {
+		_ = listener.Close()
+		return nil, fmt.Errorf("cleartext listener resolved outside loopback")
 	}
 	app := &App{
 		listener: listener,
@@ -165,11 +195,14 @@ func Start(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, e
 		logger:   logger,
 	}
 	mux := http.NewServeMux()
+	mux.Handle("/v1/", api)
 	mux.HandleFunc("/health/live", healthHandler(func() bool { return true }))
 	mux.HandleFunc("/health/ready", healthHandler(app.ready.Load))
 	app.server = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       gateway.HandlerTimeout,
+		WriteTimeout:      gateway.HandlerTimeout,
 		IdleTimeout:       30 * time.Second,
 	}
 	app.ready.Store(true)
@@ -179,7 +212,7 @@ func Start(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, e
 	return app, nil
 }
 
-// Addr is the actual loopback listener address. It is useful when port zero
+// Addr is the actual HTTP listener address. It is useful when port zero
 // was requested for an ephemeral local listener.
 func (a *App) Addr() net.Addr {
 	if a == nil || a.listener == nil {
@@ -189,7 +222,7 @@ func (a *App) Addr() net.Addr {
 }
 
 // Projects returns the installation-local project catalog. No HTTP project
-// routes are exposed until authenticated scope middleware exists.
+// management routes are exposed by this milestone.
 func (a *App) Projects() projects.Repository {
 	if a == nil {
 		return nil
@@ -197,7 +230,7 @@ func (a *App) Projects() projects.Repository {
 	return a.projects
 }
 
-// Serve serves health endpoints until cancellation, an error, or Close.
+// Serve serves project and health endpoints until cancellation, an error, or Close.
 func (a *App) Serve(ctx context.Context) error {
 	if a == nil || a.server == nil || a.listener == nil {
 		return fmt.Errorf("serve nucleus: application is not started")
@@ -246,21 +279,6 @@ func (a *App) Close() error {
 		a.logger.Info("nucleus stopped", "operation", "shutdown", "outcome", outcome(a.closeErr))
 	})
 	return a.closeErr
-}
-
-func validateLoopback(address string) error {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return fmt.Errorf("validate server listen address: %w", err)
-	}
-	if strings.EqualFold(host, "localhost") {
-		return nil
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return fmt.Errorf("validate server listen address: v0.1 serves only on loopback")
-	}
-	return nil
 }
 
 func healthHandler(healthy func() bool) http.HandlerFunc {
