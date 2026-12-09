@@ -3,46 +3,27 @@ package admin
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 
-	"github.com/k18labs/nucleus/internal/auth"
+	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/policy"
 )
 
-const (
-	ownerRoleID                = "owner"
-	collectionCreationPolicyID = "owner-collection-create"
-	maxLegacyRolePermissions   = 1024
-)
+const collectionCreationPolicyID = "owner-collection-create"
 
-type builtInRole struct {
-	id, name, permissions string
-}
-
-// Permission JSON is sorted so equivalent legacy permission sets can be compared.
-var builtInRoles = [...]builtInRole{
-	{ownerRoleID, auth.ProjectOwnerRoleName, `["audit.read","collection.create","collection.read","membership.manage","policy.manage","record.delete","record.read","record.write","user.manage"]`},
-	{"administrator", "administrator", `["audit.read","collection.read","membership.manage","policy.manage","user.manage"]`},
-	{"developer", "developer", `["collection.read"]`},
-	{"auditor", "auditor", `["audit.read"]`},
-	{"application-user", "application user", `["record.delete","record.read","record.write"]`},
-}
-
-func seedProjectRole(ctx context.Context, tx *sql.Tx, projectID string, role builtInRole) (string, error) {
+func seedProjectRole(ctx context.Context, tx *sql.Tx, projectID string, role identity.ProjectRoleDefinition) (string, error) {
 	result, err := tx.ExecContext(ctx, `INSERT INTO roles(project_id, id, name, permissions_json, version) VALUES (?, ?, ?, ?, 1)
-		ON CONFLICT DO NOTHING`, projectID, role.id, role.name, role.permissions)
+		ON CONFLICT DO NOTHING`, projectID, role.ID, role.Name, role.PermissionsJSON)
 	if err != nil {
-		return "", fmt.Errorf("seed project role %q: %w", role.name, err)
+		return "", fmt.Errorf("seed project role %q: %w", role.Name, err)
 	}
 	count, err := result.RowsAffected()
 	if err != nil {
-		return "", fmt.Errorf("check project role seed %q: %w", role.name, err)
+		return "", fmt.Errorf("check project role seed %q: %w", role.Name, err)
 	}
 	if count == 1 {
-		return role.id, nil
+		return role.ID, nil
 	}
 
 	// The name and permission set identify a legacy built-in role. Its
@@ -50,23 +31,18 @@ func seedProjectRole(ctx context.Context, tx *sql.Tx, projectID string, role bui
 	var id string
 	var stored []byte
 	err = tx.QueryRowContext(ctx, `SELECT r.id,
-		CASE WHEN length(CAST(r.permissions_json AS BLOB)) <= 16384 THEN r.permissions_json END
+		CASE WHEN length(CAST(r.permissions_json AS BLOB)) <= ?4 THEN r.permissions_json END
 		FROM roles AS r WHERE r.project_id = ?1 AND r.name = ?2 AND typeof(r.version) = 'integer' AND r.version > 0
 		AND NOT EXISTS (
 			SELECT 1 FROM roles WHERE project_id = ?1 AND id = ?3 AND name <> ?2
-		)`, projectID, role.name, role.id).Scan(&id, &stored)
+		)`, projectID, role.Name, role.ID, identity.MaxProjectRolePermissionsJSONBytes).Scan(&id, &stored)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("read legacy project role %q: %w", role.name, err)
+		return "", fmt.Errorf("read legacy project role %q: %w", role.Name, err)
 	}
-	var permissions []string
-	if id != "" && json.Unmarshal(stored, &permissions) == nil && len(permissions) <= maxLegacyRolePermissions {
-		slices.Sort(permissions)
-		normalized, err := json.Marshal(slices.Compact(permissions))
-		if err == nil && string(normalized) == role.permissions {
-			return id, nil
-		}
+	if id != "" && role.MatchesPermissions(stored) {
+		return id, nil
 	}
-	return "", fmt.Errorf("%w: role %q", ErrStarterSeedConflict, role.name)
+	return "", fmt.Errorf("%w: role %q", ErrStarterSeedConflict, role.Name)
 }
 
 func seedCollectionCreationPolicy(ctx context.Context, tx *sql.Tx, projectID, createdAt string) error {

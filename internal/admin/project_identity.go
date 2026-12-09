@@ -13,7 +13,8 @@ import (
 )
 
 var (
-	ErrInvalidRole     = errors.New("role must be a canonical built-in project role name")
+	ErrInvalidRole     = auth.ErrInvalidProjectRole
+	ErrRoleConflict    = auth.ErrConflictingProjectRole
 	ErrNotFound        = auth.ErrProjectTargetNotFound
 	ErrLastActiveOwner = auth.ErrLastActiveOwner
 )
@@ -101,26 +102,11 @@ func (s *Service) ListMemberships(ctx context.Context, scope identity.ProjectSco
 }
 
 func (s *Service) GrantRole(ctx context.Context, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleName string) error {
-	if !scope.Valid() || !scope.HasPermission("membership.manage") {
-		return ErrDenied
-	}
-	if !isBuiltInRoleName(roleName) {
-		return ErrInvalidRole
-	}
 	return projectAdministrationError(s.auth.GrantRoleByName(ctx, scope, principalType, principalID, roleName))
 }
 
 func (s *Service) RevokeRole(ctx context.Context, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleName string) error {
 	return projectAdministrationError(s.auth.RevokeRoleByName(ctx, scope, principalType, principalID, roleName))
-}
-
-func isBuiltInRoleName(name string) bool {
-	for _, role := range builtInRoles {
-		if role.name == name {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Service) DisableUser(ctx context.Context, scope identity.ProjectScope, userID string) error {

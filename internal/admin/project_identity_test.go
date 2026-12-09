@@ -138,6 +138,141 @@ func TestProjectUserListCapsLimitAndContinuesAfterRemovedCursorRow(t *testing.T)
 	}
 }
 
+func TestGrantRoleRejectsIncompatibleBuiltInPermissions(t *testing.T) {
+	db, service, login, owner, _ := prepareProjectIdentity(t)
+	ctx := t.Context()
+	memberID := inviteProjectUser(t, service, login, owner, "recipient@example.test")
+	execSQL(t, db, "UPDATE roles SET permissions_json = ? WHERE project_id = ? AND name = 'auditor'",
+		`["audit.read","membership.manage"]`, owner.ProjectID())
+	if err := service.GrantRole(ctx, owner, identity.PrincipalUser, memberID, "auditor"); !errors.Is(err, admin.ErrRoleConflict) {
+		t.Fatalf("grant of auditor with incompatible stored permissions: %v", err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM memberships WHERE project_id = ?1 AND principal_type = 'user' AND principal_id = ?2) +
+		(SELECT count(*) FROM audit_events WHERE project_id = ?1 AND action = 'membership.assign' AND target_id = ?2)`,
+		owner.ProjectID(), memberID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("invalid grant left %d membership or audit rows: %v", count, err)
+	}
+
+	execSQL(t, db, "UPDATE roles SET id = 'legacy-auditor', permissions_json = ? WHERE project_id = ? AND name = 'auditor'",
+		`["audit.read", "audit.read"]`, owner.ProjectID())
+	if err := service.GrantRole(ctx, owner, identity.PrincipalUser, memberID, "auditor"); err != nil {
+		t.Fatalf("compatible legacy auditor: %v", err)
+	}
+	var assignedID string
+	if err := db.QueryRowContext(ctx, `SELECT role_id FROM memberships WHERE project_id = ? AND principal_type = 'user' AND principal_id = ?`,
+		owner.ProjectID(), memberID).Scan(&assignedID); err != nil || assignedID != "legacy-auditor" {
+		t.Fatalf("compatible legacy role assignment = %q, %v", assignedID, err)
+	}
+}
+
+func TestProjectInvitationReissuesOnlyAnExpiredPendingChallenge(t *testing.T) {
+	db, service, login, owner, _ := prepareProjectIdentity(t)
+	ctx := t.Context()
+	const email = "waiting@example.test"
+	invitation, err := service.CreateInvitation(ctx, owner, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateInvitation(ctx, owner, "Waiting@Example.test"); !errors.Is(err, auth.ErrInvitationUnavailable) {
+		t.Fatalf("live duplicate invitation: %v", err)
+	}
+
+	expireProjectInvitation(t, db, owner.ProjectID(), invitation.ID)
+	reissued, err := service.CreateInvitation(ctx, owner, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reissued.UserID != invitation.UserID || reissued.ID != invitation.ID || reissued.Token == invitation.Token {
+		t.Fatal("reissue did not rotate the credential for the original pending user")
+	}
+	var auditActor string
+	if err := db.QueryRowContext(ctx, `SELECT actor_id FROM audit_events
+		WHERE project_id = ? AND action = 'user.invite.reissue' AND target_id = ? AND outcome = 'success'`,
+		owner.ProjectID(), invitation.UserID).Scan(&auditActor); err != nil || auditActor != owner.Principal().ID() {
+		t.Fatalf("reissue audit actor = %q, %v", auditActor, err)
+	}
+	if err := login.CompleteInvitation(ctx, owner.ProjectID(), invitation.Token, invitedPassword); !errors.Is(err, auth.ErrInvalidVerification) {
+		t.Fatalf("old invitation after reissue: %v", err)
+	}
+	if err := login.CompleteInvitation(ctx, owner.ProjectID(), reissued.Token, invitedPassword); err != nil {
+		t.Fatal(err)
+	}
+	if err := login.CompleteInvitation(ctx, owner.ProjectID(), reissued.Token, invitedPassword); !errors.Is(err, auth.ErrInvalidVerification) {
+		t.Fatalf("replayed replacement invitation: %v", err)
+	}
+	expireProjectInvitation(t, db, owner.ProjectID(), reissued.ID)
+	if _, err := service.CreateInvitation(ctx, owner, email); !errors.Is(err, auth.ErrInvitationUnavailable) {
+		t.Fatalf("reissue for active account: %v", err)
+	}
+}
+
+func TestProjectInvitationReissueRejectsDisabledAndLegacyRegistrationAccounts(t *testing.T) {
+	db, service, login, owner, _ := prepareProjectIdentity(t)
+	ctx := t.Context()
+	const disabledEmail = "disabled-invite@example.test"
+	disabled, err := service.CreateInvitation(ctx, owner, disabledEmail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.DisableUser(ctx, owner, disabled.UserID); err != nil {
+		t.Fatal(err)
+	}
+	expireProjectInvitation(t, db, owner.ProjectID(), disabled.ID)
+	if _, err := service.CreateInvitation(ctx, owner, disabledEmail); !errors.Is(err, auth.ErrInvitationUnavailable) {
+		t.Fatalf("reissue for disabled account: %v", err)
+	}
+
+	const legacyEmail = "legacy-invite@example.test"
+	legacy, err := login.RegisterUser(ctx, owner.ProjectID(), legacyEmail, invitedPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expireProjectInvitation(t, db, owner.ProjectID(), legacy.ID)
+	if _, err := service.CreateInvitation(ctx, owner, legacyEmail); !errors.Is(err, auth.ErrInvitationUnavailable) {
+		t.Fatalf("reissue for a pending legacy self-registration challenge: %v", err)
+	}
+}
+
+func TestProjectInvitationReissueAuditFailurePreservesOriginalChallenge(t *testing.T) {
+	db, service, _, owner, _ := prepareProjectIdentity(t)
+	ctx := t.Context()
+	const email = "original-invite@example.test"
+	invitation, err := service.CreateInvitation(ctx, owner, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expireProjectInvitation(t, db, owner.ProjectID(), invitation.ID)
+	execSQL(t, db, `CREATE TRIGGER reject_reissue_audit BEFORE INSERT ON audit_events WHEN NEW.action = 'user.invite.reissue'
+		BEGIN SELECT RAISE(ABORT, 'reissue audit failed'); END`)
+	reissued, err := service.CreateInvitation(ctx, owner, email)
+	if err == nil || !strings.Contains(err.Error(), "reissue audit failed") || reissued.Token != "" {
+		t.Fatalf("reissue with failing audit returned credential=%t, err=%v", reissued.Token != "", err)
+	}
+	var storedHash []byte
+	var expires string
+	if err := db.QueryRowContext(ctx, `SELECT token_hash,expires_at FROM challenges WHERE project_id = ? AND id = ?`,
+		owner.ProjectID(), invitation.ID).Scan(&storedHash, &expires); err != nil {
+		t.Fatal(err)
+	}
+	wantHash := sha256.Sum256([]byte(invitation.Token))
+	if string(storedHash) != string(wantHash[:]) || expires != expiredInvitationTime {
+		t.Fatal("failed reissue changed the stored hash or expiry")
+	}
+	execSQL(t, db, "DROP TRIGGER reject_reissue_audit")
+	if _, err := service.CreateInvitation(ctx, owner, email); err != nil {
+		t.Fatalf("retry after reissue rollback: %v", err)
+	}
+}
+
+const expiredInvitationTime = "2000-01-01T00:00:00.000000000Z"
+
+func expireProjectInvitation(t *testing.T, db *sql.DB, projectID, challengeID string) {
+	t.Helper()
+	execSQL(t, db, "UPDATE challenges SET expires_at = ? WHERE project_id = ? AND id = ?", expiredInvitationTime, projectID, challengeID)
+}
+
 func TestProjectMembershipUsesCanonicalRoleNamesAndProtectsAnOwner(t *testing.T) {
 	db, service, login, owner, _ := prepareProjectIdentity(t)
 	ctx := t.Context()

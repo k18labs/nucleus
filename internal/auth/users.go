@@ -69,7 +69,8 @@ func (s *Service) RegisterUser(ctx context.Context, projectID, email, password s
 }
 
 // CreateInvitation issues a challenge for a pending project user with no
-// stored password. Token is returned only after the invitation is committed.
+// stored password, or replaces an expired challenge for the same account.
+// Token is returned only after the invitation is committed.
 func (s *Service) CreateInvitation(ctx context.Context, scope identity.ProjectScope, email string) (VerificationChallenge, error) {
 	var challenge VerificationChallenge
 	err := s.manageProject(ctx, scope, "user.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
@@ -77,19 +78,52 @@ func (s *Service) CreateInvitation(ctx context.Context, scope identity.ProjectSc
 		if err != nil {
 			return err
 		}
+		action := "user.invite"
 		challenge, err = s.issueVerificationChallenge(ctx, tx, current.ProjectID(), normalized, sql.NullString{}, invitationPurpose)
 		if errors.Is(err, ErrRegistrationUnavailable) {
-			return ErrInvitationUnavailable
+			action = "user.invite.reissue"
+			challenge, err = s.reissueInvitation(ctx, tx, current.ProjectID(), normalized)
 		}
 		if err != nil {
 			return err
 		}
-		return s.auditProjectMutation(ctx, tx, current, "user.invite", "user", challenge.UserID)
+		return s.auditProjectMutation(ctx, tx, current, action, "user", challenge.UserID)
 	})
 	if err != nil {
 		return VerificationChallenge{}, err
 	}
 	return challenge, nil
+}
+
+func (s *Service) reissueInvitation(ctx context.Context, tx *sql.Tx, projectID, normalized string) (VerificationChallenge, error) {
+	var userID, storedExpiry string
+	err := tx.QueryRowContext(ctx, `SELECT u.id,c.expires_at
+		FROM users u JOIN challenges c ON c.project_id = u.project_id AND c.id = u.id
+		WHERE u.project_id = ? AND u.email_normalized = ? AND u.status = 'pending'
+			AND u.password_hash IS NULL AND u.verified_at IS NULL
+			AND c.purpose = ? AND c.consumed_at IS NULL`, projectID, normalized, invitationPurpose).Scan(&userID, &storedExpiry)
+	if errors.Is(err, sql.ErrNoRows) {
+		return VerificationChallenge{}, ErrInvitationUnavailable
+	}
+	if err != nil {
+		return VerificationChallenge{}, fmt.Errorf("read existing invitation: %w", err)
+	}
+	now := s.now().UTC()
+	expiresAt, err := time.Parse(authTimeLayout, storedExpiry)
+	if err != nil || expiresAt.After(now) {
+		return VerificationChallenge{}, ErrInvitationUnavailable
+	}
+	token, tokenHash, err := newOpaqueCredential()
+	if err != nil {
+		return VerificationChallenge{}, err
+	}
+	expiresAt = now.Add(emailVerificationLifetime)
+	if err := updateProjectTarget(ctx, tx, "rotate expired invitation", `UPDATE challenges SET token_hash = ?, expires_at = ?
+		WHERE project_id = ? AND id = ? AND purpose = ? AND consumed_at IS NULL`,
+		tokenHash[:], formatAuthTime(expiresAt), projectID, userID, invitationPurpose); err != nil {
+		return VerificationChallenge{}, err
+	}
+	return VerificationChallenge{ID: userID, UserID: userID, Token: token, ExpiresAt: expiresAt}, nil
 }
 
 func (s *Service) issueVerificationChallenge(ctx context.Context, tx *sql.Tx, projectID, normalized string, passwordHash sql.NullString, purpose string) (VerificationChallenge, error) {

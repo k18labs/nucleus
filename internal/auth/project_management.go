@@ -11,24 +11,24 @@ import (
 )
 
 var (
-	ErrLastActiveOwner       = errors.New("cannot remove the last active project owner")
-	ErrProjectTargetNotFound = errors.New("project administration target not found")
-	ErrMembershipExists      = errors.New("project membership already exists")
+	ErrLastActiveOwner        = errors.New("cannot remove the last active project owner")
+	ErrProjectTargetNotFound  = errors.New("project administration target not found")
+	ErrMembershipExists       = errors.New("project membership already exists")
+	ErrInvalidProjectRole     = errors.New("role must be a canonical built-in project role name")
+	ErrConflictingProjectRole = errors.New("stored permissions conflict with the built-in project role")
 )
-
-const ProjectOwnerRoleName = "owner"
 
 // AssignRole supports the existing internal role-ID callers. Public project
 // administration grants only allowlisted canonical names via GrantRoleByName.
 func (s *Service) AssignRole(ctx context.Context, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleID string) error {
-	return s.grantRole(ctx, scope, principalType, principalID, `SELECT id,name FROM roles WHERE project_id = ? AND id = ?`, roleID)
+	return s.grantRole(ctx, scope, principalType, principalID, roleID, false)
 }
 
 func (s *Service) GrantRoleByName(ctx context.Context, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleName string) error {
-	return s.grantRole(ctx, scope, principalType, principalID, `SELECT id,name FROM roles WHERE project_id = ? AND name = ?`, roleName)
+	return s.grantRole(ctx, scope, principalType, principalID, roleName, true)
 }
 
-func (s *Service) grantRole(ctx context.Context, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleQuery, roleKey string) error {
+func (s *Service) grantRole(ctx context.Context, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleKey string, byName bool) error {
 	// Installation operators acquire project ownership only through project
 	// creation or adoption.
 	if principalType != identity.PrincipalUser {
@@ -36,15 +36,30 @@ func (s *Service) grantRole(ctx context.Context, scope identity.ProjectScope, pr
 	}
 	return s.manageProject(ctx, scope, "membership.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
 		projectID := current.ProjectID()
+		const selectRole = `SELECT id,name,
+			CASE WHEN length(CAST(permissions_json AS BLOB)) <= ?1 THEN permissions_json END
+			FROM roles WHERE project_id = ?2 AND `
+		query := selectRole + "id = ?3"
+		if byName {
+			if _, allowed := identity.BuiltInProjectRoleByName(roleKey); !allowed {
+				return ErrInvalidProjectRole
+			}
+			query = selectRole + "name = ?3"
+		}
 		var roleID, roleName string
-		err := tx.QueryRowContext(ctx, roleQuery, projectID, roleKey).Scan(&roleID, &roleName)
+		var storedPermissions []byte
+		err := tx.QueryRowContext(ctx, query, identity.MaxProjectRolePermissionsJSONBytes, projectID, roleKey).Scan(&roleID, &roleName, &storedPermissions)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrProjectTargetNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("resolve project role: %w", err)
 		}
-		if roleName == ProjectOwnerRoleName {
+		if role, builtIn := identity.BuiltInProjectRoleByName(roleName); builtIn &&
+			(roleID == "" || !role.MatchesPermissions(storedPermissions)) {
+			return ErrConflictingProjectRole
+		}
+		if roleName == identity.ProjectOwnerRoleName {
 			if current.Principal().Type() == principalType && current.Principal().ID() == principalID {
 				return ErrProjectAccessDenied
 			}
@@ -85,12 +100,12 @@ func (s *Service) grantRole(ctx context.Context, scope identity.ProjectScope, pr
 
 func (s *Service) RevokeRoleByName(ctx context.Context, scope identity.ProjectScope, principalType identity.PrincipalType, principalID, roleName string) error {
 	return s.manageProject(ctx, scope, "membership.manage", func(tx *sql.Tx, current identity.ProjectScope) error {
-		if roleName == ProjectOwnerRoleName || principalType == identity.PrincipalOperator {
+		if roleName == identity.ProjectOwnerRoleName || principalType == identity.PrincipalOperator {
 			if err := requireProjectOwner(ctx, tx, current); err != nil {
 				return err
 			}
 		}
-		if roleName == ProjectOwnerRoleName {
+		if roleName == identity.ProjectOwnerRoleName {
 			if err := ensureProjectRetainsOwner(ctx, tx, current.ProjectID(), principalType, principalID); err != nil {
 				return err
 			}
@@ -233,7 +248,7 @@ func hasProjectOwner(ctx context.Context, tx *sql.Tx, projectID string, principa
 		SELECT 1 FROM roles r JOIN memberships m ON m.project_id = r.project_id AND m.role_id = r.id
 		WHERE r.project_id = ? AND r.name = ? AND ((m.principal_type, m.principal_id) = (?, ?)) <> ?
 		AND `+activeOwnerMember+`
-	)`, projectID, ProjectOwnerRoleName, principalType, principalID, excludeTarget).Scan(&exists)
+	)`, projectID, identity.ProjectOwnerRoleName, principalType, principalID, excludeTarget).Scan(&exists)
 	if err != nil {
 		return false, fmt.Errorf("check project ownership: %w", err)
 	}
@@ -285,7 +300,7 @@ func ensureOperatorProjectsRetainOwners(ctx context.Context, tx *sql.Tx, operato
 			AND (m.principal_type, m.principal_id) <> ('operator', ?1)
 			AND `+activeOwnerMember+`
 		)
-	)`, operatorID, ProjectOwnerRoleName).Scan(&wouldOrphan)
+	)`, operatorID, identity.ProjectOwnerRoleName).Scan(&wouldOrphan)
 	if err != nil {
 		return fmt.Errorf("check operator's project ownership: %w", err)
 	}

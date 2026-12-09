@@ -27,7 +27,7 @@ const (
 	authTimeLayout      = "2006-01-02T15:04:05.000000000Z"
 	maxRoleMemberships  = 64
 	maxScopePermissions = 1024
-	maxRolePermissions  = 1024
+	maxRolePermissions  = identity.MaxProjectRolePermissions
 )
 
 var (
@@ -332,7 +332,7 @@ func readProjectRoles(ctx context.Context, tx *sql.Tx, principal identity.Princi
 		if err := rows.Scan(&roleID, &rawPermissions); err != nil {
 			return identity.ProjectScope{}, fmt.Errorf("read project role: %w", err)
 		}
-		if len(rawPermissions) == 0 || len(rawPermissions) > 16*1024 {
+		if len(rawPermissions) == 0 || len(rawPermissions) > identity.MaxProjectRolePermissionsJSONBytes {
 			return identity.ProjectScope{}, fmt.Errorf("project role permissions exceed the supported size")
 		}
 		if len(roleIDs) >= maxRoleMemberships {

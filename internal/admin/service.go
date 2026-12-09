@@ -97,12 +97,12 @@ func (s *Service) AdoptStarter(ctx context.Context, scope identity.PlatformScope
 // the seeded owner role grants. Record permissions require an explicit allow policy.
 func (s *Service) establishOwnership(ctx context.Context, tx *sql.Tx, scope identity.PlatformScope, projectID, action string) error {
 	var assignedRoleID string
-	for _, role := range builtInRoles {
+	for _, role := range identity.BuiltInProjectRoles() {
 		id, err := seedProjectRole(ctx, tx, projectID, role)
 		if err != nil {
 			return err
 		}
-		if role.id == ownerRoleID {
+		if role.Name == identity.ProjectOwnerRoleName {
 			assignedRoleID = id
 		}
 	}
