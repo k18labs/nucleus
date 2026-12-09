@@ -82,12 +82,13 @@ func TestRunInitCreatesAndPreservesLocalFoundationWithoutPrintingToken(t *testin
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
-	var projectID, projectName, projectSlug string
-	if err := db.QueryRow(`SELECT id, name, slug FROM projects`).Scan(&projectID, &projectName, &projectSlug); err != nil {
+	defer db.Close()
+	var projectID, projectName, projectSlug, starterState string
+	if err := db.QueryRow(`SELECT p.id, p.name, p.slug, s.state FROM projects p JOIN starter_project s ON s.project_id = p.id`).Scan(&projectID, &projectName, &projectSlug, &starterState); err != nil {
 		t.Fatalf("query starter project: %v", err)
 	}
-	if projectID == "" || projectName != "Starter Project" || projectSlug != "starter" {
-		t.Fatalf("starter project = %q %q %q", projectID, projectName, projectSlug)
+	if projectID == "" || projectName != "Starter Project" || projectSlug != "starter" || starterState != "unowned" {
+		t.Fatalf("starter project = %q %q %q %q", projectID, projectName, projectSlug, starterState)
 	}
 	var storedHash []byte
 	var expiresRaw string

@@ -1,2 +1,3 @@
 # Older builds recorded checkout-specific hashes for the other migrations.
 0004_platform_roles.sql text eol=lf
+0006_starter_project.sql text eol=lf

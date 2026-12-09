@@ -157,7 +157,7 @@ func runInit(parent context.Context, args []string, stdout, stderr io.Writer) (e
 		return err
 	}
 	if len(existing) == 0 {
-		if _, err := repo.Create(ctx, "Starter Project", "starter"); err != nil {
+		if _, err := repo.CreateStarter(ctx); err != nil {
 			return err
 		}
 	}

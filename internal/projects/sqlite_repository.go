@@ -21,22 +21,46 @@ func NewSQLiteRepository(db *sql.DB) Repository {
 }
 
 func (r *sqliteRepository) Create(ctx context.Context, name, slug string) (Project, error) {
-	if err := validateName(name); err != nil {
-		return Project{}, err
-	}
-	if err := validateSlug(slug); err != nil {
-		return Project{}, err
-	}
 	if r.db == nil {
 		return Project{}, fmt.Errorf("create project: database is nil")
+	}
+	return createRegularProject(ctx, r.db, name, slug)
+}
+
+type projectWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func createRegularProject(ctx context.Context, writer projectWriter, name, slug string) (Project, error) {
+	if slug == starterSlug {
+		return Project{}, ErrSlugExists
+	}
+	return createProject(ctx, writer, name, slug)
+}
+
+func createProject(ctx context.Context, writer projectWriter, name, slug string) (Project, error) {
+	if err := validateName(name); err != nil {
+		return Project{}, fmt.Errorf("%w: %v", ErrInvalidProject, err)
+	}
+	if err := validateSlug(slug); err != nil {
+		return Project{}, fmt.Errorf("%w: %v", ErrInvalidProject, err)
 	}
 	id, err := randomUUID()
 	if err != nil {
 		return Project{}, fmt.Errorf("create project id: %w", err)
 	}
 	project := Project{ID: id, Name: name, Slug: slug, Status: StatusActive, CreatedAt: time.Now().UTC()}
-	if _, err := r.db.ExecContext(ctx, `INSERT INTO projects(id, slug, name, status, created_at) VALUES (?, ?, ?, ?, ?)`, project.ID, project.Slug, project.Name, project.Status, project.CreatedAt.Format(time.RFC3339Nano)); err != nil {
+	result, err := writer.ExecContext(ctx, `INSERT INTO projects(id, slug, name, status, created_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(slug) DO NOTHING`, project.ID, project.Slug, project.Name, project.Status, project.CreatedAt.Format(time.RFC3339Nano))
+	if err != nil {
 		return Project{}, fmt.Errorf("create project: %w", err)
+	}
+	created, err := result.RowsAffected()
+	if err != nil {
+		return Project{}, fmt.Errorf("check project creation: %w", err)
+	}
+	if created == 0 {
+		return Project{}, ErrSlugExists
 	}
 	return project, nil
 }
@@ -49,13 +73,17 @@ func (r *sqliteRepository) Get(ctx context.Context, id string) (Project, error) 
 }
 
 func (r *sqliteRepository) List(ctx context.Context, limit int) ([]Project, error) {
+	return r.list(ctx, limit, `SELECT id, name, slug, status, created_at FROM projects ORDER BY created_at, id LIMIT ?`)
+}
+
+func (r *sqliteRepository) list(ctx context.Context, limit int, query string, args ...any) ([]Project, error) {
 	if limit < 1 || limit > maxListLimit {
 		return nil, fmt.Errorf("list projects: limit must be between 1 and %d", maxListLimit)
 	}
 	if r.db == nil {
 		return nil, fmt.Errorf("list projects: database is nil")
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT id, name, slug, status, created_at FROM projects ORDER BY created_at, id LIMIT ?`, limit)
+	rows, err := r.db.QueryContext(ctx, query, append(args, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("list projects: %w", err)
 	}

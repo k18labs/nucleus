@@ -1,0 +1,486 @@
+package admin_test
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/k18labs/nucleus/internal/admin"
+	"github.com/k18labs/nucleus/internal/audit"
+	"github.com/k18labs/nucleus/internal/auth"
+	"github.com/k18labs/nucleus/internal/database"
+	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/sqlite"
+	"github.com/k18labs/nucleus/internal/policy"
+	"github.com/k18labs/nucleus/internal/projects"
+)
+
+func TestCreateProjectSeedsOnlyBoundedProjectAccess(t *testing.T) {
+	db, service := setupAdmin(t)
+	authService, authenticated, scope := loginOperator(t, db, "operator")
+	const requestID = "00000000-0000-4000-8000-000000000001"
+	ctx := audit.WithRequestID(t.Context(), requestID)
+	project, err := service.CreateProject(ctx, scope, "Alpha Project", "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertProjectSeed(t, db, project.ID, scope.Principal())
+	assertProjectAudit(t, db, "project.create", project.ID, scope.Principal().ID(), requestID)
+
+	resolved, err := authService.ResolveProjectScope(ctx, authenticated, project.ID)
+	if err != nil || resolved.RoleID() != "owner" {
+		t.Fatalf("new project scope = %v, %v", resolved.RoleIDs(), err)
+	}
+	recordService := database.NewService(database.NewSQLiteRepository(db), policy.NewSQLiteRepository(db))
+	collection, err := recordService.CreateCollection(ctx, resolved, "articles", database.CollectionSchema{Fields: map[string]database.Field{}})
+	if err != nil {
+		t.Fatalf("owner could not create a schema: %v", err)
+	}
+	if _, err := recordService.CreateRecord(ctx, resolved, collection.ID, map[string]json.RawMessage{}); !errors.Is(err, database.ErrDenied) {
+		t.Fatalf("new project grants implicit record write: %v", err)
+	}
+	if _, _, _, _, err := recordService.ListRecords(ctx, resolved, collection.ID, nil, time.Time{}, "", 0); !errors.Is(err, database.ErrDenied) {
+		t.Fatalf("new project grants implicit record read: %v", err)
+	}
+	other := newProject(t, db, "other")
+	if _, err := authService.ResolveProjectScope(ctx, authenticated, other.ID); !errors.Is(err, auth.ErrProjectAccessDenied) {
+		t.Fatalf("operator has implicit access to a second project: %v", err)
+	}
+	assertProjects(t, service, scope.Principal(), project.ID)
+}
+
+func TestApplicationUserRecordAccessRequiresMatchingPolicy(t *testing.T) {
+	db, service := setupAdmin(t)
+	authService, owner, platform := loginOperator(t, db, "operator")
+	ctx := t.Context()
+	project, err := service.CreateProject(ctx, platform, "Alpha Project", "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerScope, err := authService.ResolveProjectScope(ctx, owner, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := database.NewService(database.NewSQLiteRepository(db), policy.NewSQLiteRepository(db))
+	collection, err := records.CreateCollection(ctx, ownerScope, "articles", database.CollectionSchema{Fields: map[string]database.Field{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const email, password = "member@example.test", "a different test passphrase"
+	candidate, err := authService.RegisterUser(ctx, project.ID, email, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := authService.VerifyEmail(ctx, project.ID, candidate.Token); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, db, "INSERT INTO memberships VALUES (?, 'user', ?, 'application-user', 'now')", project.ID, candidate.UserID)
+	session, err := authService.AuthenticateUser(ctx, project.ID, email, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := authService.ValidateAccess(ctx, session.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := authService.ResolveProjectScope(ctx, user, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := map[string]json.RawMessage{}
+	if _, err := records.CreateRecord(ctx, scope, collection.ID, data); !errors.Is(err, database.ErrDenied) {
+		t.Fatalf("record write before explicit permission policy: %v", err)
+	}
+	execSQL(t, db, `INSERT INTO policies(project_id, id, resource_type, action, effect, expression_json, version, created_at)
+		VALUES (?, 'record-write', 'record', 'record.write', 'allow', '{"op":"false"}', 1, 'now')`, project.ID)
+	if _, err := records.CreateRecord(ctx, scope, collection.ID, data); !errors.Is(err, database.ErrDenied) {
+		t.Fatalf("record write with nonmatching policy: %v", err)
+	}
+	execSQL(t, db, `UPDATE policies SET expression_json = '{"op":"true"}' WHERE project_id = ? AND id = 'record-write'`, project.ID)
+	record, err := records.CreateRecord(ctx, scope, collection.ID, data)
+	if err != nil {
+		t.Fatalf("record write with matching policy: %v", err)
+	}
+	if _, err := records.GetRecord(ctx, scope, collection.ID, record.ID); !errors.Is(err, database.ErrDenied) {
+		t.Fatalf("record read with write policy alone: %v", err)
+	}
+	execSQL(t, db, `INSERT INTO policies(project_id, id, resource_type, resource_id, action, effect, expression_json, version, created_at)
+		VALUES (?, 'record-read', 'record', ?, 'record.read', 'allow', '{"op":"true"}', 1, 'now')`, project.ID, record.ID)
+	if _, err := records.GetRecord(ctx, scope, collection.ID, record.ID); err != nil {
+		t.Fatalf("record read with matching policy: %v", err)
+	}
+	if err := records.DeleteRecord(ctx, scope, collection.ID, record.ID, record.Version); !errors.Is(err, database.ErrDenied) {
+		t.Fatalf("record delete before explicit permission policy: %v", err)
+	}
+	execSQL(t, db, `INSERT INTO policies(project_id, id, resource_type, resource_id, action, effect, expression_json, version, created_at)
+		VALUES (?, 'record-delete', 'record', ?, 'record.delete', 'allow', '{"op":"true"}', 1, 'now')`, project.ID, record.ID)
+	if err := records.DeleteRecord(ctx, scope, collection.ID, record.ID, record.Version); err != nil {
+		t.Fatalf("record delete with matching policy: %v", err)
+	}
+}
+
+func TestListProjectsRequiresExplicitTypedMembership(t *testing.T) {
+	db, service := setupAdmin(t)
+	owner := operatorScope(t, db, "shared-id", identity.PlatformRoleOperator)
+	other := operatorScope(t, db, "unassigned", identity.PlatformRoleOperator)
+	project, err := service.CreateProject(t.Context(), owner, "Owned", "owned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	userProject := newProject(t, db, "user-project")
+	execSQL(t, db, "INSERT INTO memberships VALUES (?, 'operator', ?, 'developer', 'now')", project.ID, owner.Principal().ID())
+	addUserMembership(t, db, userProject.ID, owner.Principal().ID())
+	user, err := identity.NewPrincipal(owner.Principal().ID(), identity.PrincipalUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertProjects(t, service, owner.Principal(), project.ID)
+	assertProjects(t, service, other.Principal())
+	assertProjects(t, service, user, userProject.ID)
+
+	// A user ID is local to its project. An ambiguous ID cannot justify revealing either project.
+	duplicateUserProject := newProject(t, db, "duplicate-user-project")
+	addUserMembership(t, db, duplicateUserProject.ID, user.ID())
+	assertProjects(t, service, user)
+	execSQL(t, db, "UPDATE operators SET status = 'disabled' WHERE id = ?", owner.Principal().ID())
+	assertProjects(t, service, owner.Principal())
+	if _, err := service.ListProjects(t.Context(), identity.Principal{}); !errors.Is(err, admin.ErrDenied) {
+		t.Fatalf("ListProjects(zero principal) error = %v", err)
+	}
+}
+
+func TestCreateProjectRejectsDuplicatesAndReservedSlug(t *testing.T) {
+	db, service := setupAdmin(t)
+	ctx := t.Context()
+	owner := operatorScope(t, db, "owner", identity.PlatformRoleOperator)
+	if _, err := service.CreateProject(ctx, owner, "Fake Starter", "starter"); !errors.Is(err, projects.ErrSlugExists) {
+		t.Fatalf("CreateProject(reserved slug) error = %v", err)
+	}
+	if _, err := service.CreateProject(ctx, owner, "Bad Name ", "valid-slug"); !errors.Is(err, projects.ErrInvalidProject) {
+		t.Fatalf("CreateProject(invalid name) error = %v", err)
+	}
+	project, err := service.CreateProject(ctx, owner, "First", "duplicate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateProject(ctx, owner, "Second", "duplicate"); !errors.Is(err, projects.ErrSlugExists) {
+		t.Fatalf("CreateProject(duplicate slug) error = %v", err)
+	}
+	assertProjects(t, service, owner.Principal(), project.ID)
+	assertCount(t, db, 1, "SELECT count(*) FROM audit_events WHERE action = 'project.create'")
+	assertCount(t, db, 5, "SELECT count(*) FROM roles")
+}
+
+func TestProjectMutationsDenyUnprivilegedScopes(t *testing.T) {
+	db, service := setupAdmin(t)
+	ctx := t.Context()
+	starter := newStarter(t, db)
+	auditor := operatorScope(t, db, "audit", identity.PlatformRoleAuditor)
+	attributionScope, err := identity.NewPlatformScope(auditor.Principal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []identity.PlatformScope{{}, attributionScope, auditor} {
+		if _, err := service.CreateProject(ctx, scope, "Denied", "denied"); !errors.Is(err, admin.ErrDenied) {
+			t.Fatalf("CreateProject(%q) error = %v", scope.Role(), err)
+		}
+		if _, err := service.AdoptStarter(ctx, scope, starter.ID); !errors.Is(err, admin.ErrDenied) {
+			t.Fatalf("AdoptStarter(%q) error = %v", scope.Role(), err)
+		}
+	}
+	assertProjects(t, service, auditor.Principal())
+	assertCount(t, db, 1, "SELECT count(*) FROM projects")
+	assertCount(t, db, 0, "SELECT count(*) FROM roles")
+	assertCount(t, db, 0, "SELECT count(*) FROM audit_events")
+}
+
+func TestAdoptStarterAcceptsOnlyTheReservedUnassignedProject(t *testing.T) {
+	db, service := setupAdmin(t)
+	const requestID = "00000000-0000-4000-8000-000000000002"
+	ctx := audit.WithRequestID(t.Context(), requestID)
+	owner := operatorScope(t, db, "owner", identity.PlatformRoleOperator)
+	other := operatorScope(t, db, "other", identity.PlatformRoleOperator)
+	starter := newStarter(t, db)
+	regular := newProject(t, db, "other")
+	for _, id := range []string{regular.ID, "unknown", "starter", ""} {
+		if _, err := service.AdoptStarter(ctx, owner, id); !errors.Is(err, admin.ErrStarterUnavailable) {
+			t.Fatalf("AdoptStarter(%q) error = %v", id, err)
+		}
+	}
+	assertProjects(t, service, owner.Principal())
+
+	adopted, err := service.AdoptStarter(ctx, owner, starter.ID)
+	if err != nil || adopted != starter {
+		t.Fatalf("AdoptStarter(reserved) = %+v, %v", adopted, err)
+	}
+	assertProjects(t, service, owner.Principal(), starter.ID)
+	assertProjects(t, service, other.Principal())
+	assertProjectSeed(t, db, starter.ID, owner.Principal())
+	assertProjectAudit(t, db, "project.adopt", starter.ID, owner.Principal().ID(), requestID)
+	if _, err := service.AdoptStarter(ctx, other, starter.ID); !errors.Is(err, admin.ErrStarterUnavailable) {
+		t.Fatalf("AdoptStarter(already adopted) error = %v", err)
+	}
+	execSQL(t, db, "DELETE FROM memberships WHERE project_id = ?", starter.ID)
+	if _, err := service.AdoptStarter(ctx, other, starter.ID); !errors.Is(err, admin.ErrStarterUnavailable) {
+		t.Fatalf("AdoptStarter(after removing ownership) error = %v", err)
+	}
+}
+
+func TestAdoptStarterRejectsLegacyMembershipAndUnmarkedLookalike(t *testing.T) {
+	t.Run("existing non-owner membership", func(t *testing.T) {
+		db, service := setupAdmin(t)
+		owner := operatorScope(t, db, "owner", identity.PlatformRoleOperator)
+		starter := newStarter(t, db)
+		addUserMembership(t, db, starter.ID, "reader")
+		if _, err := service.AdoptStarter(t.Context(), owner, starter.ID); !errors.Is(err, admin.ErrStarterUnavailable) {
+			t.Fatalf("AdoptStarter(starter with a non-owner member) error = %v", err)
+		}
+		assertCount(t, db, 1, "SELECT count(*) FROM roles WHERE project_id = ?", starter.ID)
+		assertCount(t, db, 0, "SELECT count(*) FROM audit_events")
+	})
+	t.Run("unmarked project", func(t *testing.T) {
+		db, service := setupAdmin(t)
+		owner := operatorScope(t, db, "owner", identity.PlatformRoleOperator)
+		execSQL(t, db, "INSERT INTO projects(id, name, slug, status, created_at) VALUES ('lookalike', 'Starter Project', 'starter', 'active', 'now')")
+		if _, err := service.AdoptStarter(t.Context(), owner, "lookalike"); !errors.Is(err, admin.ErrStarterUnavailable) {
+			t.Fatalf("AdoptStarter(unmarked lookalike) error = %v", err)
+		}
+		assertCount(t, db, 0, "SELECT count(*) FROM audit_events")
+	})
+}
+
+func TestAdoptStarterAllowsOnlyOneConcurrentOwner(t *testing.T) {
+	db, service := setupAdmin(t)
+	starter := newStarter(t, db)
+	scopes := []identity.PlatformScope{
+		operatorScope(t, db, "first", identity.PlatformRoleOperator),
+		operatorScope(t, db, "second", identity.PlatformRoleOperator),
+	}
+	start := make(chan struct{})
+	results := make(chan error, len(scopes))
+	for _, scope := range scopes {
+		go func() {
+			<-start
+			_, err := service.AdoptStarter(t.Context(), scope, starter.ID)
+			results <- err
+		}()
+	}
+	close(start)
+	var succeeded, unavailable int
+	for range scopes {
+		err := <-results
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, admin.ErrStarterUnavailable):
+			unavailable++
+		default:
+			t.Errorf("concurrent AdoptStarter error = %v", err)
+		}
+	}
+	if succeeded != 1 || unavailable != 1 {
+		t.Fatalf("successful calls = %d, unavailable calls = %d", succeeded, unavailable)
+	}
+	assertCount(t, db, 1, "SELECT count(*) FROM memberships WHERE project_id = ?", starter.ID)
+	assertCount(t, db, 1, "SELECT count(*) FROM audit_events WHERE action = 'project.adopt' AND target_id = ?", starter.ID)
+}
+
+func TestProjectAuditFailureRollsBackAllWrites(t *testing.T) {
+	for _, action := range []string{"project.create", "project.adopt"} {
+		t.Run(action, func(t *testing.T) {
+			db, service := setupAdmin(t)
+			owner := operatorScope(t, db, "owner", identity.PlatformRoleOperator)
+			var starter projects.Project
+			if action == "project.adopt" {
+				starter = newStarter(t, db)
+			}
+			execSQL(t, db, "CREATE TRIGGER reject_project_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END")
+			var err error
+			if action == "project.create" {
+				_, err = service.CreateProject(t.Context(), owner, "Alpha", "alpha")
+			} else {
+				_, err = service.AdoptStarter(t.Context(), owner, starter.ID)
+			}
+			if err == nil || !strings.Contains(err.Error(), "injected audit failure") {
+				t.Fatalf("mutation error = %v, want injected audit failure", err)
+			}
+			for _, table := range []string{"roles", "memberships", "policies", "audit_events"} {
+				assertCount(t, db, 0, "SELECT count(*) FROM "+table)
+			}
+			assertCount(t, db, 0, "SELECT count(*) FROM projects WHERE slug = 'alpha'")
+			execSQL(t, db, "DROP TRIGGER reject_project_audit")
+			if action == "project.create" {
+				_, err = service.CreateProject(t.Context(), owner, "Alpha", "alpha")
+			} else {
+				_, err = service.AdoptStarter(t.Context(), owner, starter.ID)
+			}
+			if err != nil {
+				t.Fatalf("retry after rollback: %v", err)
+			}
+		})
+	}
+}
+
+func setupAdmin(t *testing.T) (*sql.DB, *admin.Service) {
+	t.Helper()
+	db, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "nucleus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := sqlite.Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	return db, admin.NewService(db)
+}
+
+func operatorScope(t *testing.T, db *sql.DB, id string, role identity.PlatformRole) identity.PlatformScope {
+	t.Helper()
+	execSQL(t, db, "INSERT INTO operators(id, normalized_email, password_hash, status, created_at, platform_role) VALUES (?, ?, 'unused', 'active', 'now', ?)", id, id+"@example.test", role)
+	principal, err := identity.NewPrincipal(id, identity.PrincipalOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := identity.NewPlatformScopeWithRole(principal, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return scope
+}
+
+func loginOperator(t *testing.T, db *sql.DB, id string) (*auth.Service, auth.AuthenticatedPrincipal, identity.PlatformScope) {
+	t.Helper()
+	passwords, err := auth.NewPasswordManager(auth.PasswordParams{MemoryKiB: 8192, Iterations: 1, Threads: 1}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := auth.NewService(db, passwords)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const password = "a long test passphrase"
+	hash, err := passwords.Hash(t.Context(), password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	email := id + "@example.test"
+	execSQL(t, db, "INSERT INTO operators(id, normalized_email, password_hash, status, created_at) VALUES (?, ?, ?, 'active', 'now')", id, email, hash)
+	session, err := service.AuthenticateOperator(t.Context(), email, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticated, err := service.ValidateAccess(t.Context(), session.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := service.ResolvePlatformScope(t.Context(), authenticated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service, authenticated, scope
+}
+
+func newProject(t *testing.T, db *sql.DB, slug string) projects.Project {
+	t.Helper()
+	project, err := projects.NewSQLiteRepository(db).Create(t.Context(), "A regular project", slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return project
+}
+
+func newStarter(t *testing.T, db *sql.DB) projects.Project {
+	t.Helper()
+	project, err := projects.NewSQLiteRepository(db).CreateStarter(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return project
+}
+
+func addUserMembership(t *testing.T, db *sql.DB, projectID, userID string) {
+	t.Helper()
+	execSQL(t, db, "INSERT INTO users(project_id, id, email_normalized, status, created_at) VALUES (?, ?, ?, 'active', 'now')", projectID, userID, userID+"@example.test")
+	execSQL(t, db, "INSERT INTO roles VALUES (?, 'reader', 'reader', '[]', 1)", projectID)
+	execSQL(t, db, "INSERT INTO memberships VALUES (?, 'user', ?, 'reader', 'now')", projectID, userID)
+}
+
+func assertProjectSeed(t *testing.T, db *sql.DB, projectID string, owner identity.Principal) {
+	t.Helper()
+	wantRoles := map[string][]string{
+		"owner":            {"audit.read", "collection.create", "collection.read", "membership.manage", "policy.manage", "record.delete", "record.read", "record.write", "user.manage"},
+		"administrator":    {"audit.read", "collection.read", "membership.manage", "policy.manage", "user.manage"},
+		"developer":        {"collection.read"},
+		"auditor":          {"audit.read"},
+		"application user": {"record.delete", "record.read", "record.write"},
+	}
+	rows, err := db.QueryContext(t.Context(), "SELECT name, permissions_json FROM roles WHERE project_id = ?", projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var raw []byte
+		if err := rows.Scan(&name, &raw); err != nil {
+			t.Fatal(err)
+		}
+		var permissions []string
+		expected, ok := wantRoles[name]
+		if err := json.Unmarshal(raw, &permissions); err != nil || !ok || permissions == nil || !slices.Equal(permissions, expected) {
+			t.Errorf("role %q permissions = %s, want %v: %v", name, raw, expected, err)
+		}
+		delete(wantRoles, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(wantRoles) != 0 {
+		t.Fatalf("missing built-in roles: %v", wantRoles)
+	}
+	assertCount(t, db, 1, "SELECT count(*) FROM memberships WHERE project_id = ?", projectID)
+	assertCount(t, db, 1, "SELECT count(*) FROM memberships WHERE project_id = ? AND principal_type = ? AND principal_id = ? AND role_id = 'owner'", projectID, owner.Type(), owner.ID())
+	assertCount(t, db, 1, "SELECT count(*) FROM policies WHERE project_id = ?", projectID)
+	assertCount(t, db, 1, "SELECT count(*) FROM policies WHERE project_id = ? AND resource_type = 'collection' AND action = 'collection.create' AND effect = 'allow' AND resource_id IS NULL AND version = 1", projectID)
+}
+
+func assertProjects(t *testing.T, service *admin.Service, principal identity.Principal, want ...string) {
+	t.Helper()
+	var ids []string
+	got, err := service.ListProjects(t.Context(), principal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range got {
+		ids = append(ids, project.ID)
+	}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("ListProjects(%v, %q) = %v, want %v", principal.Type(), principal.ID(), ids, want)
+	}
+}
+
+func assertProjectAudit(t *testing.T, db *sql.DB, action, projectID, actorID, requestID string) {
+	t.Helper()
+	assertCount(t, db, 1, "SELECT count(*) FROM audit_events WHERE project_id IS NULL AND actor_type = 'operator' AND actor_id = ? AND action = ? AND target_type = 'project' AND target_id = ? AND outcome = 'success' AND request_id = ?", actorID, action, projectID, requestID)
+}
+
+func assertCount(t *testing.T, db *sql.DB, want int, query string, args ...any) {
+	t.Helper()
+	var got int
+	if err := db.QueryRowContext(t.Context(), query, args...).Scan(&got); err != nil || got != want {
+		t.Fatalf("%s = %d, want %d: %v", query, got, want, err)
+	}
+}
+
+func execSQL(t *testing.T, db *sql.DB, query string, args ...any) {
+	t.Helper()
+	if _, err := db.ExecContext(t.Context(), query, args...); err != nil {
+		t.Fatal(err)
+	}
+}
