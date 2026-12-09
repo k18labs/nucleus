@@ -155,16 +155,17 @@ func TestHealthProbesRejectUndocumentedMethods(t *testing.T) {
 func TestOpenAPIResponsesMatchServedRoutes(t *testing.T) {
 	c := loadContract(t)
 	f := newRESTFixture(t)
+	enableStorageForREST(f)
 	f.grant()
 	base := "/v1/projects/{project_id}"
 	cols := base + "/collections"
 	records := cols + "/{id}/records"
 	record := records + "/{record_id}"
-	var collectionID, recordID, refreshToken string
+	var collectionID, recordID, bucketID, objectID, refreshToken string
 	checked := map[string]bool{}
 	call := func(method, template, body string, headers map[string]string, want int) map[string]any {
 		t.Helper()
-		path := strings.NewReplacer("{project_id}", "alpha", "{id}", collectionID, "{record_id}", recordID).Replace(template)
+		path := strings.NewReplacer("{project_id}", "alpha", "{id}", collectionID, "{record_id}", recordID, "{bucket_id}", bucketID, "{object_id}", objectID).Replace(template)
 		w := f.request(method, path, body, headers)
 		if w.Code != want {
 			t.Fatalf("%s %s returned %d want %d", method, template, w.Code, want)
@@ -205,6 +206,51 @@ func TestOpenAPIResponsesMatchServedRoutes(t *testing.T) {
 	call("GET", record, "", nil, 200)
 	call("PATCH", record, `{"data":{}}`, map[string]string{"If-Match": `"1"`}, 200)
 	call("DELETE", record, "", map[string]string{"If-Match": `"2"`}, 204)
+	bucketID = call("POST", base+"/buckets", `{"name":"contract-storage"}`, nil, 201)["id"].(string)
+	call("GET", base+"/buckets", "", nil, 200)
+	uploadPath := strings.NewReplacer("{project_id}", "alpha", "{bucket_id}", bucketID).Replace(base + "/buckets/{bucket_id}/uploads")
+	uploadReq := httptest.NewRequest("POST", uploadPath, strings.NewReader("openapi"))
+	uploadReq.Header.Set("Authorization", "Bearer "+f.token)
+	uploadReq.Header.Set("X-Upload-Size", "7")
+	uploadReq.Header.Set("Content-Type", "text/html")
+	uploadResponse := httptest.NewRecorder()
+	f.app.server.Handler.ServeHTTP(uploadResponse, uploadReq)
+	if uploadResponse.Code != 201 {
+		t.Fatalf("storage upload returned %d: %s", uploadResponse.Code, uploadResponse.Body.String())
+	}
+	uploadTemplate := base + "/buckets/{bucket_id}/uploads"
+	c.assertResponse(t, "POST", uploadTemplate, uploadResponse)
+	checked["POST "+uploadTemplate] = true
+	var created map[string]any
+	if err := json.Unmarshal(uploadResponse.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	objectID = created["id"].(string)
+	call("GET", base+"/buckets/{bucket_id}/objects", "", nil, 200)
+	call("GET", base+"/buckets/{bucket_id}/objects/{object_id}", "", nil, 200)
+	issued := call("POST", base+"/buckets/{bucket_id}/objects/{object_id}/download-url", "", nil, 201)
+	signedURL := issued["url"].(string)
+	signedAt := strings.Index(signedURL, "/v1/")
+	if signedAt < 0 {
+		t.Fatalf("invalid signed URL %q", signedURL)
+	}
+	signedTemplate := base + "/storage/signed/{token}"
+	signedPath := strings.NewReplacer("{project_id}", "alpha", "{token}", signedURL[signedAt+len("/v1/projects/alpha/storage/signed/"):]).Replace(signedTemplate)
+	signedResponse := httptest.NewRecorder()
+	f.app.server.Handler.ServeHTTP(signedResponse, httptest.NewRequest("GET", signedPath, nil))
+	if signedResponse.Code != 200 {
+		t.Fatalf("signed download returned %d", signedResponse.Code)
+	}
+	c.assertResponse(t, "GET", signedTemplate, signedResponse)
+	checked["GET "+signedTemplate] = true
+	call("DELETE", base+"/buckets/{bucket_id}/objects/{object_id}", "", nil, 204)
+	policyTemplate := base + "/buckets/{bucket_id}/policies"
+	policySet := call("GET", policyTemplate, "", nil, 200)
+	f.exec("UPDATE sessions SET password_verified_at=NULL WHERE project_id='alpha' AND principal_id='reader' AND revoked_at IS NULL")
+	replaceBody := `{"expected_version":` + strconv.FormatInt(int64(policySet["version"].(float64)), 10) + `,"rules":[]}`
+	call("PUT", policyTemplate, replaceBody, nil, 403)
+	call("POST", base+"/auth/step-up", `{"password":"a long test password"}`, nil, 204)
+	call("PUT", policyTemplate, replaceBody, nil, 200)
 	call("POST", base+"/auth/logout", "", nil, 204)
 	exerciseAdminContracts(t, c, checked)
 	for path, ops := range c.Paths {
@@ -212,7 +258,7 @@ func TestOpenAPIResponsesMatchServedRoutes(t *testing.T) {
 			if method == "parameters" {
 				continue
 			}
-			public := strings.HasPrefix(path, "/health/") || strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/auth/refresh") || path == "/v1/auth/operator/refresh" || strings.HasSuffix(path, "/invitations/complete") || path == "/v1/auth/browser/csrf"
+			public := strings.HasPrefix(path, "/health/") || strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/auth/refresh") || path == "/v1/auth/operator/refresh" || strings.HasSuffix(path, "/invitations/complete") || path == "/v1/auth/browser/csrf" || strings.HasSuffix(path, "/storage/signed/{token}")
 			if !public && len(op.Security) == 0 {
 				t.Errorf("%s %s lacks an authentication scheme", method, path)
 			}

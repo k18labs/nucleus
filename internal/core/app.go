@@ -244,7 +244,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		return nil, err
 	}
 	administration := admin.NewService(db, authService)
-	api := rest.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, administration, publicOrigin)
+	api := rest.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, administration, publicOrigin, files)
 	listener, err := listen(cfg.Server.Listen, tlsConfig)
 	if err != nil {
 		return nil, err
@@ -257,7 +257,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	if tlsConfig != nil {
 		listener = tls.NewListener(listener, tlsConfig)
 	}
-	grpcServer := grpcapi.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, grpcTLS, logger, administration, publicOrigin)
+	grpcServer := grpcapi.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, grpcTLS, logger, administration, publicOrigin, files)
 	app := &App{
 		storageLock:  storageLock,
 		blobs:        blobs,

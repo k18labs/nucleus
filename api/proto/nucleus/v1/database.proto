@@ -34,6 +34,17 @@ service DatabaseService {
   rpc DeleteRecord(DeleteRecordRequest) returns (google.protobuf.Empty);
 }
 
+service StorageService {
+  rpc ListBuckets(ListBucketsRequest) returns (ListBucketsResponse);
+  rpc CreateBucket(CreateBucketRequest) returns (Bucket);
+  rpc CreateUpload(CreateUploadRequest) returns (UploadReservation);
+  rpc CompleteUpload(stream CompleteUploadFrame) returns (Object);
+  rpc ListObjects(ListObjectsRequest) returns (ListObjectsResponse);
+  rpc GetObject(GetObjectRequest) returns (stream GetObjectFrame);
+  rpc DeleteObject(DeleteObjectRequest) returns (google.protobuf.Empty);
+  rpc CreateDownloadURL(GetObjectRequest) returns (DownloadURL);
+}
+
 message ProjectRequest {
   string project_id = 1;
 }
@@ -151,7 +162,69 @@ service AdminService {
   rpc PreviewPolicy(PreviewPolicyRequest) returns (PolicyPreview);
   rpc ListProjectAudit(ProjectPageRequest) returns (AuditPage);
   rpc ListPlatformAudit(PageRequest) returns (AuditPage);
+  rpc ListBucketPolicies(BucketPolicyRequest) returns (BucketPolicySet);
+  rpc ReplaceBucketPolicies(ReplaceBucketPoliciesRequest) returns (BucketPolicySet);
 }
+
+message Bucket {
+  string id = 1;
+  string project_id = 2;
+  string name = 3;
+  int64 quota_bytes = 4;
+  int64 policy_version = 5;
+  google.protobuf.Timestamp created_at = 6;
+}
+message Object {
+  string id = 1;
+  string project_id = 2;
+  string bucket_id = 3;
+  string object_key = 4;
+  int64 size = 5;
+  bytes sha256 = 6;
+  string content_type = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+message ListBucketsRequest { string project_id = 1; optional int64 limit = 2; optional string cursor = 3; }
+message ListBucketsResponse { repeated Bucket items = 1; optional string next_cursor = 2; }
+message CreateBucketRequest { string project_id = 1; string name = 2; }
+message CreateUploadRequest { string project_id = 1; string bucket_id = 2; int64 expected_size = 3; }
+message UploadReservation { string id = 1; string bucket_id = 2; int64 expected_size = 3; google.protobuf.Timestamp expires_at = 4; }
+message CompleteUploadStart {
+  string project_id = 1;
+  string bucket_id = 2;
+  string upload_id = 3;
+  string object_key = 4;
+  optional bytes expected_sha256 = 5;
+}
+message CompleteUploadChunk { bytes data = 1; }
+message CompleteUploadFrame {
+  oneof frame {
+    CompleteUploadStart start = 1;
+    CompleteUploadChunk chunk = 2;
+  }
+}
+message ListObjectsRequest { string project_id = 1; string bucket_id = 2; optional int64 limit = 3; optional string cursor = 4; }
+message ListObjectsResponse { repeated Object items = 1; optional string next_cursor = 2; }
+message GetObjectRequest { string project_id = 1; string bucket_id = 2; string object_id = 3; }
+message GetObjectMetadata { Object object = 1; }
+message GetObjectChunk { bytes data = 1; }
+message GetObjectFrame {
+  oneof frame {
+    GetObjectMetadata metadata = 1;
+    GetObjectChunk chunk = 2;
+  }
+}
+message DeleteObjectRequest { string project_id = 1; string bucket_id = 2; string object_id = 3; }
+message DownloadURL { string url = 1; }
+message BucketPolicyRequest { string project_id = 1; string bucket_id = 2; }
+message BucketPolicyRule { string action = 1; string effect = 2; bytes expression_json = 3; }
+message ReplaceBucketPoliciesRequest {
+  string project_id = 1;
+  string bucket_id = 2;
+  optional int64 expected_version = 3;
+  repeated BucketPolicyRule rules = 4;
+}
+message BucketPolicySet { int64 version = 1; repeated BucketPolicyRule rules = 2; }
 
 message PlatformIdentity {
   string principal_id = 1;

@@ -20,9 +20,10 @@ const projectPath = "/v1/projects/alpha"
 const loginBody = `{"email":"reader@example.test","password":"a long test password"}`
 
 type restFixture struct {
-	t     *testing.T
-	app   *App
-	token string
+	t           *testing.T
+	app         *App
+	token       string
+	storagePath string
 }
 
 func newRESTFixture(t *testing.T) *restFixture {
@@ -46,7 +47,7 @@ func newRESTFixtureAt(t *testing.T, logger *slog.Logger, now func() time.Time, o
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { app.Close() })
-	f := &restFixture{t: t, app: app}
+	f := &restFixture{t: t, app: app, storagePath: cfg.Storage.Path}
 	f.exec(`INSERT INTO projects(id,slug,name,status,created_at) VALUES('alpha','alpha','Alpha','active','now'),('beta','beta','Beta','active','now')`)
 	mgr, err := auth.NewPasswordManager(auth.PasswordParams{MemoryKiB: 8192, Iterations: 1, Threads: 1}, 1)
 	if err != nil {

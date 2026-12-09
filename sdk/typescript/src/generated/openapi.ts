@@ -157,6 +157,119 @@ export interface paths {
         patch: operations["updateRecord"];
         trace?: never;
     };
+    "/v1/projects/{project_id}/buckets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listBuckets"];
+        put?: never;
+        post: operations["createBucket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/buckets/{bucket_id}/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["uploadObject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/buckets/{bucket_id}/objects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listObjects"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/buckets/{bucket_id}/objects/{object_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["downloadObject"];
+        put?: never;
+        post?: never;
+        delete: operations["deleteObject"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/buckets/{bucket_id}/objects/{object_id}/download-url": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["createDownloadURL"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/storage/signed/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Redeem a short-lived signed capability. Do not send cookies or Authorization credentials. */
+        get: operations["downloadSignedObject"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/buckets/{bucket_id}/policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listBucketPolicies"];
+        put: operations["replaceBucketPolicies"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/auth/operator/login": {
         parameters: {
             query?: never;
@@ -794,6 +907,61 @@ export interface components {
             op: "in";
             field: components["schemas"]["FilterField"];
             values: unknown[] & (unknown | unknown | unknown);
+        };
+        Bucket: {
+            id: string;
+            project_id: string;
+            name: string;
+            quota_bytes: number;
+            policy_version: number;
+            /** Format: date-time */
+            created_at: string;
+        };
+        Object: {
+            id: string;
+            project_id: string;
+            bucket_id: string;
+            object_key: string;
+            size: number;
+            sha256: string;
+            /** @constant */
+            content_type: "application/octet-stream";
+            /** Format: date-time */
+            created_at: string;
+        };
+        BucketPage: {
+            items: components["schemas"]["Bucket"][];
+            next_cursor: string | null;
+        };
+        ObjectPage: {
+            items: components["schemas"]["Object"][];
+            next_cursor: string | null;
+        };
+        NewBucket: {
+            name: string;
+        };
+        DownloadURL: {
+            /** Format: uri */
+            url: string;
+        };
+        BucketPolicyRule: {
+            /** @enum {unknown} */
+            action: "object.create" | "object.read" | "object.delete";
+            /** @enum {unknown} */
+            effect: "allow" | "deny";
+            expression: {
+                op: string;
+            } & {
+                [key: string]: unknown;
+            };
+        };
+        BucketPolicySet: {
+            version: number;
+            rules: components["schemas"]["BucketPolicyRule"][];
+        };
+        ReplaceBucketPolicies: {
+            expected_version: number;
+            rules: components["schemas"]["BucketPolicyRule"][];
         };
         PasswordProof: {
             password: string;
@@ -1537,6 +1705,394 @@ export interface operations {
             409: components["responses"]["Conflict"];
             412: components["responses"]["Stale"];
             413: components["responses"]["TooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listBuckets: {
+        parameters: {
+            query?: {
+                /** @description Maximum items requested. Values above 200 are capped at 200. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Encrypted and authenticated continuation bound to this project, principal, path, filter and effective limit. Expires after 15 minutes and on restart. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createBucket: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required when using browser cookies. */
+                Origin?: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF"?: string;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewBucket"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Bucket"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    uploadObject: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required when using browser cookies. */
+                Origin?: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF"?: string;
+                /** @description Expected total object bytes. */
+                "X-Upload-Size": number;
+                "X-Content-SHA256"?: string;
+                /** @description Display metadata; never a filesystem path. */
+                "X-Object-Key"?: string;
+            };
+            path: {
+                project_id: string;
+                bucket_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description Stream exactly X-Upload-Size bytes; Content-Type is ignored and stored bytes are served as application/octet-stream. */
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Success. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Object"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listObjects: {
+        parameters: {
+            query?: {
+                /** @description Maximum items requested. Values above 200 are capped at 200. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Encrypted and authenticated continuation bound to this project, principal, path, filter and effective limit. Expires after 15 minutes and on restart. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+            };
+            path: {
+                project_id: string;
+                bucket_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObjectPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    downloadObject: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+            };
+            path: {
+                project_id: string;
+                bucket_id: string;
+                object_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Private object bytes. */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    "X-Content-Type-Options"?: "nosniff";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteObject: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required when using browser cookies. */
+                Origin?: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF"?: string;
+            };
+            path: {
+                project_id: string;
+                bucket_id: string;
+                object_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createDownloadURL: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required when using browser cookies. */
+                Origin?: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF"?: string;
+            };
+            path: {
+                project_id: string;
+                bucket_id: string;
+                object_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadURL"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    downloadSignedObject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Private object bytes. */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    "X-Content-Type-Options"?: "nosniff";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listBucketPolicies: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+            };
+            path: {
+                project_id: string;
+                bucket_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketPolicySet"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Denied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    replaceBucketPolicies: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When using browser cookies this optional header restricts the response to that current session. */
+                "X-Nucleus-Session"?: components["parameters"]["BrowserSessionID"];
+                /** @description Required when using browser cookies. */
+                Origin?: string;
+                /** @description Required when using browser cookies. */
+                "X-Nucleus-CSRF"?: string;
+            };
+            path: {
+                project_id: string;
+                bucket_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplaceBucketPolicies"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketPolicySet"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminDenied"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Limited"];
             503: components["responses"]["Unavailable"];
         };
     };

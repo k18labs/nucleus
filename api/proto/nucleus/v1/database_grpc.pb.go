@@ -842,22 +842,389 @@ var DatabaseService_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	AdminService_CreateProject_FullMethodName     = "/nucleus.v1.AdminService/CreateProject"
-	AdminService_AdoptStarter_FullMethodName      = "/nucleus.v1.AdminService/AdoptStarter"
-	AdminService_ListProjects_FullMethodName      = "/nucleus.v1.AdminService/ListProjects"
-	AdminService_ListUsers_FullMethodName         = "/nucleus.v1.AdminService/ListUsers"
-	AdminService_CreateInvitation_FullMethodName  = "/nucleus.v1.AdminService/CreateInvitation"
-	AdminService_DisableUser_FullMethodName       = "/nucleus.v1.AdminService/DisableUser"
-	AdminService_ListMemberships_FullMethodName   = "/nucleus.v1.AdminService/ListMemberships"
-	AdminService_GrantRole_FullMethodName         = "/nucleus.v1.AdminService/GrantRole"
-	AdminService_RevokeRole_FullMethodName        = "/nucleus.v1.AdminService/RevokeRole"
-	AdminService_ListSessions_FullMethodName      = "/nucleus.v1.AdminService/ListSessions"
-	AdminService_RevokeSession_FullMethodName     = "/nucleus.v1.AdminService/RevokeSession"
-	AdminService_ListPolicies_FullMethodName      = "/nucleus.v1.AdminService/ListPolicies"
-	AdminService_ReplacePolicy_FullMethodName     = "/nucleus.v1.AdminService/ReplacePolicy"
-	AdminService_PreviewPolicy_FullMethodName     = "/nucleus.v1.AdminService/PreviewPolicy"
-	AdminService_ListProjectAudit_FullMethodName  = "/nucleus.v1.AdminService/ListProjectAudit"
-	AdminService_ListPlatformAudit_FullMethodName = "/nucleus.v1.AdminService/ListPlatformAudit"
+	StorageService_ListBuckets_FullMethodName       = "/nucleus.v1.StorageService/ListBuckets"
+	StorageService_CreateBucket_FullMethodName      = "/nucleus.v1.StorageService/CreateBucket"
+	StorageService_CreateUpload_FullMethodName      = "/nucleus.v1.StorageService/CreateUpload"
+	StorageService_CompleteUpload_FullMethodName    = "/nucleus.v1.StorageService/CompleteUpload"
+	StorageService_ListObjects_FullMethodName       = "/nucleus.v1.StorageService/ListObjects"
+	StorageService_GetObject_FullMethodName         = "/nucleus.v1.StorageService/GetObject"
+	StorageService_DeleteObject_FullMethodName      = "/nucleus.v1.StorageService/DeleteObject"
+	StorageService_CreateDownloadURL_FullMethodName = "/nucleus.v1.StorageService/CreateDownloadURL"
+)
+
+// StorageServiceClient is the client API for StorageService service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+type StorageServiceClient interface {
+	ListBuckets(ctx context.Context, in *ListBucketsRequest, opts ...grpc.CallOption) (*ListBucketsResponse, error)
+	CreateBucket(ctx context.Context, in *CreateBucketRequest, opts ...grpc.CallOption) (*Bucket, error)
+	CreateUpload(ctx context.Context, in *CreateUploadRequest, opts ...grpc.CallOption) (*UploadReservation, error)
+	CompleteUpload(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[CompleteUploadFrame, Object], error)
+	ListObjects(ctx context.Context, in *ListObjectsRequest, opts ...grpc.CallOption) (*ListObjectsResponse, error)
+	GetObject(ctx context.Context, in *GetObjectRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[GetObjectFrame], error)
+	DeleteObject(ctx context.Context, in *DeleteObjectRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	CreateDownloadURL(ctx context.Context, in *GetObjectRequest, opts ...grpc.CallOption) (*DownloadURL, error)
+}
+
+type storageServiceClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewStorageServiceClient(cc grpc.ClientConnInterface) StorageServiceClient {
+	return &storageServiceClient{cc}
+}
+
+func (c *storageServiceClient) ListBuckets(ctx context.Context, in *ListBucketsRequest, opts ...grpc.CallOption) (*ListBucketsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListBucketsResponse)
+	err := c.cc.Invoke(ctx, StorageService_ListBuckets_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *storageServiceClient) CreateBucket(ctx context.Context, in *CreateBucketRequest, opts ...grpc.CallOption) (*Bucket, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Bucket)
+	err := c.cc.Invoke(ctx, StorageService_CreateBucket_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *storageServiceClient) CreateUpload(ctx context.Context, in *CreateUploadRequest, opts ...grpc.CallOption) (*UploadReservation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UploadReservation)
+	err := c.cc.Invoke(ctx, StorageService_CreateUpload_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *storageServiceClient) CompleteUpload(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[CompleteUploadFrame, Object], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &StorageService_ServiceDesc.Streams[0], StorageService_CompleteUpload_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[CompleteUploadFrame, Object]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type StorageService_CompleteUploadClient = grpc.ClientStreamingClient[CompleteUploadFrame, Object]
+
+func (c *storageServiceClient) ListObjects(ctx context.Context, in *ListObjectsRequest, opts ...grpc.CallOption) (*ListObjectsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListObjectsResponse)
+	err := c.cc.Invoke(ctx, StorageService_ListObjects_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *storageServiceClient) GetObject(ctx context.Context, in *GetObjectRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[GetObjectFrame], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &StorageService_ServiceDesc.Streams[1], StorageService_GetObject_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[GetObjectRequest, GetObjectFrame]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type StorageService_GetObjectClient = grpc.ServerStreamingClient[GetObjectFrame]
+
+func (c *storageServiceClient) DeleteObject(ctx context.Context, in *DeleteObjectRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, StorageService_DeleteObject_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *storageServiceClient) CreateDownloadURL(ctx context.Context, in *GetObjectRequest, opts ...grpc.CallOption) (*DownloadURL, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DownloadURL)
+	err := c.cc.Invoke(ctx, StorageService_CreateDownloadURL_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// StorageServiceServer is the server API for StorageService service.
+// All implementations must embed UnimplementedStorageServiceServer
+// for forward compatibility.
+type StorageServiceServer interface {
+	ListBuckets(context.Context, *ListBucketsRequest) (*ListBucketsResponse, error)
+	CreateBucket(context.Context, *CreateBucketRequest) (*Bucket, error)
+	CreateUpload(context.Context, *CreateUploadRequest) (*UploadReservation, error)
+	CompleteUpload(grpc.ClientStreamingServer[CompleteUploadFrame, Object]) error
+	ListObjects(context.Context, *ListObjectsRequest) (*ListObjectsResponse, error)
+	GetObject(*GetObjectRequest, grpc.ServerStreamingServer[GetObjectFrame]) error
+	DeleteObject(context.Context, *DeleteObjectRequest) (*emptypb.Empty, error)
+	CreateDownloadURL(context.Context, *GetObjectRequest) (*DownloadURL, error)
+	mustEmbedUnimplementedStorageServiceServer()
+}
+
+// UnimplementedStorageServiceServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedStorageServiceServer struct{}
+
+func (UnimplementedStorageServiceServer) ListBuckets(context.Context, *ListBucketsRequest) (*ListBucketsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListBuckets not implemented")
+}
+func (UnimplementedStorageServiceServer) CreateBucket(context.Context, *CreateBucketRequest) (*Bucket, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateBucket not implemented")
+}
+func (UnimplementedStorageServiceServer) CreateUpload(context.Context, *CreateUploadRequest) (*UploadReservation, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateUpload not implemented")
+}
+func (UnimplementedStorageServiceServer) CompleteUpload(grpc.ClientStreamingServer[CompleteUploadFrame, Object]) error {
+	return status.Error(codes.Unimplemented, "method CompleteUpload not implemented")
+}
+func (UnimplementedStorageServiceServer) ListObjects(context.Context, *ListObjectsRequest) (*ListObjectsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListObjects not implemented")
+}
+func (UnimplementedStorageServiceServer) GetObject(*GetObjectRequest, grpc.ServerStreamingServer[GetObjectFrame]) error {
+	return status.Error(codes.Unimplemented, "method GetObject not implemented")
+}
+func (UnimplementedStorageServiceServer) DeleteObject(context.Context, *DeleteObjectRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteObject not implemented")
+}
+func (UnimplementedStorageServiceServer) CreateDownloadURL(context.Context, *GetObjectRequest) (*DownloadURL, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateDownloadURL not implemented")
+}
+func (UnimplementedStorageServiceServer) mustEmbedUnimplementedStorageServiceServer() {}
+func (UnimplementedStorageServiceServer) testEmbeddedByValue()                        {}
+
+// UnsafeStorageServiceServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to StorageServiceServer will
+// result in compilation errors.
+type UnsafeStorageServiceServer interface {
+	mustEmbedUnimplementedStorageServiceServer()
+}
+
+func RegisterStorageServiceServer(s grpc.ServiceRegistrar, srv StorageServiceServer) {
+	// If the following call panics, it indicates UnimplementedStorageServiceServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&StorageService_ServiceDesc, srv)
+}
+
+func _StorageService_ListBuckets_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListBucketsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(StorageServiceServer).ListBuckets(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: StorageService_ListBuckets_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(StorageServiceServer).ListBuckets(ctx, req.(*ListBucketsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _StorageService_CreateBucket_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateBucketRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(StorageServiceServer).CreateBucket(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: StorageService_CreateBucket_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(StorageServiceServer).CreateBucket(ctx, req.(*CreateBucketRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _StorageService_CreateUpload_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateUploadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(StorageServiceServer).CreateUpload(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: StorageService_CreateUpload_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(StorageServiceServer).CreateUpload(ctx, req.(*CreateUploadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _StorageService_CompleteUpload_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(StorageServiceServer).CompleteUpload(&grpc.GenericServerStream[CompleteUploadFrame, Object]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type StorageService_CompleteUploadServer = grpc.ClientStreamingServer[CompleteUploadFrame, Object]
+
+func _StorageService_ListObjects_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListObjectsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(StorageServiceServer).ListObjects(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: StorageService_ListObjects_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(StorageServiceServer).ListObjects(ctx, req.(*ListObjectsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _StorageService_GetObject_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(GetObjectRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(StorageServiceServer).GetObject(m, &grpc.GenericServerStream[GetObjectRequest, GetObjectFrame]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type StorageService_GetObjectServer = grpc.ServerStreamingServer[GetObjectFrame]
+
+func _StorageService_DeleteObject_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteObjectRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(StorageServiceServer).DeleteObject(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: StorageService_DeleteObject_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(StorageServiceServer).DeleteObject(ctx, req.(*DeleteObjectRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _StorageService_CreateDownloadURL_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetObjectRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(StorageServiceServer).CreateDownloadURL(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: StorageService_CreateDownloadURL_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(StorageServiceServer).CreateDownloadURL(ctx, req.(*GetObjectRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// StorageService_ServiceDesc is the grpc.ServiceDesc for StorageService service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var StorageService_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "nucleus.v1.StorageService",
+	HandlerType: (*StorageServiceServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "ListBuckets",
+			Handler:    _StorageService_ListBuckets_Handler,
+		},
+		{
+			MethodName: "CreateBucket",
+			Handler:    _StorageService_CreateBucket_Handler,
+		},
+		{
+			MethodName: "CreateUpload",
+			Handler:    _StorageService_CreateUpload_Handler,
+		},
+		{
+			MethodName: "ListObjects",
+			Handler:    _StorageService_ListObjects_Handler,
+		},
+		{
+			MethodName: "DeleteObject",
+			Handler:    _StorageService_DeleteObject_Handler,
+		},
+		{
+			MethodName: "CreateDownloadURL",
+			Handler:    _StorageService_CreateDownloadURL_Handler,
+		},
+	},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "CompleteUpload",
+			Handler:       _StorageService_CompleteUpload_Handler,
+			ClientStreams: true,
+		},
+		{
+			StreamName:    "GetObject",
+			Handler:       _StorageService_GetObject_Handler,
+			ServerStreams: true,
+		},
+	},
+	Metadata: "nucleus/v1/database.proto",
+}
+
+const (
+	AdminService_CreateProject_FullMethodName         = "/nucleus.v1.AdminService/CreateProject"
+	AdminService_AdoptStarter_FullMethodName          = "/nucleus.v1.AdminService/AdoptStarter"
+	AdminService_ListProjects_FullMethodName          = "/nucleus.v1.AdminService/ListProjects"
+	AdminService_ListUsers_FullMethodName             = "/nucleus.v1.AdminService/ListUsers"
+	AdminService_CreateInvitation_FullMethodName      = "/nucleus.v1.AdminService/CreateInvitation"
+	AdminService_DisableUser_FullMethodName           = "/nucleus.v1.AdminService/DisableUser"
+	AdminService_ListMemberships_FullMethodName       = "/nucleus.v1.AdminService/ListMemberships"
+	AdminService_GrantRole_FullMethodName             = "/nucleus.v1.AdminService/GrantRole"
+	AdminService_RevokeRole_FullMethodName            = "/nucleus.v1.AdminService/RevokeRole"
+	AdminService_ListSessions_FullMethodName          = "/nucleus.v1.AdminService/ListSessions"
+	AdminService_RevokeSession_FullMethodName         = "/nucleus.v1.AdminService/RevokeSession"
+	AdminService_ListPolicies_FullMethodName          = "/nucleus.v1.AdminService/ListPolicies"
+	AdminService_ReplacePolicy_FullMethodName         = "/nucleus.v1.AdminService/ReplacePolicy"
+	AdminService_PreviewPolicy_FullMethodName         = "/nucleus.v1.AdminService/PreviewPolicy"
+	AdminService_ListProjectAudit_FullMethodName      = "/nucleus.v1.AdminService/ListProjectAudit"
+	AdminService_ListPlatformAudit_FullMethodName     = "/nucleus.v1.AdminService/ListPlatformAudit"
+	AdminService_ListBucketPolicies_FullMethodName    = "/nucleus.v1.AdminService/ListBucketPolicies"
+	AdminService_ReplaceBucketPolicies_FullMethodName = "/nucleus.v1.AdminService/ReplaceBucketPolicies"
 )
 
 // AdminServiceClient is the client API for AdminService service.
@@ -880,6 +1247,8 @@ type AdminServiceClient interface {
 	PreviewPolicy(ctx context.Context, in *PreviewPolicyRequest, opts ...grpc.CallOption) (*PolicyPreview, error)
 	ListProjectAudit(ctx context.Context, in *ProjectPageRequest, opts ...grpc.CallOption) (*AuditPage, error)
 	ListPlatformAudit(ctx context.Context, in *PageRequest, opts ...grpc.CallOption) (*AuditPage, error)
+	ListBucketPolicies(ctx context.Context, in *BucketPolicyRequest, opts ...grpc.CallOption) (*BucketPolicySet, error)
+	ReplaceBucketPolicies(ctx context.Context, in *ReplaceBucketPoliciesRequest, opts ...grpc.CallOption) (*BucketPolicySet, error)
 }
 
 type adminServiceClient struct {
@@ -1050,6 +1419,26 @@ func (c *adminServiceClient) ListPlatformAudit(ctx context.Context, in *PageRequ
 	return out, nil
 }
 
+func (c *adminServiceClient) ListBucketPolicies(ctx context.Context, in *BucketPolicyRequest, opts ...grpc.CallOption) (*BucketPolicySet, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BucketPolicySet)
+	err := c.cc.Invoke(ctx, AdminService_ListBucketPolicies_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *adminServiceClient) ReplaceBucketPolicies(ctx context.Context, in *ReplaceBucketPoliciesRequest, opts ...grpc.CallOption) (*BucketPolicySet, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BucketPolicySet)
+	err := c.cc.Invoke(ctx, AdminService_ReplaceBucketPolicies_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AdminServiceServer is the server API for AdminService service.
 // All implementations must embed UnimplementedAdminServiceServer
 // for forward compatibility.
@@ -1070,6 +1459,8 @@ type AdminServiceServer interface {
 	PreviewPolicy(context.Context, *PreviewPolicyRequest) (*PolicyPreview, error)
 	ListProjectAudit(context.Context, *ProjectPageRequest) (*AuditPage, error)
 	ListPlatformAudit(context.Context, *PageRequest) (*AuditPage, error)
+	ListBucketPolicies(context.Context, *BucketPolicyRequest) (*BucketPolicySet, error)
+	ReplaceBucketPolicies(context.Context, *ReplaceBucketPoliciesRequest) (*BucketPolicySet, error)
 	mustEmbedUnimplementedAdminServiceServer()
 }
 
@@ -1127,6 +1518,12 @@ func (UnimplementedAdminServiceServer) ListProjectAudit(context.Context, *Projec
 }
 func (UnimplementedAdminServiceServer) ListPlatformAudit(context.Context, *PageRequest) (*AuditPage, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListPlatformAudit not implemented")
+}
+func (UnimplementedAdminServiceServer) ListBucketPolicies(context.Context, *BucketPolicyRequest) (*BucketPolicySet, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListBucketPolicies not implemented")
+}
+func (UnimplementedAdminServiceServer) ReplaceBucketPolicies(context.Context, *ReplaceBucketPoliciesRequest) (*BucketPolicySet, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReplaceBucketPolicies not implemented")
 }
 func (UnimplementedAdminServiceServer) mustEmbedUnimplementedAdminServiceServer() {}
 func (UnimplementedAdminServiceServer) testEmbeddedByValue()                      {}
@@ -1437,6 +1834,42 @@ func _AdminService_ListPlatformAudit_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AdminService_ListBucketPolicies_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BucketPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServiceServer).ListBucketPolicies(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AdminService_ListBucketPolicies_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServiceServer).ListBucketPolicies(ctx, req.(*BucketPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AdminService_ReplaceBucketPolicies_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReplaceBucketPoliciesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServiceServer).ReplaceBucketPolicies(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AdminService_ReplaceBucketPolicies_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServiceServer).ReplaceBucketPolicies(ctx, req.(*ReplaceBucketPoliciesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AdminService_ServiceDesc is the grpc.ServiceDesc for AdminService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1507,6 +1940,14 @@ var AdminService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListPlatformAudit",
 			Handler:    _AdminService_ListPlatformAudit_Handler,
+		},
+		{
+			MethodName: "ListBucketPolicies",
+			Handler:    _AdminService_ListBucketPolicies_Handler,
+		},
+		{
+			MethodName: "ReplaceBucketPolicies",
+			Handler:    _AdminService_ReplaceBucketPolicies_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

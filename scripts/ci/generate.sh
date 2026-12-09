@@ -5,6 +5,7 @@ test "$(protoc --version)" = 'libprotoc 36.2'
 test "$(protoc-gen-go --version)" = 'protoc-gen-go v1.36.12'
 test "$(protoc-gen-go-grpc --version)" = 'protoc-gen-go-grpc 1.6.2'
 python3 api/generate_admin_openapi.py
+python3 api/generate_storage_openapi.py
 (
   cd api/proto
   protoc -I . --go_out=. --go_opt=paths=source_relative \

@@ -68,7 +68,7 @@ func TestOnlyEnabledServicesRegistered(t *testing.T) {
 	s := New(nil, nil, nil, nil, 1024, nil, slog.Default(), nil, "http://localhost")
 	defer s.Stop()
 	services := s.GetServiceInfo()
-	if len(services) != 3 || len(services["nucleus.v1.AdminService"].Methods) != 16 || len(services["nucleus.v1.AuthService"].Methods) != 11 || len(services["nucleus.v1.DatabaseService"].Methods) != 7 {
+	if len(services) != 3 || len(services["nucleus.v1.AdminService"].Methods) != 18 || len(services["nucleus.v1.AuthService"].Methods) != 11 || len(services["nucleus.v1.DatabaseService"].Methods) != 7 {
 		t.Fatal(services)
 	}
 }

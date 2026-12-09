@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: nucleus REST API
-  version: 0.4.0
-  description: Standalone project database and administration API. Cookie mutations require exact Origin and X-Nucleus-CSRF. JSON timestamps use UTC RFC3339. Error responses
+  version: 0.5.0
+  description: Standalone project database, administration, and private object storage API. Cookie mutations require exact Origin and X-Nucleus-CSRF. JSON timestamps use UTC RFC3339. Error responses
     include a server-generated request_id. Project registration requires verification delivery and is
     disabled in this milestone.
 paths:
@@ -407,6 +407,318 @@ paths:
           $ref: '#/components/responses/TooLarge'
         '503':
           $ref: '#/components/responses/Unavailable'
+# BEGIN generated storage paths
+  "/v1/projects/{project_id}/buckets":
+    "get":
+      "operationId": "listBuckets"
+      "security": [{"bearerAuth": []}, {"browserAccess": []}]
+      "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"$ref": "#/components/parameters/Limit"}, {"$ref": "#/components/parameters/Cursor"}, {"$ref": "#/components/parameters/BrowserSessionID"}]
+      "responses":
+        "200":
+          "description": "Success."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/BucketPage"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+    "post":
+      "operationId": "createBucket"
+      "security": [{"bearerAuth": []}, {"browserAccess": [], "browserRefresh": []}]
+      "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"$ref": "#/components/parameters/BrowserSessionID"}, {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/NewBucket"
+      "responses":
+        "201":
+          "description": "Success."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Bucket"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+  "/v1/projects/{project_id}/buckets/{bucket_id}/uploads":
+    "post":
+      "operationId": "uploadObject"
+      "security": [{"bearerAuth": []}, {"browserAccess": [], "browserRefresh": []}]
+      "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "bucket_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"$ref": "#/components/parameters/BrowserSessionID"}, {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Upload-Size", "in": "header", "required": true, "schema": {"type": "integer", "minimum": 0}, "description": "Expected total object bytes."}, {"name": "X-Content-SHA256", "in": "header", "required": false, "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}, {"name": "X-Object-Key", "in": "header", "required": false, "schema": {"type": "string", "maxLength": 1024}, "description": "Display metadata; never a filesystem path."}]
+      "responses":
+        "201":
+          "description": "Success."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Object"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      "requestBody":
+        "required": true
+        "content":
+          "application/octet-stream":
+            "schema":
+              "type": "string"
+              "format": "binary"
+        "description": "Stream exactly X-Upload-Size bytes; Content-Type is ignored and stored bytes are served as application/octet-stream."
+  "/v1/projects/{project_id}/buckets/{bucket_id}/objects":
+    "get":
+      "operationId": "listObjects"
+      "security": [{"bearerAuth": []}, {"browserAccess": []}]
+      "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "bucket_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"$ref": "#/components/parameters/Limit"}, {"$ref": "#/components/parameters/Cursor"}, {"$ref": "#/components/parameters/BrowserSessionID"}]
+      "responses":
+        "200":
+          "description": "Success."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/ObjectPage"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+  "/v1/projects/{project_id}/buckets/{bucket_id}/objects/{object_id}":
+    "get":
+      "operationId": "downloadObject"
+      "security": [{"bearerAuth": []}, {"browserAccess": []}]
+      "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "bucket_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "object_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"$ref": "#/components/parameters/BrowserSessionID"}]
+      "responses":
+        "200":
+          "description": "Private object bytes."
+          "headers":
+            "Content-Disposition":
+              "schema":
+                "type": "string"
+            "X-Content-Type-Options":
+              "schema":
+                "const": "nosniff"
+          "content":
+            "application/octet-stream":
+              "schema":
+                "type": "string"
+                "format": "binary"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+    "delete":
+      "operationId": "deleteObject"
+      "security": [{"bearerAuth": []}, {"browserAccess": [], "browserRefresh": []}]
+      "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "bucket_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "object_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"$ref": "#/components/parameters/BrowserSessionID"}, {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
+      "responses":
+        "204":
+          "description": "Success."
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+  "/v1/projects/{project_id}/buckets/{bucket_id}/objects/{object_id}/download-url":
+    "post":
+      "operationId": "createDownloadURL"
+      "security": [{"bearerAuth": []}, {"browserAccess": [], "browserRefresh": []}]
+      "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "bucket_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "object_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"$ref": "#/components/parameters/BrowserSessionID"}, {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
+      "responses":
+        "201":
+          "description": "Success."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/DownloadURL"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+  "/v1/projects/{project_id}/storage/signed/{token}":
+    "get":
+      "operationId": "downloadSignedObject"
+      "security": []
+      "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "token", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}]
+      "responses":
+        "200":
+          "description": "Private object bytes."
+          "headers":
+            "Content-Disposition":
+              "schema":
+                "type": "string"
+            "X-Content-Type-Options":
+              "schema":
+                "const": "nosniff"
+          "content":
+            "application/octet-stream":
+              "schema":
+                "type": "string"
+                "format": "binary"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      "description": "Redeem a short-lived signed capability. Do not send cookies or Authorization credentials."
+  "/v1/projects/{project_id}/buckets/{bucket_id}/policies":
+    "get":
+      "operationId": "listBucketPolicies"
+      "security": [{"bearerAuth": []}, {"browserAccess": []}]
+      "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "bucket_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"$ref": "#/components/parameters/BrowserSessionID"}]
+      "responses":
+        "200":
+          "description": "Success."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/BucketPolicySet"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+    "put":
+      "operationId": "replaceBucketPolicies"
+      "security": [{"bearerAuth": []}, {"browserAccess": [], "browserRefresh": []}]
+      "parameters": [{"name": "project_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"name": "bucket_id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1}}, {"$ref": "#/components/parameters/BrowserSessionID"}, {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/ReplaceBucketPolicies"
+      "responses":
+        "200":
+          "description": "Success."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/BucketPolicySet"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/AdminDenied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+# END generated storage paths
 # BEGIN generated admin paths
   "/v1/auth/operator/login":
     "post":
@@ -1966,6 +2278,136 @@ components:
             - items: {$ref: '#/components/schemas/FilterInteger'}
             - items: {$ref: '#/components/schemas/FilterBoolean'}
 
+# BEGIN generated storage schemas
+    "Bucket":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["id", "project_id", "name", "quota_bytes", "policy_version", "created_at"]
+      "properties":
+        "id":
+          "type": "string"
+          "minLength": 1
+        "project_id":
+          "type": "string"
+          "minLength": 1
+        "name":
+          "type": "string"
+        "quota_bytes":
+          "type": "integer"
+          "minimum": 0
+        "policy_version":
+          "type": "integer"
+          "minimum": 0
+        "created_at":
+          "type": "string"
+          "format": "date-time"
+    "Object":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["id", "project_id", "bucket_id", "object_key", "size", "sha256", "content_type", "created_at"]
+      "properties":
+        "id":
+          "type": "string"
+          "minLength": 1
+        "project_id":
+          "type": "string"
+          "minLength": 1
+        "bucket_id":
+          "type": "string"
+          "minLength": 1
+        "object_key":
+          "type": "string"
+        "size":
+          "type": "integer"
+          "minimum": 0
+        "sha256":
+          "type": "string"
+          "pattern": "^[0-9a-f]{64}$"
+        "content_type":
+          "const": "application/octet-stream"
+        "created_at":
+          "type": "string"
+          "format": "date-time"
+    "BucketPage":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["items", "next_cursor"]
+      "properties":
+        "items":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/Bucket"
+        "next_cursor":
+          "type": ["string", "null"]
+    "ObjectPage":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["items", "next_cursor"]
+      "properties":
+        "items":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/Object"
+        "next_cursor":
+          "type": ["string", "null"]
+    "NewBucket":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["name"]
+      "properties":
+        "name":
+          "type": "string"
+          "minLength": 1
+          "maxLength": 128
+    "DownloadURL":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["url"]
+      "properties":
+        "url":
+          "type": "string"
+          "format": "uri"
+    "BucketPolicyRule":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["action", "effect", "expression"]
+      "properties":
+        "action":
+          "enum": ["object.create", "object.read", "object.delete"]
+        "effect":
+          "enum": ["allow", "deny"]
+        "expression":
+          "type": "object"
+          "required": ["op"]
+          "properties":
+            "op":
+              "type": "string"
+          "additionalProperties": true
+    "BucketPolicySet":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["version", "rules"]
+      "properties":
+        "version":
+          "type": "integer"
+          "minimum": 1
+        "rules":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/BucketPolicyRule"
+    "ReplaceBucketPolicies":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["expected_version", "rules"]
+      "properties":
+        "expected_version":
+          "type": "integer"
+          "minimum": 1
+        "rules":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/BucketPolicyRule"
+# END generated storage schemas
 # BEGIN generated admin schemas
     "PasswordProof":
       "type": "object"

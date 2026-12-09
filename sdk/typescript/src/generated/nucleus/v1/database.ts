@@ -115,6 +115,136 @@ export interface DeleteRecordRequest {
   expectedVersion?: bigint | undefined;
 }
 
+export interface Bucket {
+  id: string;
+  projectId: string;
+  name: string;
+  quotaBytes: bigint;
+  policyVersion: bigint;
+  createdAt: Timestamp | undefined;
+}
+
+export interface Object {
+  id: string;
+  projectId: string;
+  bucketId: string;
+  objectKey: string;
+  size: bigint;
+  sha256: Uint8Array;
+  contentType: string;
+  createdAt: Timestamp | undefined;
+}
+
+export interface ListBucketsRequest {
+  projectId: string;
+  limit?: bigint | undefined;
+  cursor?: string | undefined;
+}
+
+export interface ListBucketsResponse {
+  items: Bucket[];
+  nextCursor?: string | undefined;
+}
+
+export interface CreateBucketRequest {
+  projectId: string;
+  name: string;
+}
+
+export interface CreateUploadRequest {
+  projectId: string;
+  bucketId: string;
+  expectedSize: bigint;
+}
+
+export interface UploadReservation {
+  id: string;
+  bucketId: string;
+  expectedSize: bigint;
+  expiresAt: Timestamp | undefined;
+}
+
+export interface CompleteUploadStart {
+  projectId: string;
+  bucketId: string;
+  uploadId: string;
+  objectKey: string;
+  expectedSha256?: Uint8Array | undefined;
+}
+
+export interface CompleteUploadChunk {
+  data: Uint8Array;
+}
+
+export interface CompleteUploadFrame {
+  start?: CompleteUploadStart | undefined;
+  chunk?: CompleteUploadChunk | undefined;
+}
+
+export interface ListObjectsRequest {
+  projectId: string;
+  bucketId: string;
+  limit?: bigint | undefined;
+  cursor?: string | undefined;
+}
+
+export interface ListObjectsResponse {
+  items: Object[];
+  nextCursor?: string | undefined;
+}
+
+export interface GetObjectRequest {
+  projectId: string;
+  bucketId: string;
+  objectId: string;
+}
+
+export interface GetObjectMetadata {
+  object: Object | undefined;
+}
+
+export interface GetObjectChunk {
+  data: Uint8Array;
+}
+
+export interface GetObjectFrame {
+  metadata?: GetObjectMetadata | undefined;
+  chunk?: GetObjectChunk | undefined;
+}
+
+export interface DeleteObjectRequest {
+  projectId: string;
+  bucketId: string;
+  objectId: string;
+}
+
+export interface DownloadURL {
+  url: string;
+}
+
+export interface BucketPolicyRequest {
+  projectId: string;
+  bucketId: string;
+}
+
+export interface BucketPolicyRule {
+  action: string;
+  effect: string;
+  expressionJson: Uint8Array;
+}
+
+export interface ReplaceBucketPoliciesRequest {
+  projectId: string;
+  bucketId: string;
+  expectedVersion?: bigint | undefined;
+  rules: BucketPolicyRule[];
+}
+
+export interface BucketPolicySet {
+  version: bigint;
+  rules: BucketPolicyRule[];
+}
+
 export interface PlatformIdentity {
   principalId: string;
   principalType: string;

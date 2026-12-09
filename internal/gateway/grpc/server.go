@@ -17,6 +17,7 @@ import (
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/gateway"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/storage"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
@@ -29,24 +30,30 @@ type service struct {
 	v1.UnimplementedAdminServiceServer
 	v1.UnimplementedAuthServiceServer
 	v1.UnimplementedDatabaseServiceServer
+	v1.UnimplementedStorageServiceServer
 	admin    *admin.Service
 	origin   string
 	auth     *auth.Service
 	data     *database.Service
+	files    *storage.Service
 	cursors  *gateway.Cursors
 	limiter  *gateway.CredentialLimiter
 	maxBytes int64
 	logger   *slog.Logger
 }
 
-func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, tlsConfig *tls.Config, logger *slog.Logger, administration *admin.Service, origin string) *grpc.Server {
+func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, tlsConfig *tls.Config, logger *slog.Logger, administration *admin.Service, origin string, files ...*storage.Service) *grpc.Server {
 	s := &service{admin: administration, origin: origin, auth: a, data: d, cursors: c, limiter: l, maxBytes: maxBytes, logger: logger}
+	if len(files) > 0 {
+		s.files = files[0]
+	}
 	opts := []grpc.ServerOption{
 		grpc.WaitForHandlers(true),
 		grpc.MaxRecvMsgSize(int(min(maxBytes, int64(math.MaxInt)))),
 		grpc.MaxHeaderListSize(16 * 1024),
 		grpc.ConnectionTimeout(5 * time.Second),
 		grpc.ChainUnaryInterceptor(s.observe, s.guard, s.authorize),
+		grpc.ChainStreamInterceptor(s.observeStream),
 	}
 	if tlsConfig != nil {
 		opts = append(opts, grpc.Creds(credentials.NewTLS(tlsConfig)))
@@ -55,6 +62,9 @@ func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.Cr
 	v1.RegisterAuthServiceServer(server, s)
 	v1.RegisterDatabaseServiceServer(server, s)
 	v1.RegisterAdminServiceServer(server, s)
+	if s.files != nil {
+		v1.RegisterStorageServiceServer(server, s)
+	}
 	return server
 }
 
@@ -89,9 +99,36 @@ func (s *service) observe(ctx context.Context, req any, info *grpc.UnaryServerIn
 	return res, err
 }
 
+type contextualServerStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s contextualServerStream) Context() context.Context { return s.ctx }
+
+func (s *service) observeStream(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, next grpc.StreamHandler) error {
+	start := time.Now()
+	id := uuid.NewString()
+	if err := grpc.SetHeader(stream.Context(), metadata.Pairs("x-request-id", id)); err != nil {
+		return safeError(err)
+	}
+	call := new(callState)
+	ctx := context.WithValue(audit.WithRequestID(stream.Context(), id), callKey{}, call)
+	err := safeError(next(srv, contextualServerStream{ServerStream: stream, ctx: ctx}))
+	attrs := []slog.Attr{slog.String("request_id", id), slog.String("operation", info.FullMethod), slog.String("outcome", status.Code(err).String()), slog.Duration("duration", time.Since(start))}
+	if call.scope.Valid() {
+		attrs = append(attrs, slog.String("project_id", call.scope.ProjectID()))
+	}
+	s.logger.LogAttrs(ctx, slog.LevelInfo, "gRPC stream", attrs...)
+	return err
+}
+
 func safeError(err error) error {
 	if err == nil {
 		return nil
+	}
+	if _, ok := status.FromError(err); ok {
+		return err
 	}
 	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, cause) {
@@ -172,7 +209,7 @@ func (s *service) authorize(ctx context.Context, req any, info *grpc.UnaryServer
 		return nil, err
 	}
 	switch method {
-	case v1.AdminService_CreateProject_FullMethodName, v1.AdminService_AdoptStarter_FullMethodName, v1.AdminService_CreateInvitation_FullMethodName, v1.AdminService_DisableUser_FullMethodName, v1.AdminService_GrantRole_FullMethodName, v1.AdminService_RevokeRole_FullMethodName, v1.AdminService_RevokeSession_FullMethodName, v1.AdminService_ReplacePolicy_FullMethodName:
+	case v1.AdminService_CreateProject_FullMethodName, v1.AdminService_AdoptStarter_FullMethodName, v1.AdminService_CreateInvitation_FullMethodName, v1.AdminService_DisableUser_FullMethodName, v1.AdminService_GrantRole_FullMethodName, v1.AdminService_RevokeRole_FullMethodName, v1.AdminService_RevokeSession_FullMethodName, v1.AdminService_ReplacePolicy_FullMethodName, v1.AdminService_ReplaceBucketPolicies_FullMethodName:
 		if err := s.auth.RequireRecentPassword(ctx, p); err != nil {
 			return nil, err
 		}

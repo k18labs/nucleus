@@ -17,6 +17,7 @@ import (
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/gateway"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/storage"
 )
 
 type Handler struct {
@@ -24,6 +25,7 @@ type Handler struct {
 	origin   string
 	auth     *auth.Service
 	data     *database.Service
+	files    *storage.Service
 	cursors  *gateway.Cursors
 	limiter  *gateway.CredentialLimiter
 	maxBytes int64
@@ -46,9 +48,12 @@ const base = "/v1/projects/{project_id}"
 const loginPath = base + "/auth/login"
 const refreshPath = base + "/auth/refresh"
 
-func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, administration *admin.Service, publicOrigin string) *Handler {
+func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, administration *admin.Service, publicOrigin string, files ...*storage.Service) *Handler {
 
 	h := &Handler{admin: administration, origin: publicOrigin, auth: a, data: d, cursors: c, limiter: l, maxBytes: maxBytes, mux: http.NewServeMux()}
+	if len(files) > 0 {
+		h.files = files[0]
+	}
 	h.route("POST", loginPath, false, h.login)
 	h.route("POST", refreshPath, false, h.refresh)
 	h.register("POST", base+"/auth/logout", userSessionRoute, h.logout)
@@ -65,6 +70,7 @@ func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.Cr
 	h.route("DELETE", record, true, h.deleteRecord)
 	h.sessionRoutes()
 	h.adminRoutes()
+	h.storageRoutes()
 	// net/http's default errors are plain text. Keep the v1 error contract
 	// for disabled routes and unsupported methods as well.
 	h.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { writeError(w, database.ErrNotFound) })
@@ -108,20 +114,25 @@ func (h *Handler) register(method, path string, mode accessMode, call endpoint) 
 			writeError(w, gateway.ErrCredentialLimit)
 			return
 		}
-		if r.ContentLength > h.maxBytes {
+		streaming := strings.HasSuffix(path, "/uploads") || strings.Contains(path, "/storage/signed/")
+		if !streaming && r.ContentLength > h.maxBytes {
 			writeError(w, gateway.ErrBodySize)
 			return
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, h.maxBytes))
-		if err != nil {
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
-				err = gateway.ErrBodySize
-			} else {
-				err = database.ErrInvalid
+		var body []byte
+		var err error
+		if !streaming {
+			body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, h.maxBytes))
+			if err != nil {
+				var tooLarge *http.MaxBytesError
+				if errors.As(err, &tooLarge) {
+					err = gateway.ErrBodySize
+				} else {
+					err = database.ErrInvalid
+				}
+				writeError(w, err)
+				return
 			}
-			writeError(w, err)
-			return
 		}
 		req := request{Request: r, body: body}
 		if err := h.authorize(&req, path, mode); err != nil {

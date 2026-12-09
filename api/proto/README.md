@@ -1,12 +1,18 @@
 # Nucleus v1 gRPC
 
-The listener configured by `server.grpc_listen` serves the AuthService, DatabaseService and AdminService methods declared in [database.proto](nucleus/v1/database.proto). Supply `project_id` for project-scoped calls. Platform operations and membership-based project discovery omit it. The listener uses the REST certificate and key. Cleartext requires a loopback address.
+The listener configured by `server.grpc_listen` serves the AuthService, DatabaseService, StorageService and AdminService methods declared in [database.proto](nucleus/v1/database.proto). Supply `project_id` for project-scoped calls. Platform operations and membership-based project discovery omit it. The listener uses the REST certificate and key. Cleartext requires a loopback address.
 
 ## Credentials and request limits
 
 Send exactly one `authorization` metadata entry. For Login and OperatorLogin, use `Basic <base64(email:password)>`. For Refresh and OperatorRefresh, use `Bearer <refresh_token>`. CompleteInvitation uses a one-time invitation bearer plus one `nucleus-password-bin` entry containing the new password. All other methods require `Bearer <access_token>`. StepUp and OperatorStepUp additionally require one `nucleus-password-bin` with the current password. StepUp checks the project user on the current session. OperatorStepUp checks the current platform account. Logout requires the user session's original project ID and works even when the user has no current role. Rotation clears the five-minute password proof. Cookie metadata is rejected. Login attempts from one TCP peer IP share the REST login budget. The application returns a generated `x-request-id` response header and gRPC status codes for dispatched calls. HTTP/2 framing, message decoding, and message-size errors can occur before dispatch.
 
 The server caps a unary protobuf message at `limits.request_bytes`, the incoming HTTP/2 header list at 16 KiB, and dispatched calls at 30 seconds. Clients can request shorter deadlines. For large list responses, choose a smaller page size or configure the client's maximum receive size for the expected page.
+
+## Object storage
+
+`StorageService.CreateUpload` reserves the declared total size and returns an opaque upload ID. `CompleteUpload` is client-streaming: send exactly one `start` frame first, including the reservation ID, project and bucket; then send bounded non-empty `chunk` frames and half-close the stream. The server verifies the complete size and optional raw 32-byte SHA-256 before exposing the object. Disconnects and mismatched data fail the upload. A caller must be authorized before the server consumes chunk frames.
+
+`GetObject` is server-streaming. The first frame contains object metadata and later frames contain byte chunks. Object content type is always `application/octet-stream`; clients should not infer safety from the display-only object key. `CreateDownloadURL` issues a private, short-lived REST capability for clients that need an HTTP download. Bucket policy replacement uses an expected policy version and requires recent password verification on the same project session.
 
 ## Dynamic data and pagination
 

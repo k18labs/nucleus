@@ -52,6 +52,9 @@ func NewService(repo Repository, blobs BlobStore, policies policy.Repository, au
 	return s, nil
 }
 
+// MaximumObjectBytes returns the configured hard ceiling for one upload.
+func (s *Service) MaximumObjectBytes() int64 { return s.limits.MaxObjectBytes }
+
 func metadata(ctx context.Context, action, kind string) (audit.Metadata, error) {
 	id, err := audit.RequestID(ctx)
 	return audit.Metadata{Action: action, TargetType: kind, Outcome: "success", RequestID: id}, err
