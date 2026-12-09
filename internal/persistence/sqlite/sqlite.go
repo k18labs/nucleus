@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -216,7 +217,7 @@ func validateApplied(migrations []migration, applied map[int][]byte) error {
 		if !ok {
 			return fmt.Errorf("applied migration %d is missing from this binary", version)
 		}
-		if !bytes.Equal(checksum, m.checksum[:]) {
+		if !bytes.Equal(checksum, m.checksum[:]) && !matchesInterimPlatformMigration(m, checksum) {
 			return fmt.Errorf("applied migration %d checksum mismatch", version)
 		}
 	}
@@ -232,6 +233,18 @@ func validateApplied(migrations []migration, applied map[int][]byte) error {
 		}
 	}
 	return nil
+}
+
+// matchesInterimPlatformMigration accepts the exact migration 0004 deployed
+// by 1100f8c. Its schema matches d0bc9b9, and 0005 applies the audit backfill
+// idempotently to both histories.
+func matchesInterimPlatformMigration(m migration, applied []byte) bool {
+	const canonical = "91a0683c49b436eced88caf5227554a89214a926565cc4a5abe339f917092c60"
+	const interim = "107ff304ec4f14ee61ecf9dfe334375582335e323c668e1338b9f1f99bba6870"
+	return m.version == 4 &&
+		m.name == "0004_platform_roles.sql" &&
+		hex.EncodeToString(m.checksum[:]) == canonical &&
+		hex.EncodeToString(applied) == interim
 }
 
 func loadMigrations(migrationFS fs.FS) ([]migration, error) {
