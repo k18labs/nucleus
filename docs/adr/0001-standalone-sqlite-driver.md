@@ -35,6 +35,10 @@ the required notices are retained. The reviewed module version requires Go
   compatibility, and test review before changing the pinned version.
 - SQLite remains limited to one active nucleus server per database on a local
   filesystem. Network filesystems and distributed failover are unsupported.
+- The SQLite opener rejects Windows UNC and device-namespace paths. Unix mount
+  paths do not reveal whether their backing filesystem is local, so operators
+  must verify that the configured database path is not on a network-mounted
+  filesystem as part of deployment checks.
 
 ## Alternatives considered
 

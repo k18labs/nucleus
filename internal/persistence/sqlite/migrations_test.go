@@ -1,6 +1,7 @@
-package sqlite_test
+package sqlite
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -8,15 +9,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
-
-	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
+	"testing/fstest"
 )
 
 func TestOpenConfiguresFileBackedSQLite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "private", "nucleus.db")
-	db, err := nucleussqlite.Open(ctx, dbPath)
+	db, err := Open(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
@@ -62,7 +62,7 @@ func TestOpenRejectsMemoryAndURIPaths(t *testing.T) {
 		path := path
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
-			if db, err := nucleussqlite.Open(context.Background(), path); err == nil {
+			if db, err := Open(context.Background(), path); err == nil {
 				_ = db.Close()
 				t.Fatalf("Open(%q) succeeded, want error", path)
 			}
@@ -70,14 +70,30 @@ func TestOpenRejectsMemoryAndURIPaths(t *testing.T) {
 	}
 }
 
+func TestValidateLocalPathRejectsWindowsNetworkNamespaces(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows path syntax")
+	}
+	for _, path := range []string{
+		`\\server\share\nucleus.db`,
+		`//server/share/nucleus.db`,
+		`\\?\UNC\server\share\nucleus.db`,
+		`\\.\UNC\server\share\nucleus.db`,
+	} {
+		if err := validateLocalPath(path); err == nil {
+			t.Errorf("validateLocalPath(%q) succeeded, want network path error", path)
+		}
+	}
+}
+
 func TestMigrateAppliesCoreSchemaAndIsIdempotent(t *testing.T) {
 	t.Parallel()
 	db := openDatabase(t)
 	ctx := context.Background()
-	if err := nucleussqlite.Migrate(ctx, db); err != nil {
+	if err := Migrate(ctx, db); err != nil {
 		t.Fatalf("Migrate(first) error = %v", err)
 	}
-	if err := nucleussqlite.Migrate(ctx, db); err != nil {
+	if err := Migrate(ctx, db); err != nil {
 		t.Fatalf("Migrate(second) error = %v", err)
 	}
 
@@ -147,16 +163,125 @@ func TestMigrateFailsClosedOnChecksumMismatchOrUnknownAppliedVersion(t *testing.
 			if _, err := db.ExecContext(ctx, `INSERT INTO schema_migrations(version, checksum, applied_at) VALUES (?, ?, ?)`, tc.version, tc.sum, "2026-12-08T00:00:00Z"); err != nil {
 				t.Fatalf("seed migration: %v", err)
 			}
-			if err := nucleussqlite.Migrate(ctx, db); err == nil {
+			if err := Migrate(ctx, db); err == nil {
 				t.Fatal("Migrate() succeeded, want fail-closed error")
 			}
 		})
 	}
 }
 
+func TestLoadMigrationsOrdersNumericVersions(t *testing.T) {
+	migrationFS := fstest.MapFS{
+		"migrations/10_tenth.sql": &fstest.MapFile{Data: []byte("SELECT 10;")},
+		"migrations/2_second.sql": &fstest.MapFile{Data: []byte("SELECT 2;")},
+	}
+	migrations, err := loadMigrations(migrationFS)
+	if err != nil {
+		t.Fatalf("loadMigrations() error = %v", err)
+	}
+	if len(migrations) != 2 || migrations[0].version != 2 || migrations[1].version != 10 {
+		t.Fatalf("loadMigrations() versions = %#v, want [2 10]", migrations)
+	}
+}
+
+func TestLoadMigrationsRejectsDuplicateNumericVersions(t *testing.T) {
+	migrationFS := fstest.MapFS{
+		"migrations/02_second.sql":   &fstest.MapFile{Data: []byte("SELECT 2;")},
+		"migrations/2_duplicate.sql": &fstest.MapFile{Data: []byte("SELECT 2;")},
+	}
+	if _, err := loadMigrations(migrationFS); err == nil {
+		t.Fatal("loadMigrations() succeeded, want duplicate version error")
+	}
+}
+
+func TestMigrateAppliesNumericOrderAndStoresContentChecksums(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openDatabase(t)
+	secondSQL := []byte(`CREATE TABLE migration_order (version INTEGER NOT NULL); INSERT INTO migration_order(version) VALUES (2);`)
+	tenthSQL := []byte(`INSERT INTO migration_order(version) VALUES (10);`)
+	migrationFS := fstest.MapFS{
+		"migrations/10_tenth.sql": {Data: tenthSQL},
+		"migrations/2_second.sql": {Data: secondSQL},
+	}
+	if err := migrate(ctx, db, migrationFS); err != nil {
+		t.Fatalf("migrate() error = %v", err)
+	}
+
+	rows, err := db.QueryContext(ctx, `SELECT version FROM migration_order ORDER BY rowid`)
+	if err != nil {
+		t.Fatalf("query migration order: %v", err)
+	}
+	defer rows.Close()
+	var appliedOrder []int
+	for rows.Next() {
+		var version int
+		if err := rows.Scan(&version); err != nil {
+			t.Fatalf("scan migration order: %v", err)
+		}
+		appliedOrder = append(appliedOrder, version)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("query migration order rows: %v", err)
+	}
+	if len(appliedOrder) != 2 || appliedOrder[0] != 2 || appliedOrder[1] != 10 {
+		t.Fatalf("applied migration order = %v, want [2 10]", appliedOrder)
+	}
+
+	expectedChecksums := map[int][sha256.Size]byte{
+		2:  sha256.Sum256(secondSQL),
+		10: sha256.Sum256(tenthSQL),
+	}
+	checksumRows, err := db.QueryContext(ctx, `SELECT version, checksum FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		t.Fatalf("query migration checksums: %v", err)
+	}
+	defer checksumRows.Close()
+	seen := 0
+	for checksumRows.Next() {
+		var version int
+		var checksum []byte
+		if err := checksumRows.Scan(&version, &checksum); err != nil {
+			t.Fatalf("scan migration checksum: %v", err)
+		}
+		if want, ok := expectedChecksums[version]; !ok || !bytes.Equal(checksum, want[:]) {
+			t.Errorf("stored checksum for version %d = %x, want SHA-256 of fixture contents", version, checksum)
+		}
+		seen++
+	}
+	if err := checksumRows.Err(); err != nil {
+		t.Fatalf("query migration checksum rows: %v", err)
+	}
+	if seen != 2 {
+		t.Fatalf("stored checksum count = %d, want 2", seen)
+	}
+}
+
+func TestMigrateFailsWhenEarlierKnownVersionIsMissing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openDatabase(t)
+	firstSQL := []byte(`CREATE TABLE first_migration (id INTEGER PRIMARY KEY);`)
+	secondSQL := []byte(`CREATE TABLE second_migration (id INTEGER PRIMARY KEY);`)
+	migrationFS := fstest.MapFS{
+		"migrations/1_first.sql":  {Data: firstSQL},
+		"migrations/2_second.sql": {Data: secondSQL},
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, checksum BLOB NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatalf("create migration table: %v", err)
+	}
+	secondChecksum := sha256.Sum256(secondSQL)
+	if _, err := db.ExecContext(ctx, `INSERT INTO schema_migrations(version, checksum, applied_at) VALUES (?, ?, ?)`, 2, secondChecksum[:], "2026-12-08T00:00:00Z"); err != nil {
+		t.Fatalf("seed later migration: %v", err)
+	}
+	if err := migrate(ctx, db, migrationFS); err == nil {
+		t.Fatal("migrate() succeeded, want missing earlier migration error")
+	}
+}
+
 func openDatabase(t *testing.T) *sql.DB {
 	t.Helper()
-	db, err := nucleussqlite.Open(context.Background(), filepath.Join(t.TempDir(), "nucleus.db"))
+	db, err := Open(context.Background(), filepath.Join(t.TempDir(), "nucleus.db"))
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}

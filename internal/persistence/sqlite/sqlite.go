@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -32,7 +33,8 @@ type migration struct {
 }
 
 // Open opens a local file-backed database with bounded connections and
-// connection-level safety settings.
+// connection-level safety settings. Operators must separately verify that a
+// Unix path is not backed by a network-mounted filesystem.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
 	if err := validateLocalPath(path); err != nil {
 		return nil, err
@@ -87,6 +89,9 @@ func validateLocalPath(path string) error {
 	if trimmed == "" || trimmed != path {
 		return fmt.Errorf("sqlite path must be a non-empty unpadded local file path")
 	}
+	if strings.HasPrefix(path, `\\`) || strings.HasPrefix(path, "//") {
+		return fmt.Errorf("sqlite path must not use a Windows network or device namespace")
+	}
 	lower := strings.ToLower(path)
 	if lower == ":memory:" || strings.HasPrefix(lower, "file:") || strings.Contains(path, "://") || strings.ContainsAny(path, "?#") {
 		return fmt.Errorf("sqlite path must not be a memory database or URI")
@@ -97,10 +102,14 @@ func validateLocalPath(path string) error {
 // Migrate validates applied migration checksums and applies pending migrations
 // in version order in a single transaction.
 func Migrate(ctx context.Context, db *sql.DB) error {
+	return migrate(ctx, db, migrationFiles)
+}
+
+func migrate(ctx context.Context, db *sql.DB, migrationFS fs.FS) error {
 	if db == nil {
 		return fmt.Errorf("migrate sqlite: database is nil")
 	}
-	migrations, err := loadMigrations()
+	migrations, err := loadMigrations(migrationFS)
 	if err != nil {
 		return err
 	}
@@ -162,14 +171,12 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-func loadMigrations() ([]migration, error) {
-	entries, err := migrationFiles.ReadDir("migrations")
+func loadMigrations(migrationFS fs.FS) ([]migration, error) {
+	entries, err := fs.ReadDir(migrationFS, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("read embedded migrations: %w", err)
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	migrations := make([]migration, 0, len(entries))
-	lastVersion := 0
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
 			continue
@@ -179,18 +186,28 @@ func loadMigrations() ([]migration, error) {
 			return nil, fmt.Errorf("invalid migration filename %q", entry.Name())
 		}
 		version, err := strconv.Atoi(prefix)
-		if err != nil || version <= lastVersion {
-			return nil, fmt.Errorf("migration %q is not in strictly increasing version order", entry.Name())
+		if err != nil || version <= 0 {
+			return nil, fmt.Errorf("migration %q has an invalid version", entry.Name())
 		}
-		contents, err := migrationFiles.ReadFile("migrations/" + entry.Name())
+		contents, err := fs.ReadFile(migrationFS, "migrations/"+entry.Name())
 		if err != nil {
 			return nil, fmt.Errorf("read migration %q: %w", entry.Name(), err)
 		}
 		migrations = append(migrations, migration{version: version, name: entry.Name(), contents: contents, checksum: sha256.Sum256(contents)})
-		lastVersion = version
 	}
 	if len(migrations) == 0 {
 		return nil, fmt.Errorf("no embedded sqlite migrations")
+	}
+	sort.Slice(migrations, func(i, j int) bool {
+		if migrations[i].version == migrations[j].version {
+			return migrations[i].name < migrations[j].name
+		}
+		return migrations[i].version < migrations[j].version
+	})
+	for i := 1; i < len(migrations); i++ {
+		if migrations[i-1].version == migrations[i].version {
+			return nil, fmt.Errorf("migration version %d is duplicated by %q and %q", migrations[i].version, migrations[i-1].name, migrations[i].name)
+		}
 	}
 	return migrations, nil
 }
