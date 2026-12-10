@@ -30,8 +30,6 @@ import (
 	"github.com/k18labs/nucleus/internal/gateway/rest"
 	wsadapter "github.com/k18labs/nucleus/internal/gateway/websocket"
 	"github.com/k18labs/nucleus/internal/outbox"
-	"github.com/k18labs/nucleus/internal/persistence/dbx"
-	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/projects"
 	"github.com/k18labs/nucleus/internal/realtime"
@@ -138,13 +136,14 @@ type App struct {
 	db           *sql.DB
 	projects     projects.Repository
 	lock         *DatabaseLock
+	postgresLock *postgresLocalLock
 	logger       *slog.Logger
 	ready        atomic.Bool
 	close        sync.Once
 	closeErr     error
 }
 
-// Start validates the listener, exclusively opens and migrates the database,
+// Start validates the listeners, opens and migrates the configured database,
 // wires local services, then opens the REST and gRPC listeners.
 func Start(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, error) {
 	return start(ctx, cfg, logger, gateway.NewCredentialLimiter(time.Now))
@@ -160,6 +159,12 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	if cfg.Limits.RequestBytes <= 0 {
 		return nil, fmt.Errorf("request byte limit must be positive")
 	}
+	if cfg.Storage.Driver != "local" {
+		return nil, fmt.Errorf("start nucleus: storage.driver must be local")
+	}
+	if cfg.Database.Driver == config.DatabasePostgres && cfg.Database.MaxOpenConns < 2 {
+		return nil, fmt.Errorf("start nucleus: database.max_open_conns must be at least 2 with PostgreSQL and local storage")
+	}
 	publicOrigin, err := cfg.Server.PublicOrigin()
 	if err != nil {
 		return nil, err
@@ -172,7 +177,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	if err != nil {
 		return nil, err
 	}
-	lock, err := AcquireDatabaseLock(cfg.Database.Path)
+	lock, err := LockSQLiteDatabase(cfg.Database)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +188,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		}
 	}()
 
-	db, err := nucleussqlite.Open(ctx, cfg.Database.Path)
+	db, err := OpenDatabase(ctx, cfg.Database, false)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +198,19 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 			_ = db.Close()
 		}
 	}()
-	if err := nucleussqlite.Migrate(ctx, db); err != nil {
+	var pgLock *postgresLocalLock
+	if cfg.Database.Driver == config.DatabasePostgres {
+		pgLock, err = lockPostgresLocalStorage(ctx, db.pool)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if cleanupDB {
+				_ = pgLock.Close()
+			}
+		}()
+	}
+	if err := db.Migrate(ctx); err != nil {
 		return nil, err
 	}
 
@@ -230,7 +247,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		MaxConcurrentUploads: cfg.Limits.StorageMaxConcurrentUploads,
 		ReservationTTL:       cfg.Limits.StorageReservationTTL,
 	}
-	repositoryDB := dbx.New(db, dbx.SQLite)
+	repositoryDB := db.Repositories()
 	policies := policy.NewSQLiteRepository(repositoryDB)
 	files, err := storage.NewService(storage.NewSQLiteRepository(repositoryDB, limits), blobs, policies, audit.NewRepository(repositoryDB), limits, publicOrigin)
 	if err != nil {
@@ -291,9 +308,10 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		listener:     listener,
 		grpcListener: grpcListener,
 		grpcServer:   grpcServer,
-		db:           db,
+		db:           db.pool,
 		projects:     catalog,
 		lock:         lock,
+		postgresLock: pgLock,
 		logger:       logger,
 	}
 	mux := http.NewServeMux()
@@ -335,7 +353,16 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	cleanupBlobs = false
 	cleanupDB = false
 	cleanupLock = false
-	logger.Info("nucleus started", "operation", "start", "outcome", "ready", "listen", listener.Addr().String(), "grpc_listen", grpcListener.Addr().String())
+	if pgLock != nil {
+		go func() {
+			if err := pgLock.watch(hubCtx); err != nil {
+				app.ready.Store(false)
+				logger.Error("local storage ownership lost", "error", err)
+				_ = app.Close()
+			}
+		}()
+	}
+	logger.Info("nucleus started", "operation", "start", "outcome", "ready", "listen", listener.Addr().String(), "grpc_listen", grpcListener.Addr().String(), "database_driver", cfg.Database.Driver)
 	return app, nil
 }
 
@@ -403,7 +430,7 @@ func serveError(transport string, err error) error {
 }
 
 // Close stops accepting requests, drains both transports for at most five seconds,
-// then closes SQLite and releases the single-server lock.
+// then closes storage and the database and releases their locks.
 func (a *App) Close() error {
 	if a == nil {
 		return nil
@@ -448,10 +475,11 @@ func (a *App) Close() error {
 		// is finishing compensation. Wait until those handlers release their readers.
 		a.httpHandlers.Lock()
 		blobErr := errors.Join(a.blobs.Close(), a.storageLock.Close())
+		postgresLockErr := a.postgresLock.Close()
 		dbErr := a.db.Close()
 		a.httpHandlers.Unlock()
 		lockErr := a.lock.Close()
-		a.closeErr = errors.Join(realtimeErr, shutdownErr, listenerErr, blobErr, dbErr, lockErr)
+		a.closeErr = errors.Join(realtimeErr, shutdownErr, listenerErr, blobErr, postgresLockErr, dbErr, lockErr)
 		a.logger.Info("nucleus stopped", "operation", "shutdown", "outcome", outcome(a.closeErr))
 	})
 	return a.closeErr

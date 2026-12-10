@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -14,6 +15,9 @@ import (
 	"time"
 
 	"github.com/k18labs/nucleus/internal/config"
+	"github.com/k18labs/nucleus/internal/persistence/postgres"
+	"github.com/k18labs/nucleus/internal/persistence/sqlite"
+	"github.com/k18labs/nucleus/internal/persistence/testdb"
 )
 
 func TestDatabaseLockConflictsAcrossProcessesAndReleases(t *testing.T) {
@@ -208,6 +212,160 @@ func TestApplicationRestartPreservesProjectState(t *testing.T) {
 	if got != created {
 		t.Fatalf("Get() after restart = %#v, want %#v", got, created)
 	}
+}
+
+func TestConfiguredDatabaseStartupAndHealth(t *testing.T) {
+	for _, engine := range []string{"sqlite", "postgres"} {
+		t.Run(engine, func(t *testing.T) {
+			cfg := testConfig(t)
+			checkMigrations := sqlite.CheckMigrations
+			if engine == "postgres" {
+				cfg = postgresAppConfig(t, 2)
+				checkMigrations = postgres.CheckMigrations
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			app, err := Start(ctx, cfg, discardLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = app.Close() })
+			if err := checkMigrations(ctx, app.db); err != nil {
+				t.Fatalf("startup did not apply the %s migration catalog: %v", engine, err)
+			}
+			project, err := app.Projects().Create(ctx, "Restart Project", "restart-project")
+			if err != nil {
+				t.Fatal(err)
+			}
+			served := make(chan error, 1)
+			go func() { served <- app.Serve(ctx) }()
+			client := &http.Client{Timeout: 3 * time.Second}
+			for _, path := range []string{"/health/live", "/health/ready"} {
+				response, err := client.Get("http://" + app.Addr().String() + path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := io.ReadAll(response.Body)
+				_ = response.Body.Close()
+				if err != nil || response.StatusCode != http.StatusOK || string(body) != "ok\n" {
+					t.Fatalf("%s = %d, %q, %v", path, response.StatusCode, body, err)
+				}
+			}
+			cancel()
+			select {
+			case err := <-served:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(7 * time.Second):
+				t.Fatal("serve did not stop")
+			}
+			restarted, err := Start(t.Context(), cfg, discardLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer restarted.Close()
+			if got, err := restarted.Projects().Get(t.Context(), project.ID); err != nil || got != project {
+				t.Fatalf("project after restart = %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestPostgresAppLockIsSharedAcrossLocalStoragePaths(t *testing.T) {
+	cfg := postgresAppConfig(t, 2)
+	app, err := Start(t.Context(), cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	other := cfg
+	other.Storage.Path = filepath.Join(t.TempDir(), "other-objects")
+	if second, err := Start(t.Context(), other, discardLogger()); err == nil {
+		_ = second.Close()
+		t.Fatal("the same PostgreSQL schema accepted a second server with a different blob path")
+	} else if !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("second startup returned %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := postgres.Migrate(ctx, app.db); err != nil {
+		t.Fatalf("app lock blocked the separate migrator: %v", err)
+	}
+	if got := app.db.Stats().MaxOpenConnections; got != 2 {
+		t.Fatalf("configured max connections = %d, want 2", got)
+	}
+	separateSchema, err := Start(t.Context(), postgresAppConfig(t, 2), discardLogger())
+	if err != nil {
+		t.Fatalf("the same PostgreSQL database could not serve another schema: %v", err)
+	}
+	if err := separateSchema.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := Start(t.Context(), other, discardLogger())
+	if err != nil {
+		t.Fatalf("could not start after first closed: %v", err)
+	}
+	defer second.Close()
+}
+
+func TestPostgresAppRequiresCapacityForLockAndQueries(t *testing.T) {
+	cfg := postgresAppConfig(t, 1)
+	if app, err := Start(t.Context(), cfg, discardLogger()); err == nil {
+		_ = app.Close()
+		t.Fatal("serve started without a PostgreSQL connection available for queries")
+	} else if !strings.Contains(err.Error(), "max_open_conns") {
+		t.Fatalf("missing actionable pool capacity error: %v", err)
+	}
+}
+
+func TestPostgresAppStopsWhenLocalStorageLockConnectionIsLost(t *testing.T) {
+	cfg := postgresAppConfig(t, 2)
+	app, err := Start(t.Context(), cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	served := make(chan error, 1)
+	go func() { served <- app.Serve(t.Context()) }()
+	var pid int
+	if err := app.postgresLock.conn.QueryRowContext(t.Context(), "SELECT pg_catalog.pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	var terminated bool
+	if err := app.db.QueryRowContext(t.Context(), "SELECT pg_catalog.pg_terminate_backend($1)", pid).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("could not terminate the fixture's lock connection: %v", err)
+	}
+	select {
+	case <-served:
+		if app.ready.Load() {
+			t.Fatal("application was still ready after losing its storage lock connection")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("application kept serving after losing its storage lock connection")
+	}
+	restarted, err := Start(t.Context(), cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+}
+
+func postgresAppConfig(t *testing.T, maxOpen int) config.Config {
+	t.Helper()
+	dsn := testdb.PostgresDSN(t)
+	document := fmt.Sprintf("[database]\ndriver='postgres'\nurl=%q\nmax_open_conns=%d\nmax_idle_conns=1\n", dsn, maxOpen)
+	cfg, err := config.Load(strings.NewReader(document))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Server.Listen = "127.0.0.1:0"
+	cfg.Server.GRPCListen = "127.0.0.1:0"
+	cfg.Storage.Path = filepath.Join(t.TempDir(), "objects")
+	return cfg
 }
 
 func testConfig(t *testing.T) config.Config {

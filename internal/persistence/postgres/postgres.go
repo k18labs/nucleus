@@ -26,6 +26,12 @@ type Config struct {
 	ConnMaxLifetime time.Duration
 }
 
+// Validate checks the pool, URL, and TLS settings without connecting.
+func (cfg Config) Validate() error {
+	_, err := parseConfig(cfg)
+	return err
+}
+
 // Open connects to PostgreSQL and verifies the connection before returning
 // a pool. The caller owns the pool and must close it.
 func Open(ctx context.Context, cfg Config) (*sql.DB, error) {

@@ -4,7 +4,7 @@
 
 The PostgreSQL baseline installs logical version 20 into a fresh PostgreSQL 14 or newer database schema. It uses PostgreSQL built-in types and functions. The schema includes the project-scoped relationships, policy defaults, bootstrap singleton, append-only audit, storage metadata, and realtime replay state present in nucleus's deployed SQLite v20 schema. Fresh PostgreSQL databases have no legacy replay data to backfill. Project role IDs and policy IDs use text because the schemas reserve stable identifiers such as `owner`, `application-user`, and `owner-collection-create`.
 
-SQLite remains the standalone default. The PostgreSQL connection and migration packages are available internally. Runtime backend selection and repository portability are separate v0.7 tasks.
+SQLite remains the standalone default. To select PostgreSQL, set `database.driver = "postgres"` and `database.url` in the [database configuration](../configuration.md).
 
 ## Connection and privileges
 
@@ -16,7 +16,11 @@ Use an empty application schema writable by the migration role. Keep the migrati
 
 ## Applying and checking migrations
 
+Run `nucleus migrate --config nucleus.toml` to apply the migrations explicitly, or start the server to apply pending migrations before opening the listeners. Run `nucleus doctor --config nucleus.toml` to verify the current catalog in a read-only transaction. The commands identify the selected engine in their status messages.
+
 The runner acquires a database-local, transaction-scoped advisory lock and reads the schema catalog. A second runner waits for the transaction and validates the committed catalog before deciding whether any work is pending. The lock is released on commit or rollback.
+
+When serving with local object storage, nucleus also holds a separate session lock for the application schema on one reserved connection from the configured pool. This limits the installation to one active server per schema and protects upload recovery. Migration commands and diagnostics use no lifecycle lock.
 
 The catalog contains PostgreSQL-specific SHA-256 checksums and application times. Any checksum mismatch, unknown applied version, or missing earlier migration stops the runner. Pending migration files and their catalog updates commit together. The checker verifies the catalog without applying changes.
 

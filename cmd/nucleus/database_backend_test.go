@@ -1,0 +1,152 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/k18labs/nucleus/internal/config"
+	"github.com/k18labs/nucleus/internal/core"
+	"github.com/k18labs/nucleus/internal/persistence/postgres"
+	"github.com/k18labs/nucleus/internal/persistence/testdb"
+)
+
+func TestConfiguredDatabaseMigrateAndDoctor(t *testing.T) {
+	for _, engine := range []string{"sqlite", "postgres"} {
+		t.Run(engine, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "nucleus.toml")
+			var dsn string
+			if engine == "sqlite" {
+				// An empty file leaves the driver at its standalone default.
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				dsn = testdb.PostgresDSN(t)
+				writePostgresCLIConfig(t, path, dsn)
+			}
+			invoke := func(command string, wantCode int, wantText string) {
+				t.Helper()
+				var stdout, stderr bytes.Buffer
+				code := Run(t.Context(), []string{command, "--config", path}, nil, &stdout, &stderr)
+				output := stdout.String() + stderr.String()
+				if dsn != "" && strings.Contains(output, dsn) {
+					t.Fatal("command exposed the PostgreSQL URL")
+				}
+				if code != wantCode || !strings.Contains(output, wantText) {
+					t.Fatalf("%s exit = %d, want %d and %q, got %q", command, code, wantCode, wantText, output)
+				}
+			}
+			if engine == "postgres" {
+				invoke("doctor", 1, "migration catalog")
+				pool, err := postgres.Open(t.Context(), postgres.Config{DSN: dsn, MaxOpenConns: 1, ConnMaxLifetime: time.Minute})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer pool.Close()
+				var exists bool
+				if err := pool.QueryRowContext(t.Context(), "SELECT to_regclass('schema_migrations') IS NOT NULL").Scan(&exists); err != nil || exists {
+					t.Fatalf("doctor changed unmigrated catalog = %v, %v", exists, err)
+				}
+			}
+			invoke("migrate", 0, "migrate: ok (database="+engine+")")
+			invoke("migrate", 0, "migrate: ok (database="+engine+")")
+			invoke("doctor", 0, "doctor: ok (database="+engine+")")
+			if engine == "postgres" {
+				cfg, err := config.LoadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.Server.Listen, cfg.Server.GRPCListen = "127.0.0.1:0", "127.0.0.1:0"
+				cfg.Database.MaxOpenConns = 2
+				app, err := core.Start(t.Context(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer app.Close()
+				invoke("doctor", 0, "doctor: ok (database=postgres)")
+				invoke("migrate", 0, "migrate: ok (database=postgres)")
+				if err := app.Close(); err != nil {
+					t.Fatal(err)
+				}
+				pool, err := postgres.Open(t.Context(), postgres.Config{DSN: dsn, MaxOpenConns: 1, ConnMaxLifetime: time.Minute})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer pool.Close()
+				if _, err := pool.ExecContext(t.Context(), "UPDATE schema_migrations SET checksum=decode(repeat('ff',32),'hex') WHERE version=20"); err != nil {
+					t.Fatal(err)
+				}
+				invoke("doctor", 1, "checksum mismatch")
+				invoke("migrate", 1, "checksum mismatch")
+			}
+		})
+	}
+}
+
+func TestPostgresCLIReportsConnectionFailureWithoutSecrets(t *testing.T) {
+	dsn, err := url.Parse(testdb.PostgresDSN(t))
+	if err != nil {
+		t.Fatal("could not parse the test PostgreSQL URL")
+	}
+	const marker = "private-cli-test-credential"
+	dsn.User = url.UserPassword(marker, marker)
+	path := filepath.Join(t.TempDir(), "nucleus.toml")
+	writePostgresCLIConfig(t, path, dsn.String())
+	for _, command := range []string{"doctor", "migrate"} {
+		var stdout, stderr bytes.Buffer
+		code := Run(t.Context(), []string{command, "--config", path}, nil, &stdout, &stderr)
+		output := stdout.String() + stderr.String()
+		if strings.Contains(output, marker) || strings.Contains(output, "postgres://") || strings.Contains(output, "SQLSTATE") {
+			t.Fatalf("%s disclosed private connection details", command)
+		}
+		if code != 1 || !strings.Contains(output, "could not establish a connection") || !strings.Contains(output, "database=postgres") {
+			t.Fatalf("%s did not return a safe connection failure for PostgreSQL (exit %d): %q", command, code, output)
+		}
+	}
+}
+
+func TestPostgresCLIInitAndOperatorEnrollment(t *testing.T) {
+	dsn := testdb.PostgresDSN(t)
+	root := t.TempDir()
+	path := filepath.Join(root, "nucleus.toml")
+	writePostgresCLIConfig(t, path, dsn)
+	var stdout, stderr bytes.Buffer
+	if code := Run(t.Context(), []string{"init", "--config", path}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("init failed (%d): %s", code, stderr.String())
+	}
+	tokenPath := filepath.Join(root, "keys", "bootstrap.token")
+	if _, err := os.Stat(tokenPath); err != nil {
+		t.Fatalf("PostgreSQL enrollment token was not created near the configured key file: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "data", "nucleus.db")); !os.IsNotExist(err) {
+		t.Fatalf("PostgreSQL init created a SQLite file: %v", err)
+	}
+	if err := runOperator(t.Context(), []string{"enroll", "--config", path, "--email", "operator@example.test"}, strings.NewReader(""), io.Discard, io.Discard, func() (string, error) {
+		return "a long test password", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
+		t.Fatalf("enrollment token survived successful PostgreSQL enrollment: %v", err)
+	}
+	loaded, err := config.LoadFile(path)
+	if err != nil || loaded.Database.Driver != "postgres" {
+		t.Fatalf("load configured backend: %v", err)
+	}
+}
+
+func writePostgresCLIConfig(t *testing.T, path, dsn string) {
+	t.Helper()
+	contents := fmt.Sprintf("[database]\ndriver='postgres'\nurl=%q\nmax_open_conns=1\nmax_idle_conns=0\n", dsn)
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/k18labs/nucleus/internal/persistence/postgres"
 )
 
 // Default returns the validated standalone configuration.
@@ -57,7 +59,7 @@ func WriteDefaultFile(path string) error {
 	return nil
 }
 
-// Config is the validated standalone nucleus configuration.
+// Config is the validated nucleus configuration.
 type Config struct {
 	Server    ServerConfig    `toml:"server"`
 	Database  DatabaseConfig  `toml:"database"`
@@ -76,9 +78,54 @@ type ServerConfig struct {
 	TLSKeyFile  string `toml:"tls_key_file,omitempty"`
 }
 
+const (
+	DatabaseSQLite   = "sqlite"
+	DatabasePostgres = "postgres"
+)
+
 type DatabaseConfig struct {
-	Driver string `toml:"driver"`
-	Path   string `toml:"path"`
+	Driver          string        `toml:"driver"`
+	Path            string        `toml:"path,omitempty"`
+	URL             string        `toml:"url,omitempty"`
+	MaxOpenConns    int           `toml:"max_open_conns,omitzero"`
+	MaxIdleConns    int           `toml:"max_idle_conns,omitzero"`
+	ConnMaxLifetime time.Duration `toml:"conn_max_lifetime,omitzero"`
+}
+
+// PostgresConfig maps the configured pool settings to the PostgreSQL adapter.
+func (d DatabaseConfig) PostgresConfig() postgres.Config {
+	return postgres.Config{
+		DSN: d.URL, MaxOpenConns: d.MaxOpenConns, MaxIdleConns: d.MaxIdleConns,
+		ConnMaxLifetime: d.ConnMaxLifetime,
+	}
+}
+
+// Validate rejects settings belonging to another engine and validates
+// connection settings without opening the database.
+func (d DatabaseConfig) Validate() error {
+	switch d.Driver {
+	case DatabaseSQLite:
+		if d.URL != "" {
+			return fmt.Errorf("validate config: database.url requires the postgres driver")
+		}
+		if d.MaxOpenConns != 0 || d.MaxIdleConns != 0 || d.ConnMaxLifetime != 0 {
+			return fmt.Errorf("validate config: database connection pool settings require the postgres driver")
+		}
+		return requirePath("database.path", d.Path)
+	case DatabasePostgres:
+		if d.Path != "" {
+			return fmt.Errorf("validate config: database.path requires the sqlite driver")
+		}
+		if strings.TrimSpace(d.URL) == "" {
+			return fmt.Errorf("validate config: database.url is required for the postgres driver")
+		}
+		if err := d.PostgresConfig().Validate(); err != nil {
+			return fmt.Errorf("validate config: database.url and pool settings: %w", err)
+		}
+		return nil
+	default:
+		return fmt.Errorf("validate config: database.driver must be sqlite or postgres")
+	}
 }
 
 type StorageConfig struct {
@@ -119,8 +166,7 @@ type RealtimeConfig struct {
 	IdentityCheckInterval         time.Duration `toml:"identity_check_interval"`
 }
 
-// Load decodes one strict TOML document and validates the supported
-// standalone configuration.
+// Load decodes and validates one strict TOML document.
 func Load(r io.Reader) (Config, error) {
 	return load(r, "")
 }
@@ -133,10 +179,18 @@ func load(r io.Reader, base string) (Config, error) {
 	cfg := defaultConfig()
 	metadata, err := toml.NewDecoder(r).Decode(&cfg)
 	if err != nil {
-		return Config{}, fmt.Errorf("decode config: %w", err)
+		// Parser diagnostics can quote values or the entire input document.
+		var parseErr toml.ParseError
+		if errors.As(err, &parseErr) && parseErr.Position.Line > 0 {
+			return Config{}, fmt.Errorf("decode config: invalid TOML at line %d", parseErr.Position.Line)
+		}
+		return Config{}, fmt.Errorf("decode config: invalid TOML")
 	}
 	if unknown := metadata.Undecoded(); len(unknown) != 0 {
-		return Config{}, fmt.Errorf("decode config: unknown key %q", unknown[0].String())
+		return Config{}, fmt.Errorf("decode config: unknown key")
+	}
+	if err := cfg.Database.applyDriverDefaults(metadata); err != nil {
+		return Config{}, err
 	}
 	if base != "" {
 		cfg = cfg.ResolvePaths(base)
@@ -145,6 +199,32 @@ func load(r io.Reader, base string) (Config, error) {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+func (d *DatabaseConfig) applyDriverDefaults(metadata toml.MetaData) error {
+	switch d.Driver {
+	case DatabasePostgres:
+		if metadata.IsDefined("database", "path") {
+			return fmt.Errorf("validate config: database.path requires the sqlite driver")
+		}
+		d.Path = ""
+		if !metadata.IsDefined("database", "max_open_conns") {
+			d.MaxOpenConns = 16
+		}
+		if !metadata.IsDefined("database", "max_idle_conns") {
+			d.MaxIdleConns = min(4, d.MaxOpenConns)
+		}
+		if !metadata.IsDefined("database", "conn_max_lifetime") {
+			d.ConnMaxLifetime = 30 * time.Minute
+		}
+	case DatabaseSQLite:
+		for _, key := range []string{"url", "max_open_conns", "max_idle_conns", "conn_max_lifetime"} {
+			if metadata.IsDefined("database", key) {
+				return fmt.Errorf("validate config: database.%s requires the postgres driver", key)
+			}
+		}
+	}
+	return nil
 }
 
 // LoadFile opens, decodes, and validates a TOML configuration file.
@@ -183,7 +263,7 @@ func defaultConfig() Config {
 			GRPCListen: "127.0.0.1:9090",
 			PublicURL:  "http://localhost:8080",
 		},
-		Database:  DatabaseConfig{Driver: "sqlite", Path: "./data/nucleus.db"},
+		Database:  DatabaseConfig{Driver: DatabaseSQLite, Path: "./data/nucleus.db"},
 		Storage:   StorageConfig{Driver: "local", Path: "./data/objects"},
 		Functions: FunctionsConfig{Enabled: false},
 		Security:  SecurityConfig{KeyFile: "./keys/master.key"},
@@ -222,10 +302,7 @@ func (cfg Config) validate() error {
 	if _, err := cfg.Server.ListenerTLS(cfg.Server.GRPCListen); err != nil {
 		return err
 	}
-	if cfg.Database.Driver != "sqlite" {
-		return fmt.Errorf("validate config: unsupported database.driver %q", cfg.Database.Driver)
-	}
-	if err := requirePath("database.path", cfg.Database.Path); err != nil {
+	if err := cfg.Database.Validate(); err != nil {
 		return err
 	}
 	if cfg.Storage.Driver != "local" {

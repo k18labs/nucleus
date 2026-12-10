@@ -92,16 +92,16 @@ func CheckMigrations(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	conn, err := db.Conn(ctx)
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return fmt.Errorf("connect to check PostgreSQL migrations: %w", err)
 	}
-	defer conn.Close()
-	catalog, err := currentMigrationCatalog(ctx, conn)
+	defer tx.Rollback()
+	catalog, err := currentMigrationCatalog(ctx, tx)
 	if err != nil {
 		return err
 	}
-	applied, err := checkedMigrations(ctx, conn, catalog, migrations)
+	applied, err := checkedMigrations(ctx, tx, catalog, migrations)
 	if err != nil {
 		return err
 	}

@@ -119,6 +119,51 @@ func TestLoadAppliesStandaloneDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadDatabaseDriverSettings(t *testing.T) {
+	const testURL = "postgres://client:db-private-marker@localhost/app?sslmode=disable"
+	t.Run("postgres with default pool", func(t *testing.T) {
+		cfg, err := Load(strings.NewReader("[database]\ndriver = 'postgres'\nurl = '" + testURL + "'\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Database.Driver != "postgres" || cfg.Database.Path != "" {
+			t.Fatal("PostgreSQL configuration inherited the SQLite path")
+		}
+	})
+	t.Run("postgres with explicit pool bounds", func(t *testing.T) {
+		settings := "[database]\ndriver = 'postgres'\nurl = '" + testURL + "'\nmax_open_conns = 1\nmax_idle_conns = 0\nconn_max_lifetime = '1s'\n"
+		if _, err := Load(strings.NewReader(settings)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, tc := range []struct{ name, settings, want string }{
+		{"unsupported driver", "driver = 'db-private-marker'", "database.driver"},
+		{"empty driver", "driver = ''", "database.driver"},
+		{"case sensitive driver", "driver = 'PG'", "database.driver"},
+		{"SQLite with URL", "url = '" + testURL + "'", "database.url"},
+		{"SQLite with pool settings", "max_idle_conns = 0", "database"},
+		{"PostgreSQL missing URL", "driver = 'postgres'", "database.url"},
+		{"PostgreSQL with path", "driver = 'postgres'\nurl = '" + testURL + "'\npath = 'data.db'", "database.path"},
+		{"invalid URL", "driver = 'postgres'\nurl = 'postgres://client:db-private-marker%xx@localhost/app'", "database.url"},
+		{"invalid zero capacity", "driver = 'postgres'\nurl = '" + testURL + "'\nmax_open_conns = 0", "maximum open connections"},
+		{"invalid excessive capacity", "driver = 'postgres'\nurl = '" + testURL + "'\nmax_open_conns = 129", "maximum open connections"},
+		{"invalid idle capacity", "driver = 'postgres'\nurl = '" + testURL + "'\nmax_idle_conns = 129", "maximum idle connections"},
+		{"negative idle capacity", "driver = 'postgres'\nurl = '" + testURL + "'\nmax_idle_conns = -1", "maximum idle connections"},
+		{"invalid lifetime", "driver = 'postgres'\nurl = '" + testURL + "'\nconn_max_lifetime = '50ms'", "connection lifetime"},
+		{"malformed lifetime hides value", "driver = 'postgres'\nurl = '" + testURL + "'\nconn_max_lifetime = 'db-private-marker'", "decode config"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(strings.NewReader("[database]\n" + tc.settings + "\n"))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("configuration error = %v, want %q", err, tc.want)
+			}
+			if err != nil && strings.Contains(err.Error(), "db-private-marker") {
+				t.Error("configuration error disclosed a private input value")
+			}
+		})
+	}
+}
+
 func TestLoadRejectsMalformedValue(t *testing.T) {
 	_, err := Load(strings.NewReader("[limits]\nrequest_bytes = \"many\"\n"))
 	if err == nil {

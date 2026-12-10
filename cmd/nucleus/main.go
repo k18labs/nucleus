@@ -16,11 +16,11 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/k18labs/nucleus/internal/bootstrap"
 	"github.com/k18labs/nucleus/internal/config"
 	"github.com/k18labs/nucleus/internal/core"
 	"github.com/k18labs/nucleus/internal/persistence/dbx"
-	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"github.com/k18labs/nucleus/internal/projects"
 )
 
@@ -134,7 +134,8 @@ func runInit(parent context.Context, args []string, stdout, stderr io.Writer) (e
 	} else {
 		return fmt.Errorf("inspect config %q: %w", configPath, statErr)
 	}
-	lock, err := core.AcquireDatabaseLock(cfg.Database.Path)
+	defer func() { err = databaseCommandError("init", cfg.Database.Driver, err) }()
+	lock, err := core.LockSQLiteDatabase(cfg.Database)
 	if err != nil {
 		return err
 	}
@@ -145,15 +146,15 @@ func runInit(parent context.Context, args []string, stdout, stderr io.Writer) (e
 		}
 	}
 
-	db, err := nucleussqlite.Open(ctx, cfg.Database.Path)
+	db, err := core.OpenDatabase(ctx, cfg.Database, false)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	if err := nucleussqlite.Migrate(ctx, db); err != nil {
+	if err := db.Migrate(ctx); err != nil {
 		return err
 	}
-	repositoryDB := dbx.New(db, dbx.SQLite)
+	repositoryDB := db.Repositories()
 	repo := projects.NewSQLiteRepository(repositoryDB)
 	existing, err := repo.List(ctx, 1)
 	if err != nil {
@@ -169,7 +170,7 @@ func runInit(parent context.Context, args []string, stdout, stderr io.Writer) (e
 	if err != nil {
 		return err
 	}
-	if err := printStarterID(ctx, db, stdout); err != nil {
+	if err := printStarterID(ctx, repositoryDB, stdout); err != nil {
 		return err
 	}
 	if expires.IsZero() {
@@ -191,20 +192,21 @@ func runMigrate(parent context.Context, args []string, stdout, stderr io.Writer)
 	if err != nil {
 		return err
 	}
-	lock, err := core.AcquireDatabaseLock(cfg.Database.Path)
+	defer func() { err = databaseCommandError("migrate", cfg.Database.Driver, err) }()
+	lock, err := core.LockSQLiteDatabase(cfg.Database)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, lock.Close()) }()
-	db, err := nucleussqlite.Open(ctx, cfg.Database.Path)
+	db, err := core.OpenDatabase(ctx, cfg.Database, false)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	if err := nucleussqlite.Migrate(ctx, db); err != nil {
+	if err := db.Migrate(ctx); err != nil {
 		return err
 	}
-	fmt.Fprintln(stdout, "migrate: ok")
+	fmt.Fprintf(stdout, "migrate: ok (database=%s)\n", cfg.Database.Driver)
 	return nil
 }
 
@@ -219,12 +221,15 @@ func runDoctor(parent context.Context, args []string, stdout, stderr io.Writer) 
 	if err != nil {
 		return err
 	}
-	if info, statErr := os.Stat(cfg.Database.Path); statErr != nil {
-		return fmt.Errorf("inspect database: %w", statErr)
-	} else if !info.Mode().IsRegular() {
-		return fmt.Errorf("inspect database: %q is not a regular file", cfg.Database.Path)
+	defer func() { err = databaseCommandError("doctor", cfg.Database.Driver, err) }()
+	if cfg.Database.Driver == config.DatabaseSQLite {
+		if info, statErr := os.Stat(cfg.Database.Path); statErr != nil {
+			return fmt.Errorf("inspect database: %w", statErr)
+		} else if !info.Mode().IsRegular() {
+			return fmt.Errorf("inspect database: %q is not a regular file", cfg.Database.Path)
+		}
 	}
-	db, err := nucleussqlite.OpenReadOnly(ctx, cfg.Database.Path)
+	db, err := core.OpenDatabase(ctx, cfg.Database, true)
 	if err != nil {
 		return err
 	}
@@ -232,16 +237,18 @@ func runDoctor(parent context.Context, args []string, stdout, stderr io.Writer) 
 	if err := checkDatabase(ctx, db); err != nil {
 		return err
 	}
-	if err := printStarterID(ctx, db, stdout); err != nil {
-		return err
+	if cfg.Database.Driver == config.DatabaseSQLite {
+		if err := printStarterID(ctx, db.Repositories(), stdout); err != nil {
+			return err
+		}
 	}
-	fmt.Fprintln(stdout, "doctor: ok")
+	fmt.Fprintf(stdout, "doctor: ok (database=%s)\n", cfg.Database.Driver)
 	return nil
 }
 
 // Local discovery reads the reservation directly. The authenticated API
 // continues to list only the caller's project memberships.
-func printStarterID(ctx context.Context, db *sql.DB, stdout io.Writer) error {
+func printStarterID(ctx context.Context, db *dbx.DB, stdout io.Writer) error {
 	var id, state string
 	err := db.QueryRowContext(ctx, "SELECT project_id,state FROM starter_project WHERE slot=1").Scan(&id, &state)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -269,36 +276,57 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 	app, err := core.Start(ctx, cfg, logger)
 	if err != nil {
-		return err
+		return databaseCommandError("serve", cfg.Database.Driver, err)
 	}
 	fmt.Fprintf(stdout, "serve: listening on %s (gRPC %s)\n", app.Addr(), app.GRPCAddr())
 	return app.Serve(ctx)
 }
 
-func checkDatabase(ctx context.Context, db *sql.DB) error {
-	if err := nucleussqlite.CheckMigrations(ctx, db); err != nil {
+func checkDatabase(ctx context.Context, db *core.Database) error {
+	if err := db.CheckMigrations(ctx); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
+			return fmt.Errorf("check migration catalog: PostgreSQL database has pending migrations")
+		}
 		return fmt.Errorf("check migration catalog: %w", err)
 	}
+	queries := db.Repositories()
+	if queries.Dialect() == dbx.Postgres {
+		return nil
+	}
 	var foreignKeys int
-	if err := db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&foreignKeys); err != nil {
+	if err := queries.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&foreignKeys); err != nil {
 		return fmt.Errorf("check foreign keys: %w", err)
 	}
 	if foreignKeys != 1 {
 		return fmt.Errorf("check foreign keys: disabled")
 	}
 	var violations bool
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)`).Scan(&violations); err != nil {
+	if err := queries.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)`).Scan(&violations); err != nil {
 		return fmt.Errorf("check database references: %w", err)
 	}
 	if violations {
 		return fmt.Errorf("check database references: foreign key violation")
 	}
 	var integrity string
-	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&integrity); err != nil {
+	if err := queries.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&integrity); err != nil {
 		return fmt.Errorf("check database integrity: %w", err)
 	}
 	if integrity != "ok" {
 		return fmt.Errorf("check database integrity: %s", integrity)
 	}
 	return nil
+}
+
+func databaseCommandError(command, engine string, err error) error {
+	if err == nil {
+		return nil
+	}
+	// PostgreSQL error details can carry server-provided values. The driver
+	// already redacts connection errors and catalog status errors are safe.
+	var pgErr *pgconn.PgError
+	if engine == config.DatabasePostgres && errors.As(err, &pgErr) {
+		return fmt.Errorf("%s (database=%s): PostgreSQL operation failed", command, engine)
+	}
+	return fmt.Errorf("%s (database=%s): %w", command, engine, err)
 }

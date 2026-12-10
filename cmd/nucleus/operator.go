@@ -19,12 +19,13 @@ import (
 	"github.com/k18labs/nucleus/internal/config"
 	"github.com/k18labs/nucleus/internal/core"
 	"github.com/k18labs/nucleus/internal/identity"
-	"github.com/k18labs/nucleus/internal/persistence/dbx"
-	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"golang.org/x/term"
 )
 
 func bootstrapTokenPath(cfg config.Config) string {
+	if cfg.Database.Driver == config.DatabasePostgres {
+		return filepath.Join(filepath.Dir(cfg.Security.KeyFile), "bootstrap.token")
+	}
 	return filepath.Join(filepath.Dir(cfg.Database.Path), "bootstrap.token")
 }
 
@@ -124,6 +125,7 @@ func runOperator(parent context.Context, args []string, stdin io.Reader, stdout,
 	if err != nil {
 		return err
 	}
+	defer func() { err = databaseCommandError("operator "+command, cfg.Database.Driver, err) }()
 
 	prompt := operatorPrompt{input: bufio.NewReader(stdin), output: stderr, readPassword: readPassword}
 	var actorEmail, actorPassword string
@@ -159,29 +161,31 @@ func runOperator(parent context.Context, args []string, stdin io.Reader, stdout,
 		return fmt.Errorf("password confirmation does not match")
 	}
 
-	lock, err := core.AcquireDatabaseLock(cfg.Database.Path)
+	lock, err := core.LockSQLiteDatabase(cfg.Database)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, lock.Close()) }()
 	ctx, cancel := context.WithTimeout(parent, operationTimeout)
 	defer cancel()
-	if _, err := os.Stat(cfg.Database.Path); err != nil {
-		return fmt.Errorf("inspect database: %w", err)
+	if cfg.Database.Driver == config.DatabaseSQLite {
+		if _, err := os.Stat(cfg.Database.Path); err != nil {
+			return fmt.Errorf("inspect database: %w", err)
+		}
 	}
-	db, err := nucleussqlite.Open(ctx, cfg.Database.Path)
+	db, err := core.OpenDatabase(ctx, cfg.Database, false)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	if err := nucleussqlite.CheckMigrations(ctx, db); err != nil {
+	if err := db.CheckMigrations(ctx); err != nil {
 		return fmt.Errorf("check database migrations: %w", err)
 	}
 	passwords, err := auth.NewDefaultPasswordManager(1)
 	if err != nil {
 		return err
 	}
-	repositoryDB := dbx.New(db, dbx.SQLite)
+	repositoryDB := db.Repositories()
 	service, err := auth.NewService(repositoryDB, passwords)
 	if err != nil {
 		return err
@@ -196,7 +200,7 @@ func runOperator(parent context.Context, args []string, stdin io.Reader, stdout,
 		if _, err := service.EnrollOperator(ctx, rawToken, normalizedEmail, newPassword); err != nil {
 			return err
 		}
-		// Enrollment is closed in SQLite even if a local file cannot be removed.
+		// The database closes enrollment even if the local file cannot be removed.
 		_ = os.Remove(tokenPath)
 		fmt.Fprintln(stdout, "operator enroll: ok. Run nucleus serve when ready.")
 		return nil
