@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/k18labs/nucleus/internal/persistence/testdb"
@@ -123,6 +124,63 @@ func TestOpenControlsStandardConformingStrings(t *testing.T) {
 	var actual string
 	if err := db.QueryRowContext(t.Context(), "SHOW standard_conforming_strings").Scan(&actual); err != nil || actual != "on" {
 		t.Fatalf("standard_conforming_strings = %q, %v; want on", actual, err)
+	}
+}
+
+func TestOpenPinsApplicationSchemaWhenSearchPathDrifts(t *testing.T) {
+	ctx := t.Context()
+	dsn, err := url.Parse(testdb.PostgresDSN(t))
+	if err != nil {
+		t.Fatal("invalid fixture DSN")
+	}
+	admin, err := Open(ctx, testConfig(dsn.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	options := dsn.Query()
+	applicationSchema := options.Get("search_path")
+	preferredSchema := applicationSchema + "_first"
+	options.Set("search_path", preferredSchema+","+applicationSchema)
+	dsn.RawQuery = options.Encode()
+
+	db, err := Open(ctx, testConfig(dsn.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	original, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer original.Close()
+	var current string
+	if err := original.QueryRowContext(ctx, "SELECT pg_catalog.current_schema()").Scan(&current); err != nil || current != applicationSchema {
+		t.Fatalf("initial application schema = %q, %v", current, err)
+	}
+
+	name := pgx.Identifier{preferredSchema}.Sanitize()
+	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+name); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := admin.ExecContext(ctx, "DROP SCHEMA "+name); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := original.QueryRowContext(ctx, "SELECT pg_catalog.current_schema()").Scan(&current); err != nil || current != applicationSchema {
+		t.Errorf("leased connection switched to application schema %q, %v", current, err)
+	}
+	replacement, err := db.Conn(ctx)
+	if err == nil {
+		defer replacement.Close()
+		if err := replacement.QueryRowContext(ctx, "SELECT pg_catalog.current_schema()").Scan(&current); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("pool accepted a new connection to schema %q", current)
+	}
+	if !strings.Contains(err.Error(), "application schema") {
+		t.Fatalf("schema-drift connection returned %v", err)
 	}
 }
 

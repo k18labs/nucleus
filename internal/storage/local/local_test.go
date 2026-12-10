@@ -27,6 +27,31 @@ const (
 	blobB   = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
 )
 
+func TestRootIdentityPersistsAcrossMove(t *testing.T) {
+	parent := t.TempDir()
+	path := filepath.Join(parent, "original")
+	store, err := local.New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := local.EnsureRootIdentity(path)
+	if err != nil || first == "" {
+		_ = store.Close()
+		t.Fatalf("first root identity = %q, %v", first, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(parent, "moved")
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := local.EnsureRootIdentity(moved)
+	if err != nil || reopened != first {
+		t.Fatalf("moved root identity = %q, %v; want %q", reopened, err, first)
+	}
+}
+
 func TestStageReturnsSizeAndDigest(t *testing.T) {
 	adapter, _ := newAdapter(t)
 	for id, data := range map[string]string{uploadA: "", uploadB: "an exact limit"} {

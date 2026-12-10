@@ -274,6 +274,11 @@ CREATE TABLE collection_policy_versions (
     FOREIGN KEY (project_id, collection_id) REFERENCES collections(project_id, id) ON DELETE CASCADE
 );
 
+CREATE TABLE local_storage_installation (
+    slot smallint PRIMARY KEY CHECK (slot = 1),
+    root_id uuid NOT NULL
+);
+
 CREATE TABLE buckets (
     project_id uuid NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     id uuid NOT NULL,

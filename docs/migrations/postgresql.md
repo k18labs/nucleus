@@ -14,7 +14,7 @@ nucleus supports PostgreSQL majors 15–19, the upstream-supported range on Dece
 
 ## Starting schema
 
-The PostgreSQL baseline installs logical version 20 into a fresh database schema. It uses PostgreSQL built-in types and functions. The schema includes the project-scoped relationships, policy defaults, bootstrap singleton, append-only audit, storage metadata, and realtime replay state present in nucleus's deployed SQLite v20 schema. Project role IDs and policy IDs use text because the schemas reserve stable identifiers such as `owner`, `application-user`, and `owner-collection-create`.
+The PostgreSQL baseline installs logical version 20 into a fresh database schema. It uses PostgreSQL built-in types and functions. The schema includes the project-scoped relationships, policy defaults, bootstrap singleton, append-only audit, storage metadata, and realtime replay state present in nucleus's SQLite v20 schema. PostgreSQL adds a `local_storage_installation` singleton to bind a schema to its local blob directory. Project role IDs and policy IDs use text because the schemas reserve stable identifiers such as `owner`, `application-user`, and `owner-collection-create`.
 
 SQLite remains the standalone default. To select PostgreSQL, set `database.driver = "postgres"` and `database.url` in the [database configuration](../configuration.md).
 
@@ -24,7 +24,7 @@ The adapter requires a PostgreSQL URL naming a host and database. Keep credentia
 
 Set the maximum open connections between 1 and 128, maximum idle connections between 0 and the maximum open count, and connection lifetime between 1 second and 24 hours. Size the per-process maximum against the server's capacity and the number of nucleus replicas. The adapter bounds connection setup to five seconds.
 
-Use an empty application schema writable by the migration role. Keep the migration and runtime connections on the same application schema through their PostgreSQL search path. The migration role needs privileges to create tables, indexes, functions, and triggers in that schema. Runtime access needs the application table and sequence privileges its operations require.
+Use an empty application schema writable by the migration role. Give migration and runtime connections the same first usable application schema in their PostgreSQL search path. Each pool pins that schema and rejects later connections that resolve a different one. The migration role needs privileges to create tables, indexes, functions, and triggers in that schema. For a separate runtime role, apply migrations first. Grant it schema `USAGE`, `SELECT` on `schema_migrations`, and the application table and sequence privileges its operations require. The runtime also needs `SELECT` on `local_storage_installation` and `INSERT` there on the first local-storage startup.
 
 ## Applying and checking migrations
 
@@ -32,7 +32,7 @@ Run `nucleus migrate --config nucleus.toml` to apply the migrations explicitly, 
 
 The runner acquires a database-local, transaction-scoped advisory lock and reads the schema catalog. A second runner waits for the transaction and validates the committed catalog before deciding whether any work is pending. The lock is released on commit or rollback.
 
-When serving with local object storage, nucleus also holds a separate session lock for the application schema on one reserved connection from the configured pool. This limits the installation to one active server per schema and protects upload recovery. Migration commands and diagnostics use no lifecycle lock.
+When serving with local object storage, nucleus also holds a separate session lock for the application schema on one reserved connection from the configured pool. Before recovery, it checks the persistent identity marker in the locked local root against the schema's installation row. This mode supports one active server and one local root on one host. The [configuration guide](../configuration.md#running-with-local-object-storage) describes how to move an intact root. Migration commands and diagnostics use no lifecycle lock.
 
 The catalog contains PostgreSQL-specific SHA-256 checksums and application times. Any checksum mismatch, unknown applied version, or missing earlier migration stops the runner. Pending migration files and their catalog updates commit together. The checker verifies the catalog without applying changes.
 

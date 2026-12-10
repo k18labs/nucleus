@@ -270,7 +270,7 @@ func TestWebSocketClosesPeerThatMissesPongs(t *testing.T) {
 func TestWebSocketBoundsIncompleteDataFrameRead(t *testing.T) {
 	f := newWireFixture(t)
 	f.handler.pingEvery = 15 * time.Millisecond
-	f.handler.idleAfter = 500 * time.Millisecond
+	f.handler.idleAfter = 2 * time.Second
 	f.handler.messageAfter = 75 * time.Millisecond
 	f.handler.limit = 2 << 20
 	conn := f.connect(t)
@@ -287,12 +287,14 @@ func TestWebSocketBoundsIncompleteDataFrameRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := writer.Write(make([]byte, 1<<20)); err != nil || n != 1<<20 {
+	// Fill the client's frame buffer with a non-final fragment well below
+	// the server's size limit. Leave the message writer open for the test.
+	const fragmentSize = 16 << 10
+	if n, err := writer.Write(make([]byte, fragmentSize)); err != nil || n != fragmentSize {
 		t.Fatalf("write incomplete message fragment: n=%d err=%v", n, err)
 	}
-	// Writer.Write flushes non-final fragments as its internal frame buffer
-	// fills. The client read loop answers server pings, isolating the absolute
-	// message-completion deadline from idle-heartbeat expiry.
+	// The client read loop answers server pings. The assertion deadline is
+	// well before an idle-heartbeat timeout.
 	select {
 	case err := <-readerDone:
 		if err == nil || errors.Is(err, context.DeadlineExceeded) {

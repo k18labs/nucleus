@@ -57,6 +57,17 @@ func syncDirectory(dir directory) error {
 	return dir.file.Sync()
 }
 
+func publishRootIdentity(root directory, temp string) error {
+	if err := root.root.Rename(temp, rootIdentityFile); err != nil {
+		return err
+	}
+	return syncRootIdentity(root)
+}
+
+func syncRootIdentity(root directory) error {
+	return syncDirectory(root)
+}
+
 func createStage(dir directory, name string) (*os.File, error) {
 	return dir.root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY|unix.O_NOFOLLOW, 0o600)
 }

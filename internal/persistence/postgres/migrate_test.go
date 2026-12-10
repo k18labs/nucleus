@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"net/url"
 	"strings"
@@ -68,6 +69,10 @@ func TestMigrateConcurrentStartupAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := sha256.Sum256(baseline)
+	const pinnedBaselineChecksum = "07511191b9f39cfd393c32f7255ec3ba1f02588419859b6b5bfd8254fcf3a0b3"
+	if got := hex.EncodeToString(want[:]); got != pinnedBaselineChecksum {
+		t.Fatalf("version 20 baseline checksum = %s, want %s", got, pinnedBaselineChecksum)
+	}
 	if version != 20 || !bytes.Equal(stored, want[:]) {
 		t.Fatalf("catalog version = %d, checksum valid = %v", version, bytes.Equal(stored, want[:]))
 	}
@@ -121,6 +126,38 @@ func TestMigrateWaitsForTransactionAdvisoryLock(t *testing.T) {
 	}
 	if err := Migrate(ctx, db); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMigrateAlreadyCurrentDoesNotIssueDDL(t *testing.T) {
+	ctx := t.Context()
+	dsn, err := url.Parse(testdb.PostgresDSN(t))
+	if err != nil {
+		t.Fatal("invalid fixture DSN")
+	}
+	migrator, err := Open(ctx, testConfig(dsn.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrator.Close()
+	if err := Migrate(ctx, migrator); err != nil {
+		t.Fatal(err)
+	}
+
+	params := dsn.Query()
+	params.Set("default_transaction_read_only", "on")
+	dsn.RawQuery = params.Encode()
+	runtime, err := Open(ctx, testConfig(dsn.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	var mode string
+	if err := runtime.QueryRowContext(ctx, "SHOW default_transaction_read_only").Scan(&mode); err != nil || mode != "on" {
+		t.Fatalf("runtime fixture does not default to read-only transactions: %q, %v", mode, err)
+	}
+	if err := Migrate(ctx, runtime); err != nil {
+		t.Fatalf("validating a current database unexpectedly needs write access: %v", err)
 	}
 }
 
@@ -252,6 +289,34 @@ func TestBaselineMembershipAndBootstrapConstraints(t *testing.T) {
 	var types string
 	if err := db.QueryRowContext(ctx, "SELECT string_agg(principal_type, ',') FROM memberships WHERE project_id = $1", first).Scan(&types); err != nil || types != "operator" {
 		t.Fatalf("user deletion left membership types %q, %v; want operator only", types, err)
+	}
+}
+
+func TestBaselineLocalStorageBindingIsAStandalonePostgresSingleton(t *testing.T) {
+	db := testdb.OpenPostgres(t)
+	ctx := t.Context()
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM local_storage_installation").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("migration prebound a local storage root: %d, %v", count, err)
+	}
+	const id = "00000000-0000-4000-8000-000000000001"
+	const insert = "INSERT INTO local_storage_installation (slot, root_id) VALUES ($1, $2)"
+	if _, err := db.ExecContext(ctx, insert, 1, id); err != nil {
+		t.Fatal(err)
+	}
+	var kind string
+	if err := db.QueryRowContext(ctx, "SELECT pg_typeof(root_id)::text FROM local_storage_installation WHERE slot=1").Scan(&kind); err != nil || kind != "uuid" {
+		t.Fatalf("root identity type = %q, %v", kind, err)
+	}
+	for slot, code := range map[int]string{1: "23505", 2: "23514"} {
+		_, err := db.ExecContext(ctx, insert, slot, id)
+		var constraint *pgconn.PgError
+		if !errors.As(err, &constraint) || constraint.Code != code {
+			t.Errorf("insert another local storage root in slot %d: %v", slot, err)
+		}
 	}
 }
 

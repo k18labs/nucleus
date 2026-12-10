@@ -251,6 +251,15 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 			_ = storageLock.Close()
 		}
 	}()
+	if pgLock != nil {
+		rootID, err := local.EnsureRootIdentity(root)
+		if err != nil {
+			return nil, fmt.Errorf("read local storage root identity: %w", err)
+		}
+		if err := bindPostgresLocalStorage(ctx, db.pool, rootID); err != nil {
+			return nil, err
+		}
+	}
 	if _, err = blobs.Reconcile(ctx, map[string]struct{}{}); err != nil {
 		return nil, fmt.Errorf("recover storage staging: %w", err)
 	}

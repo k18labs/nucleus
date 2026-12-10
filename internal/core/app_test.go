@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/k18labs/nucleus/internal/config"
+	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/persistence/postgres"
 	"github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"github.com/k18labs/nucleus/internal/persistence/testdb"
@@ -305,11 +306,117 @@ func TestPostgresAppLockIsSharedAcrossLocalStoragePaths(t *testing.T) {
 	if err := app.Close(); err != nil {
 		t.Fatal(err)
 	}
-	second, err := Start(t.Context(), other, discardLogger())
+	if wrong, err := Start(t.Context(), other, discardLogger()); err == nil {
+		_ = wrong.Close()
+		t.Error("the migrated installation accepted a different root after shutdown")
+	} else if !strings.Contains(err.Error(), "different local storage root") {
+		t.Errorf("wrong root returned %v", err)
+	}
+	// Moving the actual root preserves its identity and allows startup again.
+	moved := cfg
+	moved.Storage.Path = cfg.Storage.Path + "-moved"
+	if err := os.Rename(cfg.Storage.Path, moved.Storage.Path); err != nil {
+		t.Fatal(err)
+	}
+	second, err := Start(t.Context(), moved, discardLogger())
 	if err != nil {
-		t.Fatalf("could not start after first closed: %v", err)
+		t.Fatalf("could not start with the same root at its new path: %v", err)
 	}
 	defer second.Close()
+}
+
+func TestPostgresTakeoverWithAnotherRootPreservesInFlightUpload(t *testing.T) {
+	cfg := postgresAppConfig(t, 2)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	app, err := Start(ctx, cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	control, err := postgres.Open(ctx, cfg.Database.PostgresConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+
+	project, err := app.Projects().Create(ctx, "Upload project", "upload-project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal, err := identity.NewPrincipal("test-operator", identity.PrincipalOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := identity.NewProjectScope(principal, project.ID, "owner", []string{"bucket.create", "object.create"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket, err := app.storage.CreateBucket(ctx, scope, "takeover")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload, err := app.storage.CreateUpload(ctx, scope, bucket.ID, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	started, finished := make(chan struct{}), make(chan error, 1)
+	go func() {
+		_, err := app.storage.CompleteUpload(ctx, scope, bucket.ID, upload.ID, "in-flight", nil, &notifyingUploadReader{Reader: reader, started: started})
+		finished <- err
+	}()
+	select {
+	case <-started:
+	case err := <-finished:
+		t.Fatalf("upload stopped before reading its stream: %v", err)
+	case <-ctx.Done():
+		t.Fatal("upload never started streaming")
+	}
+
+	var pid int
+	if err := app.postgresLock.conn.QueryRowContext(ctx, "SELECT pg_catalog.pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	var terminated bool
+	if err := control.QueryRowContext(ctx, "SELECT pg_catalog.pg_terminate_backend($1, 5000)", pid).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("could not terminate the fixture's storage lock: %v", err)
+	}
+	other := cfg
+	other.Storage.Path = filepath.Join(t.TempDir(), "other-objects")
+	if replacement, err := Start(ctx, other, discardLogger()); err == nil {
+		defer replacement.Close()
+		t.Error("a replacement with a different root started during an in-flight upload")
+	} else if !strings.Contains(err.Error(), "different local storage root") {
+		t.Errorf("replacement did not reject the different local storage root: %v", err)
+	}
+	var state string
+	if err := control.QueryRowContext(ctx, "SELECT state FROM uploads WHERE project_id=$1 AND id=$2", project.ID, upload.ID).Scan(&state); err != nil || state != "reserved" {
+		t.Errorf("replacement changed the in-flight reservation to %q: %v", state, err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+	case <-ctx.Done():
+		t.Fatal("upload did not drain")
+	}
+}
+
+type notifyingUploadReader struct {
+	io.Reader
+	started chan struct{}
+}
+
+func (r *notifyingUploadReader) Read(p []byte) (int, error) {
+	if r.started != nil {
+		close(r.started)
+		r.started = nil
+	}
+	return r.Reader.Read(p)
 }
 
 func TestPostgresAppRequiresCapacityForLockAndQueries(t *testing.T) {

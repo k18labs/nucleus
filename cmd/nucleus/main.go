@@ -162,7 +162,17 @@ func runInit(parent context.Context, args []string, stdout, stderr io.Writer) (e
 		return err
 	}
 	if len(existing) == 0 {
-		if _, err := repo.CreateStarter(ctx); err != nil {
+		_, err := repo.CreateStarter(ctx)
+		if errors.Is(err, projects.ErrSlugExists) {
+			var reserved bool
+			if lookupErr := repositoryDB.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM starter_project WHERE slot=1)").Scan(&reserved); lookupErr != nil {
+				return fmt.Errorf("check concurrent starter reservation: %w", lookupErr)
+			}
+			if reserved {
+				err = nil
+			}
+		}
+		if err != nil {
 			return err
 		}
 	}

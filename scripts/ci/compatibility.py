@@ -43,8 +43,12 @@ if base == "0" * 40:
         sys.exit(0)
 
 paths = set(git("ls-tree", "-r", "--name-only", base).decode().splitlines())
-prefix = "internal/persistence/sqlite/migrations/"
-migrations = sorted(name for name in paths if name.startswith(prefix) and name.endswith(".sql"))
+migration_prefixes = (
+    "internal/persistence/sqlite/migrations/",
+    "internal/persistence/postgres/migrations/",
+)
+migrations = sorted(name for name in paths
+                    if name.startswith(migration_prefixes) and name.endswith(".sql"))
 proto_paths = sorted(name for name in paths if name.startswith("api/proto/") and name.endswith(".proto"))
 spec = "api/openapi.yaml"
 if not migrations and not proto_paths and spec not in paths:
@@ -52,7 +56,8 @@ if not migrations and not proto_paths and spec not in paths:
     sys.exit(0)
 for name in migrations:
     # Compare blobs, independent of checkout line-ending settings.
-    if git("show", f"{base}:{name}") != git("show", f"HEAD:{name}"):
+    current = subprocess.run(["git", "show", f"HEAD:{name}"], capture_output=True)
+    if current.returncode or git("show", f"{base}:{name}") != current.stdout:
         sys.exit(f"Published migration changed: {name}. Add a new numbered migration.")
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)

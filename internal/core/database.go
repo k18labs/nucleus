@@ -73,6 +73,26 @@ func LockSQLiteDatabase(cfg config.DatabaseConfig) (*DatabaseLock, error) {
 	return AcquireDatabaseLock(cfg.Path)
 }
 
+func bindPostgresLocalStorage(ctx context.Context, db *sql.DB, rootID string) error {
+	const lookup = "SELECT root_id FROM local_storage_installation WHERE slot = 1"
+	var bound string
+	err := db.QueryRowContext(ctx, lookup).Scan(&bound)
+	if errors.Is(err, sql.ErrNoRows) {
+		if _, err := db.ExecContext(ctx, `INSERT INTO local_storage_installation (slot, root_id)
+			VALUES (1, $1) ON CONFLICT (slot) DO NOTHING`, rootID); err != nil {
+			return fmt.Errorf("bind PostgreSQL local storage root: %w", err)
+		}
+		err = db.QueryRowContext(ctx, lookup).Scan(&bound)
+	}
+	if err != nil {
+		return fmt.Errorf("read PostgreSQL local storage identity: %w", err)
+	}
+	if bound != rootID {
+		return errors.New("PostgreSQL application schema is bound to a different local storage root")
+	}
+	return nil
+}
+
 const (
 	localStorageLockClass     int32 = 0x6e75636c
 	postgresLockTimeout             = 5 * time.Second

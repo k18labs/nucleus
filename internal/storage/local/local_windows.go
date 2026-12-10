@@ -126,6 +126,25 @@ func checkPrivate(file *os.File, _ os.FileInfo) error {
 // processes a directory flush analogous to fsync on a directory descriptor.
 func syncDirectory(directory) error { return nil }
 
+func publishRootIdentity(root directory, temp string) error {
+	// Use the same write-through rename and final flush as blob publication.
+	staged, info, err := openRegular(root, temp, true)
+	if err != nil {
+		return err
+	}
+	_, err = publish(root, temp, staged, info, root, rootIdentityFile)
+	return errors.Join(err, staged.Close())
+}
+
+func syncRootIdentity(root directory) error {
+	// A retry may find the final name after an earlier flush failed.
+	file, _, err := openRegular(root, rootIdentityFile, true)
+	if err != nil {
+		return err
+	}
+	return errors.Join(file.Sync(), file.Close())
+}
+
 func createStage(dir directory, name string) (*os.File, error) {
 	desc, err := privateDescriptor()
 	if err != nil {

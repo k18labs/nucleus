@@ -57,12 +57,18 @@ func migrate(ctx context.Context, db *sql.DB, migrationFS fs.FS) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS `+catalog+` (
-		version integer PRIMARY KEY CHECK (version >= 20),
-		checksum bytea NOT NULL CHECK (octet_length(checksum) = 32),
-		applied_at timestamptz NOT NULL
-	)`); err != nil {
-		return fmt.Errorf("create PostgreSQL migration catalog: %w", err)
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.to_regclass($1) IS NOT NULL", catalog).Scan(&exists); err != nil {
+		return fmt.Errorf("find PostgreSQL migration catalog: %w", err)
+	}
+	if !exists {
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS `+catalog+` (
+			version integer PRIMARY KEY CHECK (version >= 20),
+			checksum bytea NOT NULL CHECK (octet_length(checksum) = 32),
+			applied_at timestamptz NOT NULL
+		)`); err != nil {
+			return fmt.Errorf("create PostgreSQL migration catalog: %w", err)
+		}
 	}
 	applied, err := checkedMigrations(ctx, tx, catalog, migrations)
 	if err != nil {

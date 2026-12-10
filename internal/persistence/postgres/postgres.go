@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,6 +18,8 @@ import (
 )
 
 const connectTimeout = 5 * time.Second
+
+var errApplicationSchemaChanged = errors.New("connect to PostgreSQL: application schema changed")
 
 // Config sets the connection URL and the bounds for one process's pool.
 type Config struct {
@@ -39,13 +42,8 @@ func Open(ctx context.Context, cfg Config) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	connConfig.AfterConnect = func(_ context.Context, conn *pgconn.PgConn) error {
-		if conn.ParameterStatus("standard_conforming_strings") != "on" {
-			return errors.New("PostgreSQL requires standard_conforming_strings=on")
-		}
-		return nil
-	}
-	db := sql.OpenDB(redactingConnector{stdlib.GetConnector(*connConfig)})
+	var schema applicationSchema
+	db := sql.OpenDB(redactingConnector{stdlib.GetConnector(*connConfig, stdlib.OptionAfterConnect(schema.bind))})
 	db.SetMaxOpenConns(cfg.MaxOpenConns)
 	db.SetMaxIdleConns(cfg.MaxIdleConns)
 	db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
@@ -57,6 +55,42 @@ func Open(ctx context.Context, cfg Config) (*sql.DB, error) {
 		return nil, safeConnectError(err)
 	}
 	return db, nil
+}
+
+type schemaIdentity struct {
+	name string
+	oid  uint32
+}
+
+type applicationSchema struct {
+	mu       sync.Mutex
+	selected schemaIdentity
+}
+
+func (a *applicationSchema) bind(ctx context.Context, conn *pgx.Conn) error {
+	if conn.PgConn().ParameterStatus("standard_conforming_strings") != "on" {
+		return errors.New("PostgreSQL requires standard_conforming_strings=on")
+	}
+	setupCtx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	var actual schemaIdentity
+	if err := conn.QueryRow(setupCtx, `SELECT nspname, oid FROM pg_catalog.pg_namespace
+		WHERE nspname = pg_catalog.current_schema()`).Scan(&actual.name, &actual.oid); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	if a.selected == (schemaIdentity{}) {
+		a.selected = actual
+	}
+	selected := a.selected
+	a.mu.Unlock()
+	if selected != actual {
+		return errApplicationSchemaChanged
+	}
+	// Keep later changes in the original search path from moving even an
+	// already-leased connection away from the application's namespace.
+	_, err := conn.Exec(setupCtx, "SELECT pg_catalog.set_config('search_path', pg_catalog.quote_ident($1), false)", selected.name)
+	return err
 }
 
 // database/sql calls Connect again when it grows or replaces pool connections.
@@ -74,8 +108,10 @@ func (c redactingConnector) Connect(ctx context.Context) (driver.Conn, error) {
 
 func safeConnectError(err error) error {
 	// pgx connection errors may expose credentials even through errors.As.
-	// Retain only the context status and never wrap the driver error.
+	// Retain only safe diagnostics and never wrap the driver error.
 	switch {
+	case errors.Is(err, errApplicationSchemaChanged):
+		return errApplicationSchemaChanged
 	case errors.Is(err, context.Canceled):
 		return fmt.Errorf("connect to PostgreSQL: %w", context.Canceled)
 	case errors.Is(err, context.DeadlineExceeded):

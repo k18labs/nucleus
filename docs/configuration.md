@@ -38,7 +38,9 @@ Keep any credentials in a protected deployment configuration and percent-encode 
 
 ### Running with local object storage
 
-Run one nucleus server per PostgreSQL application schema while using `storage.driver = "local"`. During startup, the server acquires a schema-scoped session advisory lock before recovering local uploads. It reserves one connection from the configured pool for that lock. Set `max_open_conns` to at least 2 for `serve` so another connection remains available for queries. Use a direct PostgreSQL connection or a proxy that preserves sessions, and keep the local object directory on persistent storage.
+Run one nucleus server on one host per PostgreSQL application schema while using `storage.driver = "local"`. During startup, the server acquires a schema-scoped session advisory lock before recovering local uploads. It reserves one connection from the configured pool for that lock. Set `max_open_conns` to at least 2 for `serve` so another connection remains available for queries. Use a direct PostgreSQL connection or a proxy that preserves sessions.
+
+Keep the local object directory on persistent storage. The first server binds the schema to the directory's `.nucleus-storage-id` file. To move the directory, stop the server and copy the entire directory, including that marker and its permissions, before restarting. Never run a second server from a copy of a live local store. Multi-host replicas require shared S3 storage.
 
 The lifecycle lock is independent of the migration lock. `migrate`, `init`, `operator`, and `doctor` can use a pool size of 1.
 

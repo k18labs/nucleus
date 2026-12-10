@@ -472,6 +472,8 @@ func TestPopulatedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t 
 		cfg := realtime.DefaultConfig()
 		cfg.PollInterval = 10 * time.Millisecond
 		cfg.IdentityCheckInterval = time.Minute
+		// Preserve the fixed year-2000 events for this migration replay test.
+		cfg.Retention = 100 * 365 * 24 * time.Hour
 		hub, err := realtime.NewHub(login, database.NewService(database.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite))), outbox.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), projects.NewSQLiteRepository(dbx.New(db, dbx.SQLite)), tickets, cfg, nil)
 		if err != nil {
 			t.Fatal(err)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -172,6 +173,90 @@ func TestPostgresCLIInitAndOperatorEnrollment(t *testing.T) {
 	loaded, err := config.LoadFile(path)
 	if err != nil || loaded.Database.Driver != "postgres" {
 		t.Fatalf("load configured backend: %v", err)
+	}
+}
+
+func TestPostgresCLIConcurrentInitSharesCommittedStarter(t *testing.T) {
+	dsn := testdb.PostgresDSN(t)
+	path := filepath.Join(t.TempDir(), "nucleus.toml")
+	writePostgresCLIConfig(t, path, dsn)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	pool, err := postgres.Open(ctx, postgres.Config{DSN: dsn, MaxOpenConns: 2, ConnMaxLifetime: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := postgres.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback()
+	// Let both commands observe an empty projects table before either inserts.
+	if _, err := holder.ExecContext(ctx, "LOCK TABLE projects IN SHARE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	var holderPID int
+	if err := holder.QueryRowContext(ctx, "SELECT pg_catalog.pg_backend_pid()").Scan(&holderPID); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		code           int
+		stdout, stderr string
+	}
+	finished := make(chan result, 2)
+	for range 2 {
+		go func() {
+			var stdout, stderr bytes.Buffer
+			code := Run(ctx, []string{"init", "--config", path}, nil, &stdout, &stderr)
+			finished <- result{code, stdout.String(), stderr.String()}
+		}()
+	}
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var waiting int
+		err := pool.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_locks
+			WHERE locktype='relation' AND relation='projects'::regclass AND mode='RowExclusiveLock'
+			  AND NOT granted AND $1 = ANY(pg_catalog.pg_blocking_pids(pid))`, holderPID).Scan(&waiting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if waiting == 2 {
+			break
+		}
+		select {
+		case <-tick.C:
+		case early := <-finished:
+			t.Fatalf("init exited before the starter race: %d, %s", early.code, early.stderr)
+		case <-ctx.Done():
+			t.Fatal("both init commands did not reach the starter insert")
+		}
+	}
+	if err := holder.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var starterLines [2]string
+	for i := range starterLines {
+		select {
+		case got := <-finished:
+			if got.code != 0 {
+				t.Fatalf("concurrent init failed (%d): %s", got.code, got.stderr)
+			}
+			starterLines[i], _, _ = strings.Cut(got.stdout, "\n")
+		case <-ctx.Done():
+			t.Fatal("concurrent init did not finish")
+		}
+	}
+	if !strings.HasPrefix(starterLines[0], "Starter project ID (unowned): ") || starterLines[0] != starterLines[1] {
+		t.Fatalf("concurrent init returned different starter projects: %q", starterLines)
+	}
+	var projects, reservations int
+	if err := pool.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM projects), (SELECT count(*) FROM starter_project)").Scan(&projects, &reservations); err != nil || projects != 1 || reservations != 1 {
+		t.Fatalf("concurrent init left %d projects and %d reservations: %v", projects, reservations, err)
 	}
 }
 

@@ -1,4 +1,4 @@
-"""Exercise first-push baseline selection with real local and remote Git refs."""
+"""Exercise compatibility checks with real local and remote Git refs."""
 import os
 from pathlib import Path
 import subprocess
@@ -8,6 +8,7 @@ import unittest
 
 CHECK = Path(__file__).with_name("compatibility.py").resolve()
 MIGRATIONS = Path("internal/persistence/sqlite/migrations")
+POSTGRES_BASELINE = Path("internal/persistence/postgres/migrations/0020_baseline.sql")
 ZERO = "0" * 40
 
 
@@ -89,6 +90,31 @@ class FirstPushTests(unittest.TestCase):
         result = self.check(default="absent", before=branch_point)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Published migration changed", result.stderr)
+
+    def test_changed_published_postgres_migration_fails(self):
+        self.commit(POSTGRES_BASELINE, "SELECT 1;\n")
+        before = self.git("rev-parse", "HEAD")
+        self.commit(POSTGRES_BASELINE, "SELECT 2;\n")
+        result = self.check(before=before)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"Published migration changed: {POSTGRES_BASELINE.as_posix()}", result.stderr)
+
+    def test_deleted_published_postgres_migration_fails(self):
+        self.commit(POSTGRES_BASELINE, "SELECT 1;\n")
+        before = self.git("rev-parse", "HEAD")
+        self.git("rm", "--", POSTGRES_BASELINE.as_posix())
+        self.git("commit", "-qm", "Delete baseline")
+        result = self.check(before=before)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"Published migration changed: {POSTGRES_BASELINE.as_posix()}", result.stderr)
+
+    def test_new_postgres_migration_passes(self):
+        self.commit(POSTGRES_BASELINE, "SELECT 1;\n")
+        before = self.git("rev-parse", "HEAD")
+        self.commit(POSTGRES_BASELINE.with_name("0021.sql"), "SELECT 2;\n")
+        result = self.check(before=before)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Compatibility checks passed against {before}", result.stdout)
 
     def test_new_default_branch_has_no_previous_contract(self):
         self.commit(MIGRATIONS / "0001.sql", "SELECT 1;\n")

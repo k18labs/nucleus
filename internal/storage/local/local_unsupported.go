@@ -14,6 +14,8 @@ func checkFilesystem(directory, directory) error      { return errUnsupportedPla
 func makeDirectory(directory, string) error           { return errUnsupportedPlatform }
 func checkPrivate(*os.File, os.FileInfo) error        { return errUnsupportedPlatform }
 func syncDirectory(directory) error                   { return errUnsupportedPlatform }
+func syncRootIdentity(directory) error                { return errUnsupportedPlatform }
+func publishRootIdentity(directory, string) error     { return errUnsupportedPlatform }
 func createStage(directory, string) (*os.File, error) { return nil, errUnsupportedPlatform }
 func unlinkFile(directory, string) error              { return errUnsupportedPlatform }
 func openRegular(directory, string, bool) (*os.File, os.FileInfo, error) {
