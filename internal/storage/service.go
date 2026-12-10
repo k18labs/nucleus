@@ -189,6 +189,7 @@ func (s *Service) CompleteUpload(ctx context.Context, scope identity.ProjectScop
 	// Claim the scoped stream before reading reservation state. A competing
 	// completion must not reuse a reserved snapshot after the winner finishes.
 	keyID := streamKey{scope.ProjectID(), bucket, id}
+	blob := BlobKey{ProjectID: scope.ProjectID(), ID: id}
 	if err := s.startStream(keyID); err != nil {
 		return Object{}, err
 	}
@@ -221,7 +222,7 @@ func (s *Service) CompleteUpload(ctx context.Context, scope identity.ProjectScop
 			err = errors.Join(err, s.blobs.Discard(cleanup, discardStage))
 		}
 		if removePublished {
-			if removeErr := s.blobs.Remove(cleanup, id); removeErr != nil {
+			if removeErr := s.blobs.Remove(cleanup, blob); removeErr != nil {
 				err = errors.Join(err, removeErr)
 				return
 			}
@@ -240,7 +241,7 @@ func (s *Service) CompleteUpload(ctx context.Context, scope identity.ProjectScop
 	}
 	streamCtx, cancel := context.WithDeadline(ctx, u.ExpiresAt)
 	defer cancel()
-	staged, err := s.blobs.Stage(streamCtx, id, src, min(u.ExpectedSize, s.limits.MaxObjectBytes))
+	staged, err := s.blobs.Stage(streamCtx, blob, src, min(u.ExpectedSize, s.limits.MaxObjectBytes))
 	if err != nil {
 		return Object{}, err
 	}
@@ -260,7 +261,7 @@ func (s *Service) CompleteUpload(ctx context.Context, scope identity.ProjectScop
 	if err = s.authorize(streamCtx, scope, "object", "object.create", bucket); err != nil {
 		return Object{}, err
 	}
-	if err = s.blobs.Commit(streamCtx, staged, id); err != nil {
+	if err = s.blobs.Commit(streamCtx, staged, blob); err != nil {
 		var failure *CommitError
 		removePublished = !errors.Is(err, ErrConflict) && errors.As(err, &failure) && failure.Published
 		return Object{}, err
@@ -336,7 +337,7 @@ func (s *Service) GetObject(ctx context.Context, scope identity.ProjectScope, bu
 	if err != nil {
 		return Object{}, nil, err
 	}
-	body, err := s.blobs.Open(ctx, o.BlobID)
+	body, err := s.blobs.Open(ctx, BlobKey{ProjectID: scope.ProjectID(), ID: o.BlobID})
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			err = ErrUnavailable
@@ -368,7 +369,7 @@ func (s *Service) DeleteObject(ctx context.Context, scope identity.ProjectScope,
 	if err != nil {
 		return err
 	}
-	if err = s.blobs.Remove(ctx, o.BlobID); err != nil {
+	if err = s.blobs.Remove(ctx, BlobKey{ProjectID: scope.ProjectID(), ID: o.BlobID}); err != nil {
 		return fmt.Errorf("remove object bytes: %w", err)
 	}
 	_, err = s.repo.DeleteObject(ctx, scope, bucket, id, m)

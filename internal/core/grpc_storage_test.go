@@ -120,6 +120,10 @@ func TestGRPCStorageAuthorizationAndStreamingParity(t *testing.T) {
 		t.Fatalf("upload request ID header: %v, %v", streamHeader, err)
 	}
 
+	stageDir := filepath.Join(f.storagePath, "staging")
+	if entries, err := os.ReadDir(stageDir); err != nil || len(entries) != 0 {
+		t.Fatalf("staging before cancellation test = %v, %v; want empty", entries, err)
+	}
 	cancelReservation, err := client.CreateUpload(authorized, &v1.CreateUploadRequest{ProjectId: project, BucketId: bucket.Id, ExpectedSize: 10})
 	if err != nil {
 		t.Fatal(err)
@@ -135,10 +139,13 @@ func TestGRPCStorageAuthorizationAndStreamingParity(t *testing.T) {
 	if err = cancelled.Send(&v1.CompleteUploadFrame{Frame: &v1.CompleteUploadFrame_Chunk{Chunk: &v1.CompleteUploadChunk{Data: []byte("abc")}}}); err != nil {
 		t.Fatal(err)
 	}
-	stagePath := filepath.Join(f.storagePath, "staging", cancelReservation.Id)
 	stageDeadline := time.Now().Add(2 * time.Second)
 	for {
-		if _, statErr := os.Stat(stagePath); statErr == nil {
+		entries, err := os.ReadDir(stageDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) == 1 {
 			break
 		}
 		if time.Now().After(stageDeadline) {
@@ -165,6 +172,9 @@ func TestGRPCStorageAuthorizationAndStreamingParity(t *testing.T) {
 	}
 	if state != "released" {
 		t.Fatalf("cancelled reservation state %s, %v", state, err)
+	}
+	if entries, err := os.ReadDir(stageDir); err != nil || len(entries) != 0 {
+		t.Fatalf("staging after cancellation = %v, %v; want empty", entries, err)
 	}
 	var incompleteObjects int
 	if err = f.app.db.QueryRow("SELECT count(*) FROM objects WHERE id=?", cancelReservation.Id).Scan(&incompleteObjects); err != nil || incompleteObjects != 0 {

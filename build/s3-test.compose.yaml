@@ -1,0 +1,25 @@
+name: nucleus-s3-test
+
+services:
+  rustfs:
+    image: docker.io/rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    command: ["/data"]
+    environment:
+      RUSTFS_ACCESS_KEY: "${S3_TEST_ACCESS_KEY:?set a disposable S3_TEST_ACCESS_KEY}"
+      RUSTFS_SECRET_KEY: "${S3_TEST_SECRET_KEY:?set a disposable S3_TEST_SECRET_KEY}"
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "false"
+    ports:
+      - "127.0.0.1:${S3_TEST_PORT:-59000}:9000"
+    volumes:
+      - data:/data
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "--max-time", "2", "http://127.0.0.1:9000/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    logging:
+      driver: "none"
+
+volumes:
+  data:

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/k18labs/nucleus/internal/storage"
 	"github.com/k18labs/nucleus/internal/storage/local"
 )
 
@@ -92,18 +93,18 @@ func run(ctx context.Context, store *local.Adapter, size int64, operation string
 	var total time.Duration
 	var heapPeak uint64
 	for i := 0; i < sampleCount+2; i++ { // two warm-up operations per size and path
-		id := uuid.NewString()
+		key := storage.BlobKey{ProjectID: "benchmark", ID: uuid.NewString()}
 		started := time.Now()
-		staged, err := store.Stage(ctx, id, newRepeatReader(size), size)
+		staged, err := store.Stage(ctx, key, newRepeatReader(size), size)
 		check(err)
-		check(store.Commit(ctx, staged, id))
+		check(store.Commit(ctx, staged, key))
 		if staged.Size() != size {
 			check(fmt.Errorf("staged %d bytes, want %d", staged.Size(), size))
 		}
 		uploadElapsed := time.Since(started)
 		if operation == "download" {
 			started = time.Now()
-			file, err := store.Open(ctx, id)
+			file, err := store.Open(ctx, key)
 			check(err)
 			digest := sha256.New()
 			n, readErr := io.Copy(digest, file)
@@ -124,7 +125,7 @@ func run(ctx context.Context, store *local.Adapter, size int64, operation string
 		var mem runtime.MemStats
 		runtime.ReadMemStats(&mem)
 		heapPeak = max(heapPeak, mem.HeapInuse)
-		check(store.Remove(ctx, id))
+		check(store.Remove(ctx, key))
 	}
 	if len(latencies) != sampleCount {
 		check(fmt.Errorf("collected %d latency samples", len(latencies)))

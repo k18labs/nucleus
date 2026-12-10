@@ -59,11 +59,12 @@ func TestRecoverInterruptedPublicationAfterReopen(t *testing.T) {
 		f := fixture{owner: owner, bucket: bucket, svc: svc}
 		ready := f.put(t)
 		abandoned := f.reserve(t, 4)
-		staged, err := before.Stage(ctx, abandoned.ID, strings.NewReader("data"), limits.MaxObjectBytes)
+		abandonedKey := storage.BlobKey{ProjectID: projectID, ID: abandoned.ID}
+		staged, err := before.Stage(ctx, abandonedKey, strings.NewReader("data"), limits.MaxObjectBytes)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := before.Commit(ctx, staged, abandoned.ID); err != nil {
+		if err := before.Commit(ctx, staged, abandonedKey); err != nil {
 			t.Fatal(err)
 		}
 		// The process stopped after publishing bytes, before the metadata commit.
@@ -87,7 +88,7 @@ func TestRecoverInterruptedPublicationAfterReopen(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if body, err := after.Open(ctx, abandoned.ID); !errors.Is(err, storage.ErrNotFound) {
+		if body, err := after.Open(ctx, abandonedKey); !errors.Is(err, storage.ErrNotFound) {
 			if body != nil {
 				_ = body.Close()
 			}
@@ -99,7 +100,7 @@ func TestRecoverInterruptedPublicationAfterReopen(t *testing.T) {
 		if object, err := repo.GetObjectByBlobID(ctx, owner, bucket.ID, ready.BlobID); err != nil || object.ID != ready.ID {
 			t.Fatalf("completed object metadata = %+v, %v", object, err)
 		}
-		body, err := after.Open(ctx, ready.BlobID)
+		body, err := after.Open(ctx, storage.BlobKey{ProjectID: projectID, ID: ready.BlobID})
 		if err != nil {
 			t.Fatalf("completed object bytes: %v", err)
 		}
@@ -147,7 +148,7 @@ func TestMetadataCommitOutcomeDeterminesCleanup(t *testing.T) {
 			} else if !errors.Is(err, responseLost) {
 				t.Fatal(err)
 			}
-			body, err := f.blobs.Open(ctx, u.ID)
+			body, err := f.blobs.Open(ctx, storage.BlobKey{ProjectID: f.owner.ProjectID(), ID: u.ID})
 			if tc.committed || tc.unavailable {
 				if err != nil {
 					t.Fatal("lost published bytes", err)

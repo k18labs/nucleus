@@ -283,10 +283,12 @@ type faultStore struct {
 	removed int
 }
 
-func (s *faultStore) Commit(context.Context, storage.StagedBlob, string) error { return s.fault }
-func (s *faultStore) Remove(ctx context.Context, id string) error {
+func (s *faultStore) Commit(context.Context, storage.StagedBlob, storage.BlobKey) error {
+	return s.fault
+}
+func (s *faultStore) Remove(ctx context.Context, key storage.BlobKey) error {
 	s.removed++
-	return s.BlobStore.Remove(ctx, id)
+	return s.BlobStore.Remove(ctx, key)
 }
 
 func TestStorageCleanupFollowsPublicationOwnership(t *testing.T) {
@@ -301,6 +303,74 @@ func TestStorageCleanupFollowsPublicationOwnership(t *testing.T) {
 		if !errors.Is(e, tc.err) || b.removed != tc.count {
 			t.Fatal(e, b.removed)
 		}
+	}
+}
+
+type blobKeyRecorder struct {
+	storage.BlobStore
+	staged, committed, opened storage.BlobKey
+	removed                   []storage.BlobKey
+}
+
+func (r *blobKeyRecorder) Stage(ctx context.Context, key storage.BlobKey, src io.Reader, maxBytes int64) (storage.StagedBlob, error) {
+	r.staged = key
+	return r.BlobStore.Stage(ctx, key, src, maxBytes)
+}
+
+func (r *blobKeyRecorder) Commit(ctx context.Context, staged storage.StagedBlob, key storage.BlobKey) error {
+	r.committed = key
+	return r.BlobStore.Commit(ctx, staged, key)
+}
+
+func (r *blobKeyRecorder) Open(ctx context.Context, key storage.BlobKey) (io.ReadCloser, error) {
+	r.opened = key
+	return r.BlobStore.Open(ctx, key)
+}
+
+func (r *blobKeyRecorder) Remove(ctx context.Context, key storage.BlobKey) error {
+	r.removed = append(r.removed, key)
+	return r.BlobStore.Remove(ctx, key)
+}
+
+func TestStorageDerivesBlobKeysFromProjectScope(t *testing.T) {
+	f := newFixture(t)
+	recorder := &blobKeyRecorder{BlobStore: f.blobs}
+	f.svc = f.service(t, recorder)
+	ctx := t.Context()
+	reservation := f.reserve(t, 4)
+	object, err := f.svc.CompleteUpload(ctx, f.owner, f.bucket.ID, reservation.ID, "other-project/example", nil, strings.NewReader("data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, file, err := f.svc.GetObject(ctx, f.owner, f.bucket.ID, object.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.DeleteObject(ctx, f.owner, f.bucket.ID, object.ID); err != nil {
+		t.Fatal(err)
+	}
+	want := storage.BlobKey{ProjectID: f.owner.ProjectID(), ID: reservation.ID}
+	if recorder.staged != want || recorder.committed != want || recorder.opened != want {
+		t.Fatalf("storage keys from project scope: staged=%v committed=%v opened=%v, want %v", recorder.staged, recorder.committed, recorder.opened, want)
+	}
+	if len(recorder.removed) != 1 || recorder.removed[0] != want {
+		t.Fatalf("delete used %v, want %v", recorder.removed, want)
+	}
+
+	abandoned := f.reserve(t, 4)
+	recovery, err := identity.NewStorageRecoveryScope(f.owner.ProjectID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.RecoverProjectUploads(ctx, recovery); err != nil {
+		t.Fatal(err)
+	}
+	want = storage.BlobKey{ProjectID: recovery.ProjectID(), ID: abandoned.ID}
+	if len(recorder.removed) != 2 || recorder.removed[1] != want {
+		t.Fatalf("recovery removals = %v, want abandoned key %v", recorder.removed, want)
 	}
 }
 
@@ -373,8 +443,8 @@ type policyChangingStore struct {
 	bucket string
 }
 
-func (s policyChangingStore) Commit(ctx context.Context, staged storage.StagedBlob, id string) error {
-	if err := s.BlobStore.Commit(ctx, staged, id); err != nil {
+func (s policyChangingStore) Commit(ctx context.Context, staged storage.StagedBlob, key storage.BlobKey) error {
+	if err := s.BlobStore.Commit(ctx, staged, key); err != nil {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, "UPDATE buckets SET policy_version=policy_version+1 WHERE project_id='p' AND id=?", s.bucket)

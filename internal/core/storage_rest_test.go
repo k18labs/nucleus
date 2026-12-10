@@ -207,18 +207,19 @@ func TestRESTStorageCompletedBytesSurviveRestartAndOrphanIsRecovered(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	orphan, err := f.app.blobs.Stage(t.Context(), pending.ID, strings.NewReader("lost"), 4)
+	pendingKey := storage.BlobKey{ProjectID: scope.ProjectID(), ID: pending.ID}
+	orphan, err := f.app.blobs.Stage(t.Context(), pendingKey, strings.NewReader("lost"), 4)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = f.app.blobs.Commit(t.Context(), orphan, pending.ID); err != nil {
+	if err = f.app.blobs.Commit(t.Context(), orphan, pendingKey); err != nil {
 		t.Fatal(err)
 	}
 	interrupted, err := f.app.storage.CreateUpload(t.Context(), scope, bucketID, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.app.blobs.Stage(t.Context(), interrupted.ID, strings.NewReader("part"), 4); err != nil {
+	if _, err = f.app.blobs.Stage(t.Context(), storage.BlobKey{ProjectID: scope.ProjectID(), ID: interrupted.ID}, strings.NewReader("part"), 4); err != nil {
 		t.Fatal(err)
 	}
 
@@ -239,7 +240,7 @@ func TestRESTStorageCompletedBytesSurviveRestartAndOrphanIsRecovered(t *testing.
 	if hex.EncodeToString(actualDigest[:]) != uploaded["sha256"] {
 		t.Fatalf("persisted bytes do not match metadata digest: %x vs %v", actualDigest, uploaded["sha256"])
 	}
-	if body, err := f.app.blobs.Open(t.Context(), pending.ID); !errors.Is(err, storage.ErrNotFound) {
+	if body, err := f.app.blobs.Open(t.Context(), pendingKey); !errors.Is(err, storage.ErrNotFound) {
 		if body != nil {
 			body.Close()
 		}

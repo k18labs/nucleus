@@ -12,7 +12,7 @@ import (
 func TestWindowsStorageDACLsAreProtected(t *testing.T) {
 	adapter, root := newAdapter(t)
 	staged := stage(t, adapter, uploadA, "blob")
-	assertPrivateDACL(t, filepath.Join(root, "staging", uploadA))
+	assertPrivateDACL(t, testStagePath(root, uploadA))
 	commit(t, adapter, staged, blobA)
 	for _, path := range []string{root, filepath.Join(root, "staging"), filepath.Join(root, "objects"), filepath.Join(root, "objects", blobA)} {
 		assertPrivateDACL(t, path)

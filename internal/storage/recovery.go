@@ -20,7 +20,7 @@ func (s *Service) RecoverProjectUploads(ctx context.Context, scope identity.Proj
 		}
 		for _, u := range items {
 			if !u.hasReadyBlob {
-				if err = s.blobs.Remove(ctx, u.ID); err != nil {
+				if err = s.blobs.Remove(ctx, BlobKey{ProjectID: scope.ProjectID(), ID: u.ID}); err != nil {
 					return err
 				}
 			}

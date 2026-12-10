@@ -4,6 +4,7 @@ package local
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +13,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/google/uuid"
 	"github.com/k18labs/nucleus/internal/storage"
 )
 
@@ -56,7 +56,7 @@ type stageToken struct {
 
 	mu        sync.Mutex
 	owner     *Adapter
-	name      string
+	key       storage.BlobKey
 	info      os.FileInfo
 	consumed  bool
 	discarded bool
@@ -174,14 +174,14 @@ func openDirectory(parent directory, name string, private bool) (directory, erro
 	return dir, nil
 }
 
-func canonicalID(value string) bool {
-	id, err := uuid.Parse(value)
-	return err == nil && id != uuid.Nil && id.String() == value
+func stageName(key storage.BlobKey) string {
+	// Encoding the project spelling separates even case variants on NTFS.
+	return hex.EncodeToString([]byte(key.ProjectID)) + "_" + key.ID
 }
 
 // Stage streams up to maxBytes into a new staging file and computes SHA-256.
-func (a *Adapter) Stage(ctx context.Context, uploadID string, src io.Reader, maxBytes int64) (_ storage.StagedBlob, err error) {
-	if !canonicalID(uploadID) || src == nil || maxBytes < 0 {
+func (a *Adapter) Stage(ctx context.Context, key storage.BlobKey, src io.Reader, maxBytes int64) (_ storage.StagedBlob, err error) {
+	if !key.Valid() || src == nil || maxBytes < 0 {
 		return nil, storage.ErrInvalid
 	}
 	a.mu.RLock()
@@ -192,7 +192,15 @@ func (a *Adapter) Stage(ctx context.Context, uploadID string, src io.Reader, max
 	a.stagingMu.RLock()
 	defer a.stagingMu.RUnlock()
 
-	file, err := createStage(a.staging, uploadID)
+	// A legacy entry does not identify its project. Preserve the old
+	// collision behavior until reconciliation can remove it safely.
+	if _, err := a.staging.root.Lstat(key.ID); err == nil {
+		return nil, storage.ErrConflict
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("inspect legacy staged upload: %w", err)
+	}
+	name := stageName(key)
+	file, err := createStage(a.staging, name)
 	if errors.Is(err, os.ErrExist) {
 		return nil, storage.ErrConflict
 	}
@@ -205,7 +213,7 @@ func (a *Adapter) Stage(ctx context.Context, uploadID string, src io.Reader, max
 	}
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, removeStage(a.staging, uploadID, created))
+			err = errors.Join(err, removeStage(a.staging, name, created))
 		}
 	}()
 
@@ -219,7 +227,7 @@ func (a *Adapter) Stage(ctx context.Context, uploadID string, src io.Reader, max
 	}
 	// The name must still identify the file we wrote. On Windows the last
 	// write time is only guaranteed to be current after the writer closes.
-	info, err := a.staging.root.Lstat(uploadID)
+	info, err := a.staging.root.Lstat(name)
 	if err != nil {
 		return nil, fmt.Errorf("stat staged upload: %w", err)
 	}
@@ -232,7 +240,7 @@ func (a *Adapter) Stage(ctx context.Context, uploadID string, src io.Reader, max
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	token := &stageToken{size: size, owner: a, name: uploadID, info: info}
+	token := &stageToken{size: size, owner: a, key: key, info: info}
 	digest.Sum(token.digest[:0])
 	return token, nil
 }
@@ -308,7 +316,7 @@ func stream(ctx context.Context, dst io.Writer, src io.Reader, limit int64) (int
 // Commit publishes the staged file under a fresh blob ID. A collision leaves
 // both the existing blob and the staged upload intact. CommitError reports
 // whether this call created the destination before returning an error.
-func (a *Adapter) Commit(ctx context.Context, staged storage.StagedBlob, blobID string) (err error) {
+func (a *Adapter) Commit(ctx context.Context, staged storage.StagedBlob, key storage.BlobKey) (err error) {
 	published := false
 	defer func() {
 		if err != nil {
@@ -317,7 +325,7 @@ func (a *Adapter) Commit(ctx context.Context, staged storage.StagedBlob, blobID 
 	}()
 
 	token, _ := staged.(*stageToken)
-	if !canonicalID(blobID) || token == nil || token.owner != a {
+	if !key.Valid() || token == nil || token.owner != a || key.ProjectID != token.key.ProjectID {
 		return storage.ErrInvalid
 	}
 	a.mu.RLock()
@@ -333,7 +341,8 @@ func (a *Adapter) Commit(ctx context.Context, staged storage.StagedBlob, blobID 
 		return storage.ErrInvalid
 	}
 
-	file, info, err := openRegular(a.staging, token.name, true)
+	name := stageName(token.key)
+	file, info, err := openRegular(a.staging, name, true)
 	if err != nil {
 		return fmt.Errorf("open staged upload for commit: %w", err)
 	}
@@ -344,7 +353,7 @@ func (a *Adapter) Commit(ctx context.Context, staged storage.StagedBlob, blobID 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	published, err = publish(a.staging, token.name, file, info, a.objects, blobID)
+	published, err = publish(a.staging, name, file, info, a.objects, key.ID)
 	if published {
 		token.consumed = true
 		token.discarded = err == nil
@@ -374,7 +383,7 @@ func (a *Adapter) Discard(ctx context.Context, staged storage.StagedBlob) error 
 	if token.discarded {
 		return nil
 	}
-	if err := removeStage(a.staging, token.name, token.info); err != nil {
+	if err := removeStage(a.staging, stageName(token.key), token.info); err != nil {
 		return err
 	}
 	token.consumed = true
@@ -382,9 +391,10 @@ func (a *Adapter) Discard(ctx context.Context, staged storage.StagedBlob) error 
 	return nil
 }
 
-// Open returns a read-only handle to a committed object.
-func (a *Adapter) Open(ctx context.Context, blobID string) (io.ReadCloser, error) {
-	if !canonicalID(blobID) {
+// Open returns a read-only handle to a committed object. Local objects retain
+// their global opaque ID pathname. The service authorizes their project.
+func (a *Adapter) Open(ctx context.Context, key storage.BlobKey) (io.ReadCloser, error) {
+	if !key.Valid() {
 		return nil, storage.ErrInvalid
 	}
 	a.mu.RLock()
@@ -392,7 +402,7 @@ func (a *Adapter) Open(ctx context.Context, blobID string) (io.ReadCloser, error
 	if err := a.check(ctx); err != nil {
 		return nil, err
 	}
-	file, _, err := openRegular(a.objects, blobID, false)
+	file, _, err := openRegular(a.objects, key.ID, false)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errHardLink) {
 		return nil, storage.ErrNotFound
 	}
@@ -403,8 +413,8 @@ func (a *Adapter) Open(ctx context.Context, blobID string) (io.ReadCloser, error
 }
 
 // Remove unlinks a committed object. An absent blob is already removed.
-func (a *Adapter) Remove(ctx context.Context, blobID string) error {
-	if !canonicalID(blobID) {
+func (a *Adapter) Remove(ctx context.Context, key storage.BlobKey) error {
+	if !key.Valid() {
 		return storage.ErrInvalid
 	}
 	a.mu.RLock()
@@ -412,7 +422,7 @@ func (a *Adapter) Remove(ctx context.Context, blobID string) error {
 	if err := a.check(ctx); err != nil {
 		return err
 	}
-	err := unlinkFile(a.objects, blobID)
+	err := unlinkFile(a.objects, key.ID)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -424,7 +434,17 @@ func (a *Adapter) Remove(ctx context.Context, blobID string) error {
 
 // Reconcile removes abandoned staging entries using a stable snapshot of live
 // upload reservations. It never accesses the committed objects directory.
-func (a *Adapter) Reconcile(ctx context.Context, liveUploadIDs map[string]struct{}) (report storage.RecoveryReport, err error) {
+func (a *Adapter) Reconcile(ctx context.Context, live map[storage.UploadKey]struct{}) (report storage.RecoveryReport, err error) {
+	liveStages := make(map[string]struct{}, len(live))
+	for upload := range live {
+		key := storage.BlobKey(upload)
+		if !key.Valid() {
+			return report, storage.ErrInvalid
+		}
+		liveStages[stageName(key)] = struct{}{}
+		// An old unscoped stage can match any live reservation for this ID.
+		liveStages[key.ID] = struct{}{}
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if err := a.check(ctx); err != nil {
@@ -453,7 +473,7 @@ func (a *Adapter) Reconcile(ctx context.Context, liveUploadIDs map[string]struct
 				return report, err
 			}
 			name := entry.Name()
-			if _, live := liveUploadIDs[name]; live && canonicalID(name) && entry.Type().IsRegular() {
+			if _, live := liveStages[name]; live && entry.Type().IsRegular() {
 				file, _, err := openRegular(a.staging, name, false)
 				if err == nil {
 					if err := file.Close(); err != nil {

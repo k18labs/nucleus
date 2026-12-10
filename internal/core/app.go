@@ -260,7 +260,8 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 			return nil, err
 		}
 	}
-	if _, err = blobs.Reconcile(ctx, map[string]struct{}{}); err != nil {
+	// With exclusive ownership of the local root, every old upload is abandoned.
+	if _, err = blobs.Reconcile(ctx, nil); err != nil {
 		return nil, fmt.Errorf("recover storage staging: %w", err)
 	}
 	limits := storage.Limits{

@@ -49,11 +49,12 @@ func TestRestartRecoversPublicationBeforeMetadataCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending := reserve()
-	stage, err := app.blobs.Stage(ctx, pending.ID, bytes.NewReader([]byte("new")), 3)
+	pendingKey := storage.BlobKey{ProjectID: scope.ProjectID(), ID: pending.ID}
+	stage, err := app.blobs.Stage(ctx, pendingKey, bytes.NewReader([]byte("new")), 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = app.blobs.Commit(ctx, stage, pending.ID); err != nil {
+	if err = app.blobs.Commit(ctx, stage, pendingKey); err != nil {
 		t.Fatal(err)
 	}
 	// Old metadata used independent blob IDs. Simulate a historical ready
@@ -74,11 +75,12 @@ func TestRestartRecoversPublicationBeforeMetadataCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stage, err = app.blobs.Stage(ctx, overlap.ID, bytes.NewReader([]byte("yes")), 3)
+	overlapKey := storage.BlobKey{ProjectID: legacyScope.ProjectID(), ID: overlap.ID}
+	stage, err = app.blobs.Stage(ctx, overlapKey, bytes.NewReader([]byte("yes")), 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = app.blobs.Commit(ctx, stage, overlap.ID); err != nil {
+	if err = app.blobs.Commit(ctx, stage, overlapKey); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = app.db.Exec(`INSERT INTO objects(project_id,bucket_id,id,object_key,blob_id,size,digest,content_type,status,version,created_at)
@@ -93,7 +95,7 @@ func TestRestartRecoversPublicationBeforeMetadataCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer app.Close()
-	if r, e := app.blobs.Open(ctx, pending.ID); !errors.Is(e, storage.ErrNotFound) {
+	if r, e := app.blobs.Open(ctx, pendingKey); !errors.Is(e, storage.ErrNotFound) {
 		if r != nil {
 			r.Close()
 		}

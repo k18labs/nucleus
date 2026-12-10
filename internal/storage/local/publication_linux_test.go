@@ -23,7 +23,9 @@ func TestCommitReportsPublicationWhenDirectorySyncFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer adapter.Close()
-	staged, err := adapter.Stage(t.Context(), uploadID, strings.NewReader(data), int64(len(data)))
+	upload := storage.BlobKey{ProjectID: "local-test", ID: uploadID}
+	blob := storage.BlobKey{ProjectID: upload.ProjectID, ID: blobID}
+	staged, err := adapter.Stage(t.Context(), upload, strings.NewReader(data), int64(len(data)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +40,7 @@ func TestCommitReportsPublicationWhenDirectorySyncFails(t *testing.T) {
 	defer fault.Close()
 	original := adapter.objects.file
 	adapter.objects.file = fault
-	err = adapter.Commit(t.Context(), staged, blobID)
+	err = adapter.Commit(t.Context(), staged, blob)
 	adapter.objects.file = original
 
 	var failure *storage.CommitError
@@ -48,13 +50,13 @@ func TestCommitReportsPublicationWhenDirectorySyncFails(t *testing.T) {
 	if err := adapter.Discard(t.Context(), staged); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "staging", uploadID)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(root, "staging", stageName(upload))); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(filepath.Join(objectDir, blobID)); err != nil || string(got) != data {
 		t.Fatalf("new destination bytes = %q, %v", got, err)
 	}
-	if err := adapter.Remove(t.Context(), blobID); err != nil {
+	if err := adapter.Remove(t.Context(), blob); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(filepath.Join(objectDir, blobID)); !errors.Is(err, os.ErrNotExist) {
