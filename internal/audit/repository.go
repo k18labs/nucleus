@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -215,10 +216,14 @@ func (r *Repository) append(ctx context.Context, executor execContext, projectID
 		storedProject = projectID
 	}
 	var actorType, actorID any
-	if actor != nil {
+	actorColumn := "actor_id"
+	if actor != nil && actor.Type() == identity.PrincipalService {
+		actorColumn = "service_name"
+		actorID = strings.TrimPrefix(actor.ID(), "service/")
+	} else if actor != nil {
 		actorType, actorID = actor.Type(), actor.ID()
 	}
-	_, err = executor.ExecContext(ctx, `INSERT INTO audit_events(id, project_id, actor_type, actor_id, action, target_type, target_id, outcome, request_id, created_at)
+	_, err = executor.ExecContext(ctx, `INSERT INTO audit_events(id, project_id, actor_type, `+actorColumn+`, action, target_type, target_id, outcome, request_id, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id.String(), storedProject, actorType, actorID, metadata.Action, metadata.TargetType, metadata.TargetID, metadata.Outcome, metadata.RequestID, storedCreated)
 	if err != nil {
 		return Event{}, fmt.Errorf("append audit event: %w", err)
@@ -277,7 +282,7 @@ func (r *Repository) readPage(ctx context.Context, projectID string, after Posit
 	if limit < 1 || limit > 200 {
 		return nil, Position{}, fmt.Errorf("invalid audit page limit")
 	}
-	query := `SELECT id, project_id, actor_type, actor_id, action, target_type, target_id, outcome, request_id, created_at
+	query := `SELECT id, project_id, actor_type, actor_id, service_name, action, target_type, target_id, outcome, request_id, created_at
  FROM audit_events WHERE `
 	args := []any{projectID}
 	postgres := r.db.Dialect() == dbx.Postgres
@@ -311,8 +316,8 @@ func (r *Repository) readPage(ctx context.Context, projectID string, after Posit
 		var event Event
 		var storedProject sql.NullString
 		var actorType, actorID, created string
-		var storedActorType, storedActorID sql.NullString
-		if err := rows.Scan(&event.ID, &storedProject, &storedActorType, &storedActorID, &event.Action, &event.TargetType, &event.TargetID, &event.Outcome, &event.RequestID, &created); err != nil {
+		var storedActorType, storedActorID, serviceName sql.NullString
+		if err := rows.Scan(&event.ID, &storedProject, &storedActorType, &storedActorID, &serviceName, &event.Action, &event.TargetType, &event.TargetID, &event.Outcome, &event.RequestID, &created); err != nil {
 			return nil, Position{}, fmt.Errorf("scan audit event: %w", err)
 		}
 		if storedProject.Valid {
@@ -321,7 +326,13 @@ func (r *Repository) readPage(ctx context.Context, projectID string, after Posit
 		if storedActorType.Valid != storedActorID.Valid {
 			return nil, Position{}, fmt.Errorf("scan audit actor: incomplete actor identity")
 		}
-		if storedActorType.Valid {
+		if serviceName.Valid {
+			scope, err := identity.NewServiceScope(serviceName.String, event.ProjectID)
+			if err != nil {
+				return nil, Position{}, fmt.Errorf("scan service actor: %w", err)
+			}
+			event.Actor, event.ActorPresent = scope.Principal(), true
+		} else if storedActorType.Valid {
 			actorType, actorID = storedActorType.String, storedActorID.String
 			event.Actor, err = identity.NewPrincipal(actorID, identity.PrincipalType(actorType))
 			if err != nil {

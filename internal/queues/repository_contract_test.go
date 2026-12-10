@@ -14,6 +14,8 @@ import (
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/persistence/dbx"
+	"github.com/k18labs/nucleus/internal/persistence/postgres"
+	"github.com/k18labs/nucleus/internal/persistence/testdb"
 	"github.com/k18labs/nucleus/internal/persistence/testdb/engines"
 )
 
@@ -35,18 +37,41 @@ func event(action string) audit.Metadata {
 
 func contract(t *testing.T, run func(*fixture)) {
 	engines.Run(t, func(t *testing.T, pool *sql.DB, dialect dbx.Dialect) {
-		db := dbx.New(pool, dialect)
-		r, err := NewRepository(db, 2)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f := &fixture{t: t, pool: pool, db: db, r: r, w: newWorkerScope(), now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
-		f.clock.Store(f.now.UnixMicro())
-		r.(*repository).clock = func() time.Time { return time.UnixMicro(f.clock.Load()).UTC() }
-		f.s = f.project()
-		f.q = f.queue(f.s, "work", 1)
-		run(f)
+		run(newFixture(t, pool, dialect))
 	})
+}
+
+func postgresFixture(t *testing.T) *fixture {
+	pool := testdb.OpenPostgres(t)
+	if err := postgres.Migrate(t.Context(), pool); err != nil {
+		t.Fatal(err)
+	}
+	return newFixture(t, pool, dbx.Postgres)
+}
+
+func newFixture(t *testing.T, pool *sql.DB, dialect dbx.Dialect) *fixture {
+	db := dbx.New(pool, dialect)
+	r, err := NewRepository(db, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{t: t, pool: pool, db: db, r: r, w: newWorkerScope(), now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	f.clock.Store(f.now.UnixMicro())
+	r.(*repository).clock = func() time.Time { return time.UnixMicro(f.clock.Load()).UTC() }
+	f.s = f.project()
+	f.q = f.queue(f.s, "work", 1)
+	return f
+}
+
+// Expire a fixture lease without advancing the shared PostgreSQL server clock.
+func (f *fixture) expire(l Lease, at time.Time) {
+	f.t.Helper()
+	f.clock.Store(at.UnixMicro())
+	if f.db.Dialect() == dbx.Postgres {
+		if _, err := f.db.ExecContext(f.t.Context(), "UPDATE jobs SET lease_until=pg_catalog.clock_timestamp() WHERE lease_token=?", l.Token); err != nil {
+			f.t.Fatal(err)
+		}
+	}
 }
 
 func (f *fixture) project() identity.ProjectScope {
@@ -166,7 +191,7 @@ func TestRegistrationAndTransactionalAudit(t *testing.T) {
 			f.t.Fatal(err)
 		}
 		var count int
-		if err := f.db.QueryRowContext(ctx, `SELECT count(*) FROM audit_events WHERE project_id=? AND actor_id IS NULL AND action='job.enqueue' AND target_id=? AND request_id=?`, f.s.ProjectID(), job.ID, e.RequestID).Scan(&count); err != nil || count != 1 {
+		if err := f.db.QueryRowContext(ctx, `SELECT count(*) FROM audit_events WHERE project_id=? AND service_name='test' AND action='job.enqueue' AND target_id=? AND request_id=?`, f.s.ProjectID(), job.ID, e.RequestID).Scan(&count); err != nil || count != 1 {
 			f.t.Fatalf("system audit count %d %v", count, err)
 		}
 		if _, err := f.r.Enqueue(ctx, f.s, req, f.now, event("job.enqueue")); err != nil {
@@ -215,7 +240,7 @@ func TestQueueCancellationAndCrash(t *testing.T) {
 				f.t.Fatalf("completion after request: %v", err)
 			}
 			if crash {
-				f.clock.Store(l.Until.UnixMicro())
+				f.expire(l, l.Until)
 				expired, err := f.r.ListExpired(ctx, f.w, l.Until, 2)
 				if err != nil || len(expired) != 1 || expired[0].Token != l.Token {
 					f.t.Fatalf("expired: %d %v", len(expired), err)
@@ -250,7 +275,7 @@ func TestQueueFencingRetriesAndDeadLetters(t *testing.T) {
 		ctx := f.t.Context()
 		j := f.addJob(f.s, f.q)
 		old := f.claim(f.now)
-		f.clock.Store(old.Until.UnixMicro())
+		f.expire(old, old.Until)
 		if err := f.r.Complete(ctx, f.w, old, nil, old.Until); !errors.Is(err, ErrConflict) {
 			f.t.Fatalf("expired completion: %v", err)
 		}
@@ -283,6 +308,9 @@ func TestQueueFencingRetriesAndDeadLetters(t *testing.T) {
 		j = f.addJob(f.s, f.q)
 		l := f.claim(f.now)
 		later := f.now.Add(4 * time.Second)
+		if f.db.Dialect() == dbx.Postgres {
+			later = time.Now().UTC().Add(4 * time.Second)
+		}
 		if err := f.r.Fail(ctx, f.w, l, true, &later, f.now); err != nil {
 			f.t.Fatal(err)
 		}
@@ -325,15 +353,15 @@ func TestLeaseRenewalAndExpiryUsesStoredDeadline(t *testing.T) {
 		if err := f.r.RecoverExpired(ctx, f.w, first, extended, extended); !errors.Is(err, ErrConflict) {
 			f.t.Fatalf("caller time alone authorized early recovery: %v", err)
 		}
-		f.clock.Store(extended.UnixMicro())
+		f.expire(first, extended)
 		if err := f.r.RecoverExpired(ctx, f.w, first, extended, extended); err != nil {
 			f.t.Fatal(err)
 		}
 		second := f.claim(extended)
-		if _, err := f.r.RenewLease(ctx, f.w, first, extended, second.Until); !errors.Is(err, ErrConflict) {
+		if _, err := f.r.RenewLease(ctx, f.w, first, extended, extended.Add(time.Minute)); !errors.Is(err, ErrConflict) {
 			f.t.Fatalf("stale renewal: %v", err)
 		}
-		f.clock.Store(second.Until.UnixMicro())
+		f.expire(second, second.Until)
 		if err := f.r.RecoverExpired(ctx, f.w, second, second.Until, second.Until); err != nil {
 			f.t.Fatal(err)
 		}
@@ -490,29 +518,25 @@ func TestQueueWriteRollback(t *testing.T) {
 }
 
 func TestPostgresSkipsLockedJob(t *testing.T) {
-	contract(t, func(f *fixture) {
-		if f.db.Dialect() != dbx.Postgres {
-			f.t.Skip("PostgreSQL row locking")
-		}
-		j := f.addJob(f.s, f.q)
-		f.now = f.now.Add(time.Second)
-		free := f.addJob(f.s, f.q)
-		tx, err := f.db.BeginWriteTx(f.t.Context())
-		if err != nil {
-			f.t.Fatal(err)
-		}
-		defer tx.Rollback()
-		var locked string
-		if err := tx.QueryRowContext(f.t.Context(), "SELECT id FROM jobs WHERE id=? FOR UPDATE", j.ID).Scan(&locked); err != nil {
-			f.t.Fatal(err)
-		}
-		ctx, stop := context.WithTimeout(f.t.Context(), time.Second)
-		defer stop()
-		l, ok, err := f.r.Claim(ctx, f.w, []string{"work"}, f.now, time.Minute)
-		if err != nil || !ok || l.Job.ID != free.ID {
-			f.t.Fatalf("locked candidate: job=%s ok=%t err=%v", l.Job.ID, ok, err)
-		}
-	})
+	f := postgresFixture(t)
+	j := f.addJob(f.s, f.q)
+	f.now = f.now.Add(time.Second)
+	free := f.addJob(f.s, f.q)
+	tx, err := f.db.BeginWriteTx(f.t.Context())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var locked string
+	if err := tx.QueryRowContext(f.t.Context(), "SELECT id FROM jobs WHERE id=? FOR UPDATE", j.ID).Scan(&locked); err != nil {
+		f.t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(f.t.Context(), time.Second)
+	defer stop()
+	l, ok, err := f.r.Claim(ctx, f.w, []string{"work"}, f.now, time.Minute)
+	if err != nil || !ok || l.Job.ID != free.ID {
+		f.t.Fatalf("locked candidate: job=%s ok=%t err=%v", l.Job.ID, ok, err)
+	}
 }
 
 func TestClaimLeaseClockStartsAfterContentionWait(t *testing.T) {
@@ -583,6 +607,7 @@ func TestClaimLeaseClockStartsAfterContentionWait(t *testing.T) {
 			f.t.Fatal("PostgreSQL claim did not contend for the sole pool connection")
 		}
 		f.clock.Store(advanced.UnixMicro())
+		released := time.Now()
 		release()
 		select {
 		case result := <-leaseResult:
@@ -590,7 +615,11 @@ func TestClaimLeaseClockStartsAfterContentionWait(t *testing.T) {
 				f.t.Fatalf("Claim after contention: ok=%v err=%v", result.ok, result.err)
 			}
 			wantUntil := advanced.Add(leaseFor).Truncate(time.Microsecond)
-			if !result.lease.Until.Equal(wantUntil) {
+			if f.db.Dialect() == dbx.Postgres {
+				if result.lease.localDeadline.Before(released.Add(leaseFor - time.Microsecond)) {
+					f.t.Fatal("deadline sampled before pool slot became available")
+				}
+			} else if !result.lease.Until.Equal(wantUntil) {
 				f.t.Fatalf("lease expiry = %s, want full duration from lock acquisition %s", result.lease.Until, wantUntil)
 			}
 		case <-ctx.Done():

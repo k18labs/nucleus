@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
 
@@ -257,9 +258,13 @@ func insertOccurrence(ctx context.Context, tx *dbx.Tx, project, queue, id, handl
 	if err != nil {
 		return databaseError(ctx, err)
 	}
+	scope, err := identity.NewServiceScope("queue-scheduler", project)
+	if err != nil {
+		return ErrPersistence
+	}
 	payload, err := storedPayload(raw, limit)
 	if err != nil {
-		return scheduleAudit(ctx, tx, project, "schedule.skip", "schedule", id)
+		return auditMutation(ctx, tx, scope, "schedule.skip", "schedule", id)
 	}
 	var p RetryPolicy
 	if json.Unmarshal(policyJSON, &p) != nil || !policyOK(p) {
@@ -279,5 +284,5 @@ func insertOccurrence(ctx context.Context, tx *dbx.Tx, project, queue, id, handl
 	if err != nil {
 		return databaseError(ctx, err)
 	}
-	return scheduleAudit(ctx, tx, project, "job.enqueue", "job", inserted)
+	return auditMutation(ctx, tx, scope, "job.enqueue", "job", inserted)
 }

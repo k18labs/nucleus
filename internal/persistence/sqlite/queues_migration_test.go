@@ -41,6 +41,8 @@ func TestDurableQueuesMigration(t *testing.T) {
 					t.Fatal(err)
 				}
 				addProjects()
+				exec(`INSERT INTO audit_events(id,project_id,actor_type,actor_id,action,target_type,target_id,outcome,request_id,created_at)
+ VALUES('10000000-0000-4000-8000-000000000003','10000000-0000-4000-8000-000000000001','operator','historical-actor','queue.test','job','historical-job','success','10000000-0000-4000-8000-000000000004','2026-12-10T00:00:00Z')`)
 			}
 			if name == "upgrade21" {
 				exec(`INSERT INTO queues(project_id,id,name,retry_policy_json,concurrency_limit) VALUES('10000000-0000-4000-8000-000000000001','a0000000-0000-4000-8000-000000000001','existing','{}',1)`)
@@ -51,6 +53,11 @@ func TestDurableQueuesMigration(t *testing.T) {
 			}
 			if name == "fresh" {
 				addProjects()
+			} else {
+				var preserved int
+				if err := db.QueryRowContext(ctx, `SELECT count(*) FROM audit_events WHERE actor_type='operator' AND actor_id='historical-actor' AND service_name IS NULL`).Scan(&preserved); err != nil || preserved != 1 {
+					t.Fatalf("historical audit identity count %d: %v", preserved, err)
+				}
 			}
 			if err := CheckMigrations(ctx, db); err != nil {
 				t.Fatal(err)

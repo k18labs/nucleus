@@ -200,6 +200,9 @@ func (r *repository) RegisterQueue(ctx context.Context, s identity.ProjectScope,
 	if _, err := tx.ExecContext(ctx, "INSERT INTO queue_claim_cursors(project_id) VALUES(?) ON CONFLICT(project_id) DO NOTHING", q.ProjectID); err != nil {
 		return Queue{}, databaseError(ctx, err)
 	}
+	if err := auditMutation(ctx, tx, s, "queue.register", "queue", q.ID); err != nil {
+		return Queue{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return Queue{}, databaseError(ctx, err)
 	}
@@ -341,14 +344,7 @@ func (r *repository) commitJob(ctx context.Context, tx *dbx.Tx, s identity.Proje
 		return Job{}, ErrInvalid
 	}
 	meta.TargetID = j.ID
-	a := audit.NewRepository(r.db)
-	var err error
-	if s.Principal().Type() == identity.PrincipalService {
-		// System actions use a NULL actor in the current audit schema.
-		_, err = a.AppendProjectAttemptTx(ctx, tx, s.ProjectID(), nil, meta)
-	} else {
-		_, err = a.AppendProjectTx(ctx, tx, s, meta)
-	}
+	_, err := audit.NewRepository(r.db).AppendProjectTx(ctx, tx, s, meta)
 	if err != nil {
 		return Job{}, databaseError(ctx, err)
 	}
@@ -388,4 +384,14 @@ func (r *repository) ListDeadLetters(ctx context.Context, s identity.ProjectScop
 		jobs = append(jobs, j)
 	}
 	return jobs, databaseError(ctx, rows.Err())
+}
+
+func auditMutation(ctx context.Context, tx *dbx.Tx, scope identity.ProjectScope, action, target, id string) error {
+	meta, err := queueAuditMetadata(ctx, action)
+	if err != nil {
+		return err
+	}
+	meta.TargetType, meta.TargetID = target, id
+	_, err = audit.NewRepository(nil).AppendProjectTx(ctx, tx, scope, meta)
+	return databaseError(ctx, err)
 }

@@ -46,7 +46,10 @@ func (r *repository) lockLease(ctx context.Context, tx *dbx.Tx, l Lease, expired
 	if err != nil {
 		return held, ErrPersistence
 	}
-	held.observed = r.clock().UTC().Truncate(time.Microsecond)
+	held.observed, err = r.leaseNow(ctx, tx)
+	if err != nil {
+		return held, err
+	}
 	isExpired := !held.observed.Before(deadline)
 	if isExpired != expired {
 		return held, ErrConflict
@@ -75,7 +78,10 @@ func (r *repository) RenewLease(ctx context.Context, w WorkerScope, l Lease, now
 	if held.cancelRequested {
 		return true, nil
 	}
-	if !held.observed.Before(until.Truncate(time.Microsecond)) {
+	if tx.Dialect() == dbx.Postgres {
+		until = held.observed.Add(until.Sub(now))
+	}
+	if !validTime(until) || !held.observed.Before(until.Truncate(time.Microsecond)) {
 		return false, ErrInvalid
 	}
 	args := append([]any{stamp(until), stamp(until), stamp(held.observed)}, leaseArgs(l)...)
@@ -196,9 +202,15 @@ func (r *repository) ListExpired(ctx context.Context, w WorkerScope, now time.Ti
 	if !validTime(now) || n < 1 || n > pageLimit {
 		return nil, ErrInvalid
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT `+jobColumns+`,lease_token,lease_until,
+	cutoff := "?"
+	args := []any{stamp(now), n}
+	if r.db.Dialect() == dbx.Postgres {
+		cutoff = "pg_catalog.statement_timestamp()"
+		args = []any{n}
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT project_id,queue_id,id,attempts,cancel_requested_at IS NOT NULL,lease_token,lease_until,
  (SELECT retry_policy_json FROM queues WHERE project_id=jobs.project_id AND id=jobs.queue_id)
- FROM jobs WHERE state='leased' AND lease_until<=? ORDER BY lease_until,project_id,id LIMIT ?`, stamp(now), n)
+ FROM jobs WHERE state='leased' AND lease_until<=`+cutoff+` ORDER BY lease_until,project_id,id LIMIT ?`, args...)
 	if err != nil {
 		return nil, databaseError(ctx, err)
 	}
@@ -208,7 +220,7 @@ func (r *repository) ListExpired(ctx context.Context, w WorkerScope, now time.Ti
 		var l Lease
 		var policy []byte
 		until := dbx.Timestamp{Layout: timeLayout}
-		j, err := scanJob(rows, &l.Token, &until, &policy)
+		err := rows.Scan(&l.Job.ProjectID, &l.Job.QueueID, &l.Job.ID, &l.Job.Attempts, &l.Job.CancelRequested, &l.Token, &until, &policy)
 		if err != nil {
 			return nil, databaseError(ctx, err)
 		}
@@ -216,7 +228,6 @@ func (r *repository) ListExpired(ctx context.Context, w WorkerScope, now time.Ti
 		if err != nil || json.Unmarshal(policy, &l.RetryPolicy) != nil || !policyOK(l.RetryPolicy) {
 			return nil, ErrPersistence
 		}
-		l.Job = j
 		out = append(out, l)
 	}
 	return out, databaseError(ctx, rows.Err())

@@ -111,6 +111,10 @@ max_result_bytes = 262144
 | `max_payload_bytes` | 1 MiB | 1 byte–1 MiB |
 | `max_result_bytes` | 256 KiB | 1 byte–1 MiB |
 
+Workers log persistence failures with a fixed operation name at most once per operation per minute. A stalled heartbeat cancels the handler context at the last confirmed lease deadline. PostgreSQL uses the database clock to fence leases across worker hosts.
+
+Set `project_concurrency_limit` and `max_payload_bytes` consistently across all workers in an installation.
+
 Queue retry policy (`max_attempts`, `initial_backoff`, `max_backoff`) is part of the trusted queue definition, not a global TOML setting. Retryable failures use capped exponential backoff with full jitter. Jobs are delivered at least once; design handlers to tolerate repeated external effects.
 
 SQLite `serve` embeds queue workers only when trusted handlers are registered. PostgreSQL `serve` leaves production job execution to `nucleus worker --config nucleus.toml`. Worker mode checks that migrations are already applied and does not start HTTP/gRPC listeners or object-storage recovery. Each nonempty PostgreSQL worker scheduler reserves one pool connection for its pinned coordination session; configure `database.max_open_conns` to at least 2 so job operations have another connection. The stock v0.8 build registers no supported handler, so it starts no embedded queue runtime and the standalone worker command exits with a diagnostic. Public enqueue, inspect and schedule routes are not enabled.

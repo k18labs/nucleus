@@ -139,7 +139,7 @@ func TestWorkerRecoversExpiredLease(t *testing.T) {
 			f.t.Fatalf("Claim() = %#v, %v, %v", lease, ok, err)
 		}
 		advanced := f.now.Add(4 * time.Second)
-		f.clock.Store(advanced.UnixMicro())
+		f.expire(lease, advanced)
 		registry := &Registry{}
 		service, err := NewService(f.r, registry, Limits{1024, 1024}, func() time.Time { return advanced }, func(d time.Duration) time.Duration { return 0 })
 		if err != nil {

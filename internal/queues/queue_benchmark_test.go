@@ -77,8 +77,8 @@ func BenchmarkQueueClaimAndComplete(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				started := time.Now().UTC()
-				lease, ok, err := repo.Claim(ctx, worker, []string{"benchmark"}, started, time.Hour)
+				started := time.Now()
+				lease, ok, err := repo.Claim(ctx, worker, []string{"benchmark"}, started.UTC(), time.Hour)
 				claimSamples[i] = time.Since(started)
 				if err != nil || !ok {
 					b.Fatalf("claim %d: leased=%t err=%v", i, ok, err)

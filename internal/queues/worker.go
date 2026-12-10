@@ -3,6 +3,7 @@ package queues
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -42,18 +43,38 @@ func (c WorkerConfig) Validate() error {
 
 // Worker claims and executes only handlers registered by trusted nucleus code.
 type Worker struct {
-	repo     Repository
-	service  *Service
-	registry *Registry
-	cfg      WorkerConfig
-	clock    func() time.Time
+	faultMu      sync.Mutex
+	nextFaultLog map[string]time.Time
+	logger       *slog.Logger
+	repo         Repository
+	service      *Service
+	registry     *Registry
+	cfg          WorkerConfig
+	clock        func() time.Time
 }
 
 func NewWorker(repo Repository, service *Service, registry *Registry, cfg WorkerConfig, clock func() time.Time) (*Worker, error) {
 	if repo == nil || service == nil || registry == nil || service.registry != registry || service.limits.MaxPayloadBytes != cfg.MaxPayloadBytes || service.limits.MaxResultBytes != cfg.MaxResultBytes || clock == nil || cfg.Validate() != nil {
 		return nil, ErrInvalid
 	}
-	return &Worker{repo: repo, service: service, registry: registry, cfg: cfg, clock: clock}, nil
+	return &Worker{logger: slog.Default(), nextFaultLog: make(map[string]time.Time), repo: repo, service: service, registry: registry, cfg: cfg, clock: clock}, nil
+}
+
+// reportFault logs fixed operation names only. Content from storage errors can
+// include private SQL parameters. Limit each operation across all claim loops.
+func (w *Worker) reportFault(ctx context.Context, op string, err error) {
+	if err == nil || ctx.Err() != nil || errors.Is(err, ErrConflict) {
+		return
+	}
+	now := time.Now()
+	w.faultMu.Lock()
+	if now.Before(w.nextFaultLog[op]) {
+		w.faultMu.Unlock()
+		return
+	}
+	w.nextFaultLog[op] = now.Add(time.Minute)
+	w.faultMu.Unlock()
+	w.logger.ErrorContext(ctx, "queue persistence failed", "operation", op)
 }
 
 // Run starts a fixed number of claim loops and one bounded lease recovery loop.
@@ -107,6 +128,7 @@ func (w *Worker) claimLoop(ctx context.Context) {
 	scope := newWorkerScope()
 	for ctx.Err() == nil {
 		lease, ok, err := w.repo.Claim(ctx, scope, names, w.clock(), w.cfg.LeaseDuration)
+		w.reportFault(ctx, "claim", err)
 		if err == nil && ok {
 			w.execute(ctx, scope, lease)
 			continue
@@ -125,11 +147,18 @@ func (w *Worker) execute(parent context.Context, workerScope WorkerScope, lease 
 	}
 	handlerCtx, stopHandler := context.WithCancel(parent)
 	defer stopHandler()
+	if !time.Now().Before(lease.localDeadline) {
+		return
+	}
 	var requested atomic.Bool
 	var fenced atomic.Bool
+	deadline := lease.localDeadline
+	expire := func() { fenced.Store(true); stopHandler() }
+	watchdog := time.AfterFunc(time.Until(deadline), expire)
 	heartbeatDone := make(chan struct{})
 	go func() {
 		defer close(heartbeatDone)
+		defer watchdog.Stop()
 		tick := time.NewTicker(w.cfg.LeaseDuration / 3)
 		defer tick.Stop()
 		for {
@@ -137,15 +166,24 @@ func (w *Worker) execute(parent context.Context, workerScope WorkerScope, lease 
 			case <-handlerCtx.Done():
 				return
 			case <-tick.C:
+				renewCtx, cancelRenew := context.WithDeadline(handlerCtx, deadline)
+				// Start before the repository samples its clock, leaving transport and
+				// commit time inside the confirmed lease interval.
+				nextDeadline := time.Now().Add(w.cfg.LeaseDuration - time.Microsecond)
 				now := w.clock()
-				cancelRequested, renewErr := w.repo.RenewLease(handlerCtx, workerScope, lease, now, now.Add(w.cfg.LeaseDuration))
+				cancelRequested, renewErr := w.repo.RenewLease(renewCtx, workerScope, lease, now, now.Add(w.cfg.LeaseDuration))
+				cancelRenew()
 				if renewErr != nil {
 					// A normal handler completion cancels this context to stop a
 					// renewal already in flight. That is not evidence of fencing.
 					if handlerCtx.Err() == nil {
-						fenced.Store(true)
-						stopHandler()
+						w.reportFault(handlerCtx, "renew", renewErr)
+						expire()
 					}
+					return
+				}
+				if !watchdog.Stop() || !time.Now().Before(deadline) {
+					expire()
 					return
 				}
 				if cancelRequested {
@@ -153,6 +191,8 @@ func (w *Worker) execute(parent context.Context, workerScope WorkerScope, lease 
 					stopHandler()
 					return
 				}
+				deadline = nextDeadline
+				watchdog.Reset(time.Until(deadline))
 			}
 		}
 	}()
@@ -165,7 +205,7 @@ func (w *Worker) execute(parent context.Context, workerScope WorkerScope, lease 
 	}
 	now := w.clock()
 	if requested.Load() {
-		_ = w.repo.AcknowledgeCancellation(parent, workerScope, lease, now)
+		w.reportFault(parent, "acknowledge", w.repo.AcknowledgeCancellation(parent, workerScope, lease, now))
 		return
 	}
 	if invokeErr == nil {
@@ -195,41 +235,45 @@ func (w *Worker) execute(parent context.Context, workerScope WorkerScope, lease 
 // cancellation for a newer lease.
 func (w *Worker) ackCancellationAfterConflict(ctx context.Context, workerScope WorkerScope, lease Lease, transitionErr error) {
 	if errors.Is(transitionErr, ErrConflict) {
-		_ = w.repo.AcknowledgeCancellation(ctx, workerScope, lease, w.clock())
+		w.reportFault(ctx, "acknowledge", w.repo.AcknowledgeCancellation(ctx, workerScope, lease, w.clock()))
+	} else {
+		w.reportFault(ctx, "finish", transitionErr)
 	}
 }
 
 func (w *Worker) recoveryLoop(ctx context.Context) {
 	workerScope := newWorkerScope()
 	for ctx.Err() == nil {
-		now := w.clock()
-		remaining := w.cfg.RecoveryBatchSize
-		for remaining > 0 && ctx.Err() == nil {
-			batch := min(remaining, pageLimit)
-			leases, err := w.repo.ListExpired(ctx, workerScope, now, batch)
-			if err != nil || len(leases) == 0 {
-				break
-			}
-			for _, lease := range leases {
-				if ctx.Err() != nil {
-					return
-				}
-				if lease.Job.CancelRequested {
-					_ = w.repo.RecoverExpired(ctx, workerScope, lease, now, now)
-					continue
-				}
-				delay, delayErr := w.service.RetryDelay(lease.RetryPolicy, max(1, lease.Job.Attempts))
-				if delayErr != nil {
-					delay = 0
-				}
-				_ = w.repo.RecoverExpired(ctx, workerScope, lease, now.Add(delay), now)
-			}
-			remaining -= len(leases)
-			if len(leases) < batch {
-				break
-			}
-		}
+		w.recoverBatch(ctx, workerScope)
 		w.wait(ctx, w.cfg.PollInterval)
+	}
+}
+
+func (w *Worker) recoverBatch(ctx context.Context, workerScope WorkerScope) {
+	now := w.clock()
+	remaining := w.cfg.RecoveryBatchSize
+	for remaining > 0 && ctx.Err() == nil {
+		batch := min(remaining, pageLimit)
+		leases, err := w.repo.ListExpired(ctx, workerScope, now, batch)
+		w.reportFault(ctx, "list_expired", err)
+		if err != nil || len(leases) == 0 {
+			break
+		}
+		for _, lease := range leases {
+			if ctx.Err() != nil {
+				return
+			}
+			delay := time.Duration(0)
+			if !lease.Job.CancelRequested {
+				delay, _ = w.service.RetryDelay(lease.RetryPolicy, max(1, lease.Job.Attempts))
+			}
+			err := w.repo.RecoverExpired(ctx, workerScope, lease, now.Add(delay), now)
+			w.reportFault(ctx, "recover_expired", err)
+		}
+		remaining -= len(leases)
+		if len(leases) < batch {
+			break
+		}
 	}
 }
 

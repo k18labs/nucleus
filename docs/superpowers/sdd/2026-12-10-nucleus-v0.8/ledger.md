@@ -53,3 +53,10 @@
 - Task 4: fix round 2 scoped re-review clean (both findings addressed; no new breakage). Task 4 follow-up complete.
 - Task 7: documentation and PostgreSQL CI conformance gate implemented. Full normal and race suites passed across all Go-bearing package roots with PostgreSQL 16.16 required; queue/migration checks and vet passed. Queue benchmark measurements recorded in `docs/performance/v0.8-queues.md` against `f63ed99`.
 - Task 7: independent whole-change review remains pending; do not consider v0.8 complete until root review and any required fix rounds finish.
+
+## Whole-change review follow-up
+
+- The independent review of `6da8027..711c200` reported seven Important findings and four Minor findings. One consolidated implementation wave addressed all eleven. The fix report and verification commands are in [Task 7](task-7-report.md). Scoped independent re-review is pending.
+- Queue registration, enqueue, cancellation, schedule management and scheduler materialization now record the project service identity through additive migration 23. The historical NULL-actor note in Task 2 describes the earlier implementation.
+- The deferred Task 4 recovery pagination regression now covers 301 expired leases with a poll budget of 300.
+- Before shipping the first supported handler, define a stable job or business idempotency identifier available across repeated invocations, document its scope, and test deduplication with a real handler. The v0.8 handler signature remains the one specified in the approved implementation plan.

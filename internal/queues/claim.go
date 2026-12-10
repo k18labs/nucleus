@@ -68,7 +68,11 @@ func (r *repository) Claim(ctx context.Context, w WorkerScope, handlers []string
 	// Lock acquisition may have waited on the SQLite writer slot or the
 	// PostgreSQL project cursor/job rows. Start the lease clock only after
 	// those locks are held so the returned lease has its full duration.
-	leaseNow := r.clock().UTC()
+	localStart := time.Now()
+	leaseNow, err := r.leaseNow(ctx, tx)
+	if err != nil {
+		return Lease{}, false, err
+	}
 	if !validTime(leaseNow) || !validTime(leaseNow.Add(leaseFor)) {
 		return Lease{}, false, ErrInvalid
 	}
@@ -112,5 +116,5 @@ func (r *repository) Claim(ctx context.Context, w WorkerScope, handlers []string
 	if err := tx.Commit(); err != nil {
 		return Lease{}, false, databaseError(ctx, err)
 	}
-	return Lease{Job: j, Token: token.String(), Until: until, RetryPolicy: policy}, true, nil
+	return Lease{Job: j, Token: token.String(), Until: until, localDeadline: localStart.Add(leaseFor - time.Microsecond), RetryPolicy: policy}, true, nil
 }

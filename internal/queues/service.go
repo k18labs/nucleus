@@ -183,7 +183,7 @@ func (s *Service) RetryDelay(policy RetryPolicy, attempt int) (time.Duration, er
 
 // invoke prepares one leased payload and runs its trusted handler. A worker
 // owns the lease, cancellation context, and resulting persistence transition.
-func (s *Service) invoke(ctx context.Context, scope identity.ProjectScope, name string, payload json.RawMessage) (json.RawMessage, bool, error) {
+func (s *Service) invoke(ctx context.Context, scope identity.ProjectScope, name string, payload json.RawMessage) (result json.RawMessage, retryable bool, invokeErr error) {
 	if err := queueServiceScope(scope); err != nil {
 		return nil, false, err
 	}
@@ -201,7 +201,12 @@ func (s *Service) invoke(ctx context.Context, scope identity.ProjectScope, name 
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	result, err := handler(ctx, scope, compact)
+	defer func() {
+		if recover() != nil {
+			result, retryable, invokeErr = nil, false, errHandlerFailed
+		}
+	}()
+	result, err = handler(ctx, scope, compact)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, false, ctxErr
 	}

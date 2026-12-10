@@ -63,7 +63,13 @@ func TestLeaseExpiresWhileWaitingForWriter(t *testing.T) {
 					}
 				}
 				f.clock.Store(l.Until.UnixMicro())
-				if err := tx.Rollback(); err != nil {
+				if f.db.Dialect() == dbx.Postgres {
+					// Move the persisted deadline to the instant after the caller blocked.
+					if _, err := tx.ExecContext(ctx, "UPDATE jobs SET lease_until=pg_catalog.clock_timestamp() WHERE lease_token=?", l.Token); err != nil {
+						f.t.Fatal(err)
+					}
+				}
+				if err := tx.Commit(); err != nil {
 					f.t.Fatal(err)
 				}
 				if err := <-done; !errors.Is(err, ErrConflict) {

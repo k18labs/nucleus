@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -457,5 +458,116 @@ func TestWorkerSchedulerFailureReleasesSession(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("worker did not exit after losing scheduler connection")
+	}
+}
+
+// The handler runs after the claim transaction commits. Exit without running
+// defers, simulating a process lost before it can acknowledge or release work.
+func TestWorkerCrashProcessHelper(t *testing.T) {
+	path := os.Getenv("NUCLEUS_CRASH_FIXTURE")
+	if path == "" {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg config.Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	registry := workerTestHandlers(t, func(context.Context, identity.ProjectScope, json.RawMessage) (json.RawMessage, error) {
+		os.Exit(27)
+		return nil, nil
+	})
+	if cfg.Database.Driver == config.DatabasePostgres {
+		t.Fatal(runWorker(t.Context(), cfg, registry))
+	}
+	app, err := start(t.Context(), cfg, discardLogger(), gateway.NewCredentialLimiter(time.Now), registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	<-t.Context().Done()
+}
+
+func TestWorkerCrashReopen(t *testing.T) {
+	for _, engine := range []string{"sqlite", "postgres"} {
+		t.Run(engine, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cfg := testConfig(t)
+			dialect := dbx.SQLite
+			if engine == "postgres" {
+				cfg = postgresAppConfig(t, 3)
+				dialect = dbx.Postgres
+			}
+			cfg.Queues.LeaseDuration = 3 * time.Second
+			cfg.Queues.PollInterval = 10 * time.Millisecond
+			registry := workerTestHandlers(t, func(context.Context, identity.ProjectScope, json.RawMessage) (json.RawMessage, error) {
+				return json.RawMessage("42"), nil
+			})
+			seed, err := Start(ctx, cfg, discardLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, scope, jobs := enqueueWorkerJobs(t, seed, dialect, registry, 1)
+			if err := seed.Close(); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "config.json")
+			contents, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, contents, 0600); err != nil {
+				t.Fatal(err)
+			}
+			child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWorkerCrashProcessHelper$")
+			child.Env = append(os.Environ(), "NUCLEUS_CRASH_FIXTURE="+path)
+			output, err := child.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 27 {
+				t.Fatalf("child did not exit in handler: %v %s", err, output)
+			}
+
+			db, err := OpenDatabase(ctx, cfg.Database, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			args := []any{scope.ProjectID(), jobs[0].ID}
+			var count int
+			if err := db.db.QueryRowContext(ctx, `SELECT count(*) FROM jobs j JOIN job_attempts a ON a.project_id=j.project_id AND a.job_id=j.id
+ WHERE j.project_id=? AND j.id=? AND j.state='leased' AND j.lease_token IS NOT NULL
+ AND a.attempt=1 AND a.ended_at IS NULL`, args...).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("committed abandoned lease count %d: %v", count, err)
+			}
+			if dialect == dbx.SQLite {
+				app, err := start(ctx, cfg, discardLogger(), gateway.NewCredentialLimiter(time.Now), registry)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer app.Close()
+			} else {
+				done := make(chan error, 1)
+				go func() { done <- runWorker(ctx, cfg, registry) }()
+				defer func() {
+					cancel()
+					if err := <-done; err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			waitQueue(t, func() bool {
+				return db.db.QueryRowContext(ctx, `SELECT count(*) FROM jobs WHERE project_id=? AND id=? AND state='succeeded' AND attempts=2`, args...).Scan(&count) == nil && count == 1
+			})
+			for i, want := range []string{"expired", "succeeded"} {
+				var outcome string
+				if err := db.db.QueryRowContext(ctx, "SELECT outcome FROM job_attempts WHERE project_id=? AND job_id=? AND attempt=? AND ended_at IS NOT NULL", scope.ProjectID(), jobs[0].ID, i+1).Scan(&outcome); err != nil || outcome != want {
+					t.Fatalf("attempt %d: %q %v", i+1, outcome, err)
+				}
+			}
+		})
 	}
 }

@@ -59,10 +59,12 @@ type Job struct {
 }
 
 type Lease struct {
-	Job         Job
-	Token       string
-	Until       time.Time
-	RetryPolicy RetryPolicy
+	// Conservative monotonic deadline for the worker that acquired this lease.
+	localDeadline time.Time
+	Job           Job
+	Token         string
+	Until         time.Time
+	RetryPolicy   RetryPolicy
 }
 
 // WorkerScope is minted only inside the queue worker and scheduler package.

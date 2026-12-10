@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/persistence/dbx"
 )
@@ -148,7 +147,7 @@ func (r *repository) saveSchedule(ctx context.Context, scope identity.ProjectSco
 			return Schedule{}, databaseError(ctx, err)
 		}
 	}
-	if err := scheduleAudit(ctx, tx, s.ProjectID, action, "schedule", s.ID); err != nil {
+	if err := auditMutation(ctx, tx, scope, action, "schedule", s.ID); err != nil {
 		return Schedule{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -177,18 +176,8 @@ func (r *repository) disableSchedule(ctx context.Context, scope identity.Project
 	if _, err := tx.ExecContext(ctx, "UPDATE schedules SET active=FALSE WHERE project_id=? AND queue_id=? AND id=?", scope.ProjectID(), queueID, id); err != nil {
 		return databaseError(ctx, err)
 	}
-	if err := scheduleAudit(ctx, tx, scope.ProjectID(), "schedule.disable", "schedule", id); err != nil {
+	if err := auditMutation(ctx, tx, scope, "schedule.disable", "schedule", id); err != nil {
 		return err
 	}
 	return databaseError(ctx, tx.Commit())
-}
-
-func scheduleAudit(ctx context.Context, tx *dbx.Tx, project, action, target, id string) error {
-	meta, err := queueAuditMetadata(ctx, action)
-	if err != nil {
-		return err
-	}
-	meta.TargetType, meta.TargetID = target, id
-	_, err = audit.NewRepository(nil).AppendProjectAttemptTx(ctx, tx, project, nil, meta)
-	return databaseError(ctx, err)
 }

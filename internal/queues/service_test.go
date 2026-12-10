@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -186,7 +187,7 @@ func TestQueueServicePreservesIdempotencyAndAuditsMutations(t *testing.T) {
 		if err != nil || cancelled.State != Cancelled {
 			t.Fatalf("cancel pending job: %s, %v", cancelled.State, err)
 		}
-		rows, err := f.db.QueryContext(ctx, `SELECT action, target_type, outcome, request_id, actor_id IS NULL
+		rows, err := f.db.QueryContext(ctx, `SELECT action, target_type, outcome, request_id, service_name
  FROM audit_events WHERE project_id=? AND target_id=? ORDER BY action`, f.s.ProjectID(), job.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -197,12 +198,12 @@ func TestQueueServicePreservesIdempotencyAndAuditsMutations(t *testing.T) {
 				t.Fatalf("missing %s event: %v", wantAction, rows.Err())
 			}
 			var action, target, outcome, requestID string
-			var actorAbsent bool
-			if err := rows.Scan(&action, &target, &outcome, &requestID, &actorAbsent); err != nil {
+			var serviceName string
+			if err := rows.Scan(&action, &target, &outcome, &requestID, &serviceName); err != nil {
 				t.Fatal(err)
 			}
-			if action != wantAction || target != "job" || outcome != "success" || !actorAbsent {
-				t.Fatalf("unexpected audit metadata: %q, %q, %q, actor absent %t", action, target, outcome, actorAbsent)
+			if action != wantAction || target != "job" || outcome != "success" || serviceName != "test" {
+				t.Fatalf("unexpected audit metadata: %q, %q, %q, service %q", action, target, outcome, serviceName)
 			}
 			id, err := uuid.Parse(requestID)
 			if err != nil || id.String() != requestID || id == uuid.Nil {
@@ -495,4 +496,55 @@ func TestQueueServiceSerializesJitterSource(t *testing.T) {
 	if picks != callers {
 		t.Fatalf("stateful jitter recorded %d calls, want %d", picks, callers)
 	}
+}
+
+func TestQueueAndScheduleAuditDistinguishesServicePrincipals(t *testing.T) {
+	contract(t, func(f *fixture) {
+		t, ctx := f.t, f.t.Context()
+		svc := queueService(t, f.r, f.now, 1024, noWork)
+		other, err := identity.NewServiceScope(strings.Repeat("b", 64), f.s.ProjectID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := f.addJob(f.s, f.q)
+		if _, err := svc.CancelJob(ctx, other, f.q.ID, job.ID); err != nil {
+			t.Fatal(err)
+		}
+		schedule, err := svc.CreateSchedule(ctx, other, scheduleDef(f.q))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.DisableSchedule(ctx, f.s, f.q.ID, schedule.ID); err != nil {
+			t.Fatal(err)
+		}
+		reader, _ := identity.NewPrincipal(uuid.NewString(), identity.PrincipalOperator)
+		readerScope, err := identity.NewProjectScope(reader, f.s.ProjectID(), "auditor", []string{"audit.read"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, err := audit.NewRepository(f.db).ListProject(ctx, readerScope, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]identity.Principal{
+			"queue.register":   f.s.Principal(),
+			"job.enqueue":      f.s.Principal(),
+			"job.cancel":       other.Principal(),
+			"schedule.create":  other.Principal(),
+			"schedule.disable": f.s.Principal(),
+		}
+		for _, e := range events {
+			expected, ok := want[e.Action]
+			if !ok {
+				continue
+			}
+			if !e.ActorPresent || e.Actor != expected || e.ProjectID != f.s.ProjectID() {
+				t.Fatalf("unexpected actor for %s: %v", e.Action, e.Actor.ID())
+			}
+			delete(want, e.Action)
+		}
+		if len(want) != 0 {
+			t.Fatalf("missing audit actions %v", want)
+		}
+	})
 }
