@@ -39,3 +39,7 @@
 - Task 4: complete (commits `dd72e3a`..`feb9cd7`).
 - Task 5: scheduler implementation and paired tests complete. PostgreSQL uses one pinned session per scheduler process for schema-scoped leadership. Task 6 must leave a pool slot for the workers and handle loss of the elected session. Independent review pending.
 - Task 5: fix round 1/5 implemented after review of `5b15f63`. Migration 22 preserves one cutoff across overlapping PostgreSQL sessions and resets it on cold startup. The scheduler queues jobs for trusted peer definitions across mixed handler registries. Empty registries skip election. Paired migration and queue tests, queue race tests, and vet passed. Scoped re-review pending.
+- Task 5: initial independent review found a live-occurrence failover gap and mixed-registry/empty-leader compatibility concerns.
+- Task 5: fix round 1/5 (2 addressed, 0 open — shared scheduler cutoff across handoff; scheduler registry independence and empty-runtime guard; migration `0022`; commits `e29c726`).
+- Task 5: fix round 1 re-review clean; no new Critical/Important findings.
+- Task 5: complete (commits `5b15f63`..`e29c726`).
