@@ -83,6 +83,18 @@ jobs:
                 and (.Package | endswith("/cmd/nucleus")))
               and any(.[]; .Action == "pass" and .Test == "TestCheckMigrationsUsesOnlyCurrentSchemaCatalog"
                 and (.Package | endswith("/internal/persistence/postgres")))
+              and any(.[]; .Action == "pass" and .Test == "TestQueueEnqueueAndScope/postgres"
+                and (.Package | endswith("/internal/queues")))
+              and any(.[]; .Action == "pass" and .Test == "TestQueueFencingRetriesAndDeadLetters/postgres"
+                and (.Package | endswith("/internal/queues")))
+              and any(.[]; .Action == "pass" and .Test == "TestScheduleTickRestartAndConcurrentOccurrence/postgres"
+                and (.Package | endswith("/internal/queues")))
+              and any(.[]; .Action == "pass" and .Test == "TestPostgresSchedulerJoiningAndSessionLoss"
+                and (.Package | endswith("/internal/queues")))
+              and any(.[]; .Action == "pass" and .Test == "TestDurableQueuesMigration"
+                and (.Package | endswith("/internal/persistence/postgres")))
+              and any(.[]; .Action == "pass" and .Test == "TestDurableQueuesMigration"
+                and (.Package | endswith("/internal/persistence/sqlite")))
               and all(.[]; .Action != "skip" or (.Test // "") == ""
                 or ((.Package | endswith("/internal/persistence/postgres") | not)
                   and ((.Test // "") | test("(^TestPostgres|/postgres(/|$))") | not)))

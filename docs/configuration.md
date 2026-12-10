@@ -84,6 +84,39 @@ v0.7 supports one serving process per database/schema while startup recovery is 
 
 The lifecycle lock is independent of the migration lock. `migrate`, `init`, `operator`, and `doctor` can use a PostgreSQL pool size of 1.
 
+## Durable queues
+
+Worker bounds are configured in the shared TOML file. Omitted fields use these defaults:
+
+```toml
+[queues]
+workers = 2
+project_concurrency_limit = 16
+lease_duration = "30s"
+poll_interval = "250ms"
+recovery_batch_size = 100
+shutdown_grace = "5s"
+max_payload_bytes = 1048576
+max_result_bytes = 262144
+```
+
+| Setting | Default | Accepted values |
+| --- | --- | --- |
+| `workers` | 2 | 1–128 concurrent handler loops |
+| `project_concurrency_limit` | 16 | 1–4096 active leases per project |
+| `lease_duration` | `30s` | `3s`–`24h` |
+| `poll_interval` | `250ms` | `10ms`–`30s` |
+| `recovery_batch_size` | 100 | 1–1000 expired leases per pass |
+| `shutdown_grace` | `5s` | 0–5 minutes |
+| `max_payload_bytes` | 1 MiB | 1 byte–1 MiB |
+| `max_result_bytes` | 256 KiB | 1 byte–1 MiB |
+
+Queue retry policy (`max_attempts`, `initial_backoff`, `max_backoff`) is part of the trusted queue definition, not a global TOML setting. Retryable failures use capped exponential backoff with full jitter. Jobs are delivered at least once; design handlers to tolerate repeated external effects.
+
+SQLite `serve` embeds queue workers only when trusted handlers are registered. PostgreSQL `serve` leaves production job execution to `nucleus worker --config nucleus.toml`. Worker mode checks that migrations are already applied and does not start HTTP/gRPC listeners or object-storage recovery. Each nonempty PostgreSQL worker scheduler reserves one pool connection for its pinned coordination session; configure `database.max_open_conns` to at least 2 so job operations have another connection. The stock v0.8 build registers no supported handler, so it starts no embedded queue runtime and the standalone worker command exits with a diagnostic. Public enqueue, inspect and schedule routes are not enabled.
+
+Interval schedules use UTC and skip occurrences due before a cold-start cutoff; they do not support cron/calendar rules. PostgreSQL standby schedulers inherit the current cutoff while any scheduler remains in the group. See [ADR 0015](adr/0015-v0.8-durable-queues.md) and the [v0.8 compatibility guide](compatibility/v0.8.md) for lifecycle and rolling-upgrade behavior.
+
 ### Install and inspect
 
 ```console

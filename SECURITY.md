@@ -25,7 +25,7 @@ private advisory. Please allow time for investigation before public disclosure.
 
 ## Current security boundary
 
-The v0.5 development snapshot enforces the following standalone boundaries.
+The current development snapshot enforces the following standalone boundaries.
 
 | Entry point | Required authority |
 | --- | --- |
@@ -41,6 +41,7 @@ The v0.5 development snapshot enforces the following standalone boundaries.
 | All collection and record methods | Live access session, membership, explicit action permission and applicable policy allow |
 | Bucket and object methods | Live project scope, concrete bucket policy, quota and bounded storage service; cross-project IDs do not grant access |
 | Signed object GET | Short-lived project/bucket/object/actor-bound HMAC capability; no other credential accepted; current object policy is checked again |
+| Queue claim and recovery | Internal worker-only capability, project-scoped repository constraints, bounded worker pool, unique lease token and token-fenced state transitions |
 
 Each scoped call rechecks the session, user status, membership and role permissions.
 Data operations load the current policy set. Deny overrides allow. Invalid
@@ -96,8 +97,20 @@ uses bounded connections, subscriptions, frames and queues. Delivery is at
 least once, ordered only within a project, and limited by outbox retention;
 clients must deduplicate event IDs and fetch a REST snapshot after a resync
 marker. Custom channels are not exposed. These controls do not replace TLS,
-operator controls, backups or independent security review. PostgreSQL, S3,
-queues, secrets and functions remain later milestones. See the
+operator controls, backups or independent security review. v0.8 adds internal
+SQLite/PostgreSQL durable queue storage and bounded workers, but the stock
+build registers no supported handler and exposes no public queue or schedule
+route. Queue payloads may contain sensitive application data; protect database
+access and backups, and never log payloads or raw handler errors. Delivery is
+at least once. Lease fencing prevents stale database transitions but cannot
+prevent a repeated external side effect; handlers must be idempotent. Cancellation
+is cooperative. Interval schedules are UTC-based and skip occurrences already
+due at a cold-start cutoff. PostgreSQL workers reserve one pool connection for
+scheduler coordination and need at least one additional connection for job
+operations. The PostgreSQL server's per-schema lifecycle lock remains unchanged;
+multi-replica HTTP serving is not supported. See the
+[v0.8 queue compatibility guide](docs/compatibility/v0.8.md),
+[queue operator decision](docs/adr/0015-v0.8-durable-queues.md),
 [v0.6 compatibility guide](docs/compatibility/v0.6.md),
 [realtime protocol](docs/api/realtime.md), [v0.5 compatibility guide](docs/compatibility/v0.5.md)
 and [measured performance results](docs/performance/v0.6-realtime.md).

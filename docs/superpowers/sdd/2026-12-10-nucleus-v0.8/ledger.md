@@ -49,4 +49,7 @@
 - Task 6: fix round 1/5 (1 addressed, 0 open — SQLite embedded queue startup before listeners/readiness; commit 4d9cf00).
 - Task 6: fix round 1 re-review clean; no new Critical/Important findings.
 - Task 6: complete (commits 7ad995c..4d9cf00).
-- Task 4: follow-up fix round 2/5 (2 addressed, 0 open — shared deterministic renewal clock; claim lease starts after contention/row-lock acquisition).
+- Task 4: follow-up fix round 2/5 (2 addressed, 0 open — shared deterministic renewal clock; claim lease starts after contention/row-lock acquisition; commit `f63ed99`).
+- Task 4: fix round 2 scoped re-review clean (both findings addressed; no new breakage). Task 4 follow-up complete.
+- Task 7: documentation and PostgreSQL CI conformance gate implemented. Full normal and race suites passed across all Go-bearing package roots with PostgreSQL 16.16 required; queue/migration checks and vet passed. Queue benchmark measurements recorded in `docs/performance/v0.8-queues.md` against `f63ed99`.
+- Task 7: independent whole-change review remains pending; do not consider v0.8 complete until root review and any required fix rounds finish.
