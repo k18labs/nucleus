@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -80,11 +81,66 @@ func canonicalJSON(input json.RawMessage) ([]byte, error) {
 	if err := d.Decode(&v); err != nil {
 		return nil, ErrInvalid
 	}
+	if !portableJSON(v, 0) {
+		return nil, ErrInvalid
+	}
 	out, err := json.Marshal(v)
 	if err != nil {
 		return nil, ErrInvalid
 	}
 	return out, nil
+}
+
+// Validate the value we will store after decoding and normalizing its keys.
+// Both engines accept this nesting depth, UTF-8 strings without U+0000 and
+// numbers representable by PostgreSQL jsonb's numeric type.
+func portableJSON(value any, depth int) bool {
+	switch v := value.(type) {
+	case string:
+		return !strings.ContainsRune(v, 0)
+	case json.Number:
+		return portableNumber(string(v))
+	case []any:
+		if depth >= 64 {
+			return false
+		}
+		for _, child := range v {
+			if !portableJSON(child, depth+1) {
+				return false
+			}
+		}
+	case map[string]any:
+		if depth >= 64 {
+			return false
+		}
+		for k, child := range v {
+			if strings.ContainsRune(k, 0) || !portableJSON(child, depth+1) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Count digits around the adjusted decimal point without expanding the
+// exponent or rounding through a floating-point representation.
+func portableNumber(number string) bool {
+	mantissa := strings.TrimPrefix(number, "-")
+	var exponent int64
+	if i := strings.IndexAny(mantissa, "eE"); i >= 0 {
+		var err error
+		exponent, err = strconv.ParseInt(mantissa[i+1:], 10, 32)
+		if err != nil {
+			return false
+		}
+		mantissa = mantissa[:i]
+	}
+	integer, fraction, _ := strings.Cut(mantissa, ".")
+	left := int64(len(strings.TrimLeft(integer, "0")))
+	if left == 0 {
+		left = -int64(len(fraction) - len(strings.TrimLeft(fraction, "0")))
+	}
+	return left+exponent <= 131072 && int64(len(fraction))-exponent <= 16383
 }
 
 func policyOK(p RetryPolicy) bool {

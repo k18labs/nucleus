@@ -88,11 +88,12 @@ type Repository interface {
 type repository struct {
 	db           *dbx.DB
 	projectLimit int
+	clock        func() time.Time
 }
 
 func NewRepository(db *dbx.DB, projectLimit int) (Repository, error) {
 	if db == nil || projectLimit < 1 || projectLimit > 2147483647 {
 		return nil, ErrInvalid
 	}
-	return &repository{db: db, projectLimit: projectLimit}, nil
+	return &repository{db: db, projectLimit: projectLimit, clock: time.Now}, nil
 }

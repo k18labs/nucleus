@@ -29,3 +29,17 @@ The rollback tests force an AFTER INSERT failure, supply invalid audit metadata,
 `internal/queues/types.go` defines the contract. `repository.go` owns tenant operations and transactional audit. `claim.go` and `lease.go` are additional files separating claim selection from attempt completion and recovery. `sqlite.go` and `postgres.go` isolate engine-specific locking. `repository_contract_test.go` runs the cases against both engines.
 
 Reviewed project and queue predicates, read-committed capacity checks, expired-token handling, cancellation precedence, row/attempt atomicity and error redaction. The service still owns authorization, handler registration, and configuration-based payload bounds. The worker runtime owns polling, time synchronization and recovery scheduling. No throughput measurements were taken for this repository task.
+
+## Review fix round 1
+
+A worker can block on SQLite's writer lock or PostgreSQL's job row after supplying its operation time. Renewal, success, failure, cancellation acknowledgement and expiry recovery now lock the job with its current token, read its stored deadline, and sample the repository clock while holding the lock. The production clock is `time.Now`. Paired tests inject a clock that crosses the deadline before releasing the lock. Recovery requires that the same token has actually expired, even if the caller supplied a future time.
+
+Queue payloads and completion results are UTF-8 JSON values with at most 64 levels of nested arrays or objects. Decoded keys and strings must contain no U+0000. Numeric validation allows up to 131,072 digits left of the decimal point and 16,383 digits right of it after applying the exponent. It checks these limits with integer arithmetic on the number's textual representation. The tests cover both limits, oversized exponents, NULs in keys and values, and a valid literal backslash followed by `u0000`. PostgreSQL documents the underlying storage limits in its [JSON](https://www.postgresql.org/docs/16/datatype-json.html) and [numeric](https://www.postgresql.org/docs/16/datatype-numeric.html) type references.
+
+The project-capacity test now checks the upper bound immediately after concurrent claims, fills any free slots sequentially, then requires the third claim to return empty. This accounts for workers that skip a currently locked project.
+
+- Before the fix, `go test -count=1 -run 'TestLeaseExpiresWhileWaitingForWriter|TestPortableQueueJSON' ./internal/queues` failed. Each engine allowed renewal and completion after the lock wait. SQLite also accepted the invalid JSON values.
+- After the fix, `go test -count=3 -run 'TestLeaseExpiresWhileWaitingForWriter|TestPortableQueueJSON|TestConcurrentProjectCapacityAcrossQueues' ./internal/queues` passed all three repetitions in 11.845s.
+- `go test -race -count=1 ./internal/queues ./internal/persistence/sqlite ./internal/persistence/postgres` passed in 16.803s, 14.517s, and 17.425s respectively. All PostgreSQL runs required the live 16.16 fixture. `go vet ./internal/queues` passed.
+
+The schema, handler interface and project concurrency settings remain as described in the original handoff. The clock check above supersedes the original deadline-check behavior.

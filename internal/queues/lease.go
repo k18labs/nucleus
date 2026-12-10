@@ -24,6 +24,36 @@ const ownedLease = "project_id=? AND queue_id=? AND id=? AND state='leased' AND 
 
 func leaseArgs(l Lease) []any { return []any{l.Job.ProjectID, l.Job.QueueID, l.Job.ID, l.Token} }
 
+type heldLease struct {
+	attempts, maximum int
+	cancelRequested   bool
+	observed          time.Time
+}
+
+// The caller owns the transaction until it commits the mutation. Sample time
+// only after acquiring the SQLite writer lock or the PostgreSQL job row lock.
+func (r *repository) lockLease(ctx context.Context, tx *dbx.Tx, l Lease, expired bool) (heldLease, error) {
+	var held heldLease
+	until := dbx.Timestamp{Layout: timeLayout}
+	err := tx.QueryRowContext(ctx, "SELECT attempts,max_attempts,cancel_requested_at IS NOT NULL,lease_until FROM jobs WHERE "+ownedLease+jobLock(tx.Dialect()), leaseArgs(l)...).Scan(&held.attempts, &held.maximum, &held.cancelRequested, &until)
+	if errors.Is(err, sql.ErrNoRows) {
+		return held, ErrConflict
+	}
+	if err != nil {
+		return held, databaseError(ctx, err)
+	}
+	deadline, err := time.Parse(timeLayout, until.String)
+	if err != nil {
+		return held, ErrPersistence
+	}
+	held.observed = r.clock().UTC().Truncate(time.Microsecond)
+	isExpired := !held.observed.Before(deadline)
+	if isExpired != expired {
+		return held, ErrConflict
+	}
+	return held, nil
+}
+
 func (r *repository) RenewLease(ctx context.Context, w WorkerScope, l Lease, now, until time.Time) (bool, error) {
 	if err := checkLease(w, l, now); err != nil {
 		return false, err
@@ -33,15 +63,27 @@ func (r *repository) RenewLease(ctx context.Context, w WorkerScope, l Lease, now
 	}
 	// Keep a cancellation request's deadline bounded even if a worker repeatedly
 	// checks it while waiting for the handler to return.
-	args := append([]any{stamp(until), stamp(until), stamp(now)}, leaseArgs(l)...)
-	var stop bool
-	err := r.db.QueryRowContext(ctx, `UPDATE jobs SET lease_until=CASE
- WHEN cancel_requested_at IS NULL AND lease_until<? THEN ? ELSE lease_until END, updated_at=?
- WHERE `+ownedLease+" AND lease_until>? RETURNING cancel_requested_at IS NOT NULL", append(args, stamp(now))...).Scan(&stop)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, ErrConflict
+	tx, err := r.beginWrite(ctx)
+	if err != nil {
+		return false, err
 	}
-	return stop, databaseError(ctx, err)
+	defer tx.Rollback()
+	held, err := r.lockLease(ctx, tx, l, false)
+	if err != nil {
+		return false, err
+	}
+	if held.cancelRequested {
+		return true, nil
+	}
+	if !held.observed.Before(until.Truncate(time.Microsecond)) {
+		return false, ErrInvalid
+	}
+	args := append([]any{stamp(until), stamp(until), stamp(held.observed)}, leaseArgs(l)...)
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET lease_until=CASE
+ WHEN lease_until<? THEN ? ELSE lease_until END, updated_at=? WHERE `+ownedLease, args...); err != nil {
+		return false, databaseError(ctx, err)
+	}
+	return false, databaseError(ctx, tx.Commit())
 }
 
 type resolution struct {
@@ -95,36 +137,25 @@ func (r *repository) finish(ctx context.Context, l Lease, now time.Time, change 
 		return err
 	}
 	defer tx.Rollback()
-	deadline := " AND lease_until>?"
-	if change.kind == "expired" {
-		deadline = " AND lease_until<=?"
-	}
-	predicate := ownedLease + deadline
-	args := append(leaseArgs(l), stamp(now))
-	var attempts, maximum int
-	var cancel bool
-	err = tx.QueryRowContext(ctx, "SELECT attempts,max_attempts,cancel_requested_at IS NOT NULL FROM jobs WHERE "+predicate+jobLock(tx.Dialect()), args...).Scan(&attempts, &maximum, &cancel)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrConflict
-	}
+	held, err := r.lockLease(ctx, tx, l, change.kind == "expired")
 	if err != nil {
-		return databaseError(ctx, err)
+		return err
 	}
 
 	outcome := change.kind
 	var next State
 	var available any
 	switch {
-	case cancel && (change.kind == "expired" || change.kind == "cancelled"):
+	case held.cancelRequested && (change.kind == "expired" || change.kind == "cancelled"):
 		next = Cancelled
 		outcome = "cancelled"
-	case cancel || change.kind == "cancelled":
+	case held.cancelRequested || change.kind == "cancelled":
 		return ErrConflict
 	case change.kind == "succeeded":
 		next = Succeeded
 	case change.kind == "failed":
 		next = Failed
-	case attempts >= maximum:
+	case held.attempts >= held.maximum:
 		next = DeadLetter
 		if change.kind == "retry" {
 			outcome = "failed"
@@ -134,11 +165,11 @@ func (r *repository) finish(ctx context.Context, l Lease, now time.Time, change 
 			return ErrInvalid
 		}
 		next = Pending
-		available = stamp(*change.retryAt)
+		available = max(stamp(*change.retryAt), stamp(held.observed))
 	}
-	fields := []any{string(next), available, change.result, stamp(now)}
+	fields := []any{string(next), available, change.result, stamp(held.observed)}
 	res, err := tx.ExecContext(ctx, `UPDATE jobs SET state=?,available_at=COALESCE(?,available_at),result_json=?,updated_at=?,
- lease_token=NULL,lease_until=NULL,cancel_requested_at=NULL WHERE `+predicate, append(fields, args...)...)
+ lease_token=NULL,lease_until=NULL,cancel_requested_at=NULL WHERE `+ownedLease, append(fields, leaseArgs(l)...)...)
 	if err != nil {
 		return databaseError(ctx, err)
 	}
@@ -147,7 +178,7 @@ func (r *repository) finish(ctx context.Context, l Lease, now time.Time, change 
 		return ErrConflict
 	}
 	res, err = tx.ExecContext(ctx, `UPDATE job_attempts SET ended_at=?,outcome=?
- WHERE project_id=? AND job_id=? AND attempt=? AND ended_at IS NULL`, stamp(now), outcome, l.Job.ProjectID, l.Job.ID, attempts)
+ WHERE project_id=? AND job_id=? AND attempt=? AND ended_at IS NULL`, stamp(held.observed), outcome, l.Job.ProjectID, l.Job.ID, held.attempts)
 	if err != nil {
 		return databaseError(ctx, err)
 	}

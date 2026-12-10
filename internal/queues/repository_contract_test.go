@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,13 +18,15 @@ import (
 )
 
 type fixture struct {
-	t   *testing.T
-	db  *dbx.DB
-	r   Repository
-	s   identity.ProjectScope
-	q   Queue
-	w   WorkerScope
-	now time.Time
+	t     *testing.T
+	pool  *sql.DB
+	clock atomic.Int64
+	db    *dbx.DB
+	r     Repository
+	s     identity.ProjectScope
+	q     Queue
+	w     WorkerScope
+	now   time.Time
 }
 
 func event(action string) audit.Metadata {
@@ -37,7 +40,9 @@ func contract(t *testing.T, run func(*fixture)) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f := &fixture{t: t, db: db, r: r, w: newWorkerScope(), now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+		f := &fixture{t: t, pool: pool, db: db, r: r, w: newWorkerScope(), now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+		f.clock.Store(f.now.UnixMicro())
+		r.(*repository).clock = func() time.Time { return time.UnixMicro(f.clock.Load()).UTC() }
 		f.s = f.project()
 		f.q = f.queue(f.s, "work", 1)
 		run(f)
@@ -77,6 +82,7 @@ func (f *fixture) addJob(s identity.ProjectScope, q Queue) Job {
 
 func (f *fixture) claim(now time.Time) Lease {
 	f.t.Helper()
+	f.clock.Store(now.UnixMicro())
 	l, ok, err := f.r.Claim(f.t.Context(), f.w, []string{"work"}, now, time.Minute)
 	if err != nil || !ok {
 		f.t.Fatalf("claim: ok=%t err=%v", ok, err)
@@ -209,6 +215,7 @@ func TestQueueCancellationAndCrash(t *testing.T) {
 				f.t.Fatalf("completion after request: %v", err)
 			}
 			if crash {
+				f.clock.Store(l.Until.UnixMicro())
 				expired, err := f.r.ListExpired(ctx, f.w, l.Until, 2)
 				if err != nil || len(expired) != 1 || expired[0].Token != l.Token {
 					f.t.Fatalf("expired: %d %v", len(expired), err)
@@ -243,6 +250,7 @@ func TestQueueFencingRetriesAndDeadLetters(t *testing.T) {
 		ctx := f.t.Context()
 		j := f.addJob(f.s, f.q)
 		old := f.claim(f.now)
+		f.clock.Store(old.Until.UnixMicro())
 		if err := f.r.Complete(ctx, f.w, old, nil, old.Until); !errors.Is(err, ErrConflict) {
 			f.t.Fatalf("expired completion: %v", err)
 		}
@@ -314,6 +322,10 @@ func TestLeaseRenewalAndExpiryUsesStoredDeadline(t *testing.T) {
 		if err := f.r.AcknowledgeCancellation(ctx, f.w, first, first.Until); !errors.Is(err, ErrConflict) {
 			f.t.Fatalf("unrequested cancel: %v", err)
 		}
+		if err := f.r.RecoverExpired(ctx, f.w, first, extended, extended); !errors.Is(err, ErrConflict) {
+			f.t.Fatalf("caller time alone authorized early recovery: %v", err)
+		}
+		f.clock.Store(extended.UnixMicro())
 		if err := f.r.RecoverExpired(ctx, f.w, first, extended, extended); err != nil {
 			f.t.Fatal(err)
 		}
@@ -321,6 +333,7 @@ func TestLeaseRenewalAndExpiryUsesStoredDeadline(t *testing.T) {
 		if _, err := f.r.RenewLease(ctx, f.w, first, extended, second.Until); !errors.Is(err, ErrConflict) {
 			f.t.Fatalf("stale renewal: %v", err)
 		}
+		f.clock.Store(second.Until.UnixMicro())
 		if err := f.r.RecoverExpired(ctx, f.w, second, second.Until, second.Until); err != nil {
 			f.t.Fatal(err)
 		}
@@ -416,8 +429,19 @@ func TestConcurrentProjectCapacityAcrossQueues(t *testing.T) {
 		if err := f.db.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE project_id=? AND state='leased'", f.s.ProjectID()).Scan(&active); err != nil {
 			f.t.Fatal(err)
 		}
-		if len(queues) != 2 || active != 2 {
-			f.t.Fatalf("distinct queues = %d, active leases = %d, want project cap 2", len(queues), active)
+		if active != len(queues) || active > 2 {
+			f.t.Fatalf("distinct queues = %d, active leases = %d, project cap 2", len(queues), active)
+		}
+		for active < 2 {
+			l := f.claim(f.now)
+			if queues[l.Job.QueueID] {
+				f.t.Fatal("sequential claim exceeded queue limit")
+			}
+			queues[l.Job.QueueID] = true
+			active++
+		}
+		if _, ok, err := f.r.Claim(ctx, f.w, []string{"work"}, f.now, time.Minute); ok || err != nil {
+			f.t.Fatalf("third slot: ok=%t err=%v", ok, err)
 		}
 	})
 }
