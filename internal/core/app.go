@@ -36,6 +36,7 @@ import (
 	"github.com/k18labs/nucleus/internal/realtime"
 	"github.com/k18labs/nucleus/internal/storage"
 	"github.com/k18labs/nucleus/internal/storage/local"
+	s3storage "github.com/k18labs/nucleus/internal/storage/s3"
 	"google.golang.org/grpc"
 )
 
@@ -160,15 +161,11 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	if cfg.Limits.RequestBytes <= 0 {
 		return nil, fmt.Errorf("request byte limit must be positive")
 	}
-	switch cfg.Storage.Driver {
-	case config.StorageS3:
-		return nil, errors.New("start nucleus: S3 object storage is unavailable in this build. Set storage.driver to local")
-	case config.StorageLocal:
-	default:
+	if cfg.Storage.Driver != config.StorageLocal && cfg.Storage.Driver != config.StorageS3 {
 		return nil, errors.New("start nucleus: storage.driver must be local or s3")
 	}
 	if cfg.Database.Driver == config.DatabasePostgres && cfg.Database.MaxOpenConns < 2 {
-		return nil, fmt.Errorf("start nucleus: database.max_open_conns must be at least 2 with PostgreSQL and local storage")
+		return nil, fmt.Errorf("start nucleus: database.max_open_conns must be at least 2 with PostgreSQL serving")
 	}
 	publicOrigin, err := cfg.Server.PublicOrigin()
 	if err != nil {
@@ -232,21 +229,44 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		}
 	}
 
-	if strings.TrimSpace(cfg.Storage.Path) == "" {
-		return nil, fmt.Errorf("storage path must not be blank")
-	}
-	root, err := filepath.Abs(cfg.Storage.Path)
-	if err != nil {
-		return nil, err
-	}
-	blobs, err := local.New(root)
-	if err != nil {
-		return nil, err
-	}
-	storageLock, err := AcquireStorageLock(root)
-	if err != nil {
-		_ = blobs.Close()
-		return nil, err
+	var blobs storage.BlobStore
+	var storageLock *StorageLock
+	switch cfg.Storage.Driver {
+	case config.StorageLocal:
+		if strings.TrimSpace(cfg.Storage.Path) == "" {
+			return nil, fmt.Errorf("storage path must not be blank")
+		}
+		root, err := filepath.Abs(cfg.Storage.Path)
+		if err != nil {
+			return nil, err
+		}
+		blobs, err = local.New(root)
+		if err != nil {
+			return nil, err
+		}
+		storageLock, err = AcquireStorageLock(root)
+		if err != nil {
+			_ = blobs.Close()
+			return nil, err
+		}
+		if pgLock != nil {
+			rootID, err := local.EnsureRootIdentity(root)
+			if err != nil {
+				_ = blobs.Close()
+				_ = storageLock.Close()
+				return nil, fmt.Errorf("read local storage root identity: %w", err)
+			}
+			if err := bindPostgresLocalStorage(ctx, db.pool, rootID); err != nil {
+				_ = blobs.Close()
+				_ = storageLock.Close()
+				return nil, err
+			}
+		}
+	case config.StorageS3:
+		blobs, err = s3storage.New(ctx, cfg.Storage.S3Config(cfg.Limits.StorageMaxObjectBytes, cfg.Limits.StorageReservationTTL), nil)
+		if err != nil {
+			return nil, err
+		}
 	}
 	cleanupBlobs := true
 	defer func() {
@@ -255,16 +275,8 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 			_ = storageLock.Close()
 		}
 	}()
-	if pgLock != nil {
-		rootID, err := local.EnsureRootIdentity(root)
-		if err != nil {
-			return nil, fmt.Errorf("read local storage root identity: %w", err)
-		}
-		if err := bindPostgresLocalStorage(ctx, db.pool, rootID); err != nil {
-			return nil, err
-		}
-	}
-	// With exclusive ownership of the local root, every old upload is abandoned.
+	// Startup owns the database lifecycle lock before listeners are opened, so
+	// every prior process has stopped writing and old upload stages are abandoned.
 	if _, err = blobs.Reconcile(ctx, nil); err != nil {
 		return nil, fmt.Errorf("recover storage staging: %w", err)
 	}
@@ -284,6 +296,13 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	catalog := projects.NewSQLiteRepository(repositoryDB)
 	if err := recoverUploads(ctx, catalog, files); err != nil {
 		return nil, fmt.Errorf("recover storage uploads: %w", err)
+	}
+	if cleaner, ok := blobs.(interface {
+		ReconcileQuiescent(context.Context) (storage.RecoveryReport, error)
+	}); ok {
+		if _, err := cleaner.ReconcileQuiescent(ctx); err != nil {
+			return nil, fmt.Errorf("remove abandoned S3 staging: %w", err)
+		}
 	}
 	passwords, err := auth.NewDefaultPasswordManager(2)
 	if err != nil {
@@ -401,7 +420,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		context.AfterFunc(pgLock.ctx, func() {
 			if err := context.Cause(pgLock.ctx); errors.Is(err, errPostgresLocalLockLost) {
 				app.ready.Store(false)
-				logger.Error("local storage ownership lost", "error", err)
+				logger.Error("database instance ownership lost", "error", err)
 				_ = app.Close()
 			}
 		})

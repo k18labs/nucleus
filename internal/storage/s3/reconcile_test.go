@@ -244,3 +244,37 @@ func TestReconcileReportsPartialCleanupAndCanRetry(t *testing.T) {
 		t.Fatalf("retry cleanup = %+v, %v", second, err)
 	}
 }
+
+func TestReconcileQuiescentRemovesRecentAbandonedStages(t *testing.T) {
+	now := time.Now()
+	key := testConfig().Prefix + "/projects/project-a/staging/" + uuid.NewString() + "/" + uuid.NewString()
+	remaining := []types.Object{{Key: aws.String(key), LastModified: aws.Time(now.Add(-time.Minute))}}
+	fake := reconcileS3{
+		objects: func(_ context.Context, input *awss3.ListObjectsV2Input) (*awss3.ListObjectsV2Output, error) {
+			if aws.ToString(input.Delimiter) == "/" {
+				return &awss3.ListObjectsV2Output{CommonPrefixes: []types.CommonPrefix{{Prefix: aws.String(testConfig().Prefix + "/projects/project-a/")}}}, nil
+			}
+			return &awss3.ListObjectsV2Output{Contents: append([]types.Object(nil), remaining...)}, nil
+		},
+		multipart: func(context.Context, *awss3.ListMultipartUploadsInput) (*awss3.ListMultipartUploadsOutput, error) {
+			return &awss3.ListMultipartUploadsOutput{}, nil
+		},
+		remove: func(_ context.Context, input *awss3.DeleteObjectInput) (*awss3.DeleteObjectOutput, error) {
+			if aws.ToString(input.Key) != key {
+				t.Fatalf("deleted unexpected stage %q", aws.ToString(input.Key))
+			}
+			remaining = nil
+			return nil, nil
+		},
+	}
+	a := newReconcileTest(t, fake)
+	a.now = func() time.Time { return now }
+	ordinary, err := a.Reconcile(t.Context(), nil)
+	if err != nil || ordinary.Removed != 0 || ordinary.Preserved != 1 || len(remaining) != 1 {
+		t.Fatalf("ordinary Reconcile = %+v, %v; remaining %d", ordinary, err, len(remaining))
+	}
+	quiescent, err := a.ReconcileQuiescent(t.Context())
+	if err != nil || quiescent.Removed != 1 || len(remaining) != 0 {
+		t.Fatalf("ReconcileQuiescent = %+v, %v; remaining %d", quiescent, err, len(remaining))
+	}
+}

@@ -131,7 +131,7 @@ func lockPostgresLocalStorage(ctx context.Context, pool *sql.DB) (*postgresLocal
 	}
 	if !locked {
 		_ = conn.Close()
-		return nil, errors.New("PostgreSQL application schema is already in use by a nucleus server with local storage")
+		return nil, errors.New("PostgreSQL application schema is already in use by a nucleus server")
 	}
 	ownershipCtx, cancelOwnership := context.WithCancelCause(context.Background())
 	lock := &postgresLocalLock{conn: conn, namespace: namespace, ctx: ownershipCtx, cancel: cancelOwnership, done: make(chan struct{})}

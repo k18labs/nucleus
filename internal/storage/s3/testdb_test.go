@@ -42,7 +42,7 @@ func TestRustFSFixtureHealth(t *testing.T) {
 	}
 }
 
-func rustFSFixtureEndpoint(t *testing.T) *url.URL {
+func rustFSFixtureEndpoint(t testing.TB) *url.URL {
 	t.Helper()
 	endpoint := os.Getenv("S3_TEST_ENDPOINT")
 	if endpoint == "" {
@@ -71,7 +71,7 @@ func (c *lostStageReply) PutObject(ctx context.Context, input *awss3.PutObjectIn
 	return nil, errors.New("simulated lost reply from the RustFS stage")
 }
 
-func newRustFSFixture(t *testing.T) (*Adapter, *awss3.Client) {
+func newRustFSFixture(t testing.TB) (*Adapter, *awss3.Client) {
 	t.Helper()
 	endpoint := rustFSFixtureEndpoint(t)
 	access, secret := os.Getenv("S3_TEST_ACCESS_KEY"), os.Getenv("S3_TEST_SECRET_KEY")

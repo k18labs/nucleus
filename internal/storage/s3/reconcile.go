@@ -25,6 +25,18 @@ var errS3Reconcile = errors.New("S3 staging reconciliation failed")
 // entries are retained for the full reservation lifetime plus request and
 // clock-skew allowances, which protects stages created after a snapshot.
 func (a *Adapter) Reconcile(ctx context.Context, live map[storage.UploadKey]struct{}) (report storage.RecoveryReport, err error) {
+	cutoff := a.now().Add(-a.cfg.UploadReservationTTL - a.cfg.RequestTimeout - reconcileClockAllowance)
+	return a.reconcile(ctx, live, cutoff)
+}
+
+// ReconcileQuiescent removes every dated staging object and multipart upload
+// absent from the empty live set. Call only under exclusive database lifecycle
+// ownership after startup has released all interrupted reservations.
+func (a *Adapter) ReconcileQuiescent(ctx context.Context) (storage.RecoveryReport, error) {
+	return a.reconcile(ctx, nil, time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC))
+}
+
+func (a *Adapter) reconcile(ctx context.Context, live map[storage.UploadKey]struct{}, cutoff time.Time) (report storage.RecoveryReport, err error) {
 	if ctx == nil {
 		return report, storage.ErrInvalid
 	}
@@ -41,7 +53,6 @@ func (a *Adapter) Reconcile(ctx context.Context, live map[storage.UploadKey]stru
 	}
 	ctx, release := requestContext(ctx, a.shutdown)
 	defer release()
-	cutoff := a.now().Add(-a.cfg.UploadReservationTTL - a.cfg.RequestTimeout - reconcileClockAllowance)
 	if err := a.reconcileStagedObjects(ctx, live, cutoff, &report); err != nil {
 		return report, safeReconcileError(err)
 	}

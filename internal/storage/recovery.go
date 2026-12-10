@@ -2,12 +2,15 @@ package storage
 
 import (
 	"context"
+	"errors"
 
 	"github.com/k18labs/nucleus/internal/identity"
 )
 
-// RecoverProjectUploads runs at startup under exclusive database and blob
-// locks. Remove bytes first so an interrupted recovery can retry safely.
+// RecoverProjectUploads claims each abandoned reservation before removing its
+// bytes. If completion wins the database race, the completed blob is preserved.
+// A crash after release but before removal is safe because released uploads are
+// included in the next recovery scan.
 func (s *Service) RecoverProjectUploads(ctx context.Context, scope identity.ProjectScope) error {
 	if !scope.Valid() || scope.Principal().Type() != identity.PrincipalService {
 		return ErrDenied
@@ -19,17 +22,23 @@ func (s *Service) RecoverProjectUploads(ctx context.Context, scope identity.Proj
 			return err
 		}
 		for _, u := range items {
-			if !u.hasReadyBlob {
-				if err = s.blobs.Remove(ctx, BlobKey{ProjectID: scope.ProjectID(), ID: u.ID}); err != nil {
-					return err
-				}
-			}
 			m, err := metadata(ctx, "upload.recover", "upload")
 			if err != nil {
 				return err
 			}
 			if _, err = s.repo.ReleaseUpload(ctx, scope, u.BucketID, u.ID, s.now(), m); err != nil {
+				if errors.Is(err, ErrConflict) {
+					// Completion changed the reservation to completed after this
+					// scan. Never remove bytes based on the stale snapshot.
+					after = u.ID
+					continue
+				}
 				return err
+			}
+			if !u.hasReadyBlob {
+				if err = s.blobs.Remove(ctx, BlobKey{ProjectID: scope.ProjectID(), ID: u.ID}); err != nil {
+					return err
+				}
 			}
 			after = u.ID
 		}

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted for v0.7 development. The configuration and client constructor are available. Serving requests with the S3 backend requires the remaining storage operations and runtime wiring. Local storage remains the standalone default.
+Accepted for v0.7. Local and S3-compatible object adapters implement the shared BlobStore contract. Local storage remains the standalone default. Runtime recovery still holds the database instance lock for the server lifetime; multi-replica operation is outside this milestone.
 
 ## Decision
 
@@ -20,7 +20,7 @@ The part size defaults to 8 MiB and supports 5–64 MiB. Transfer concurrency is
 
 Provision the bucket and its private access controls outside nucleus. On AWS, enable Block Public Access and use bucket-owner-enforced object ownership. Use a dedicated bucket where multipart upload names from other workloads must remain private. [S3 Block Public Access](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html), [S3 Object Ownership](https://docs.aws.amazon.com/AmazonS3/latest/userguide/about-object-ownership.html).
 
-| Planned operation | Permission | Scope |
+| Operation | Permission | Scope |
 | --- | --- | --- |
 | Upload stage, including multipart creation, part upload and completion | `s3:PutObject` | Staging object keys below the installation prefix |
 | Inspect stage and committed objects, read committed content, copy the stage as a publication source | `s3:GetObject` | Only the installation's staging and committed object keys |
