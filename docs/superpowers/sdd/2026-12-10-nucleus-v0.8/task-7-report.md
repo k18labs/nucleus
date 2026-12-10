@@ -117,3 +117,9 @@ ok github.com/k18labs/nucleus/internal/queues 6.704s
 ```
 
 Across three samples, median SQLite claim p95 was 1.505 ms at 995.5 claim/complete cycles per second. PostgreSQL claim p95 was 5.456 ms at 120.5 cycles per second. The [performance report](../../../performance/v0.8-queues.md) contains the raw samples and separate historical measurements.
+
+## Final review
+
+The whole-change review of `6da8027..711c200` found seven Important and four Minor issues. The consolidated fix at `84d45c6` addressed all eleven, and the scoped re-review verified every finding as addressed with no new Critical or Important breakage. Full normal/race PostgreSQL CI conformance, negative controls, vet, formatting, and diff checks are recorded above.
+
+The reviewer noted one new Minor behavior: PostgreSQL retry availability is compared using each worker's local clock, so a host clock behind the database can delay a zero-jitter retry until local time catches up. This cannot cause an early lease takeover or stale transition, but it can increase retry latency. The ledger records this for resolution before the first trusted PostgreSQL handler ships. A Repository implementation that indefinitely ignores context cancellation can also leave its worker loop blocked after its handler has been cancelled; the production SQLite/PostgreSQL adapters use deadline-bound contexts and are expected to honor them.

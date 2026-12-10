@@ -56,7 +56,12 @@
 
 ## Whole-change review follow-up
 
-- The independent review of `6da8027..711c200` reported seven Important findings and four Minor findings. One consolidated implementation wave addressed all eleven. The fix report and verification commands are in [Task 7](task-7-report.md). Scoped independent re-review is pending.
+- The independent review of `6da8027..711c200` reported seven Important findings and four Minor findings. One consolidated implementation wave addressed all eleven. The fix report and verification commands are in [Task 7](task-7-report.md).
 - Queue registration, enqueue, cancellation, schedule management and scheduler materialization now record the project service identity through additive migration 23. The historical NULL-actor note in Task 2 describes the earlier implementation.
 - The deferred Task 4 recovery pagination regression now covers 301 expired leases with a poll budget of 300.
 - Before shipping the first supported handler, define a stable job or business idempotency identifier available across repeated invocations, document its scope, and test deduplication with a real handler. The v0.8 handler signature remains the one specified in the approved implementation plan.
+- Fix-wave re-review: all seven Important and four Minor findings addressed; no new Critical or Important breakage (commit `84d45c6`).
+- Task 7 parked minor: a PostgreSQL worker whose host clock lags database time can claim a zero-delay retry late because pending-job eligibility still uses the worker time. No duplicate, stale mutation or lost attempt occurs; retry latency follows clock skew. Revisit database-time availability comparison before the first supported PostgreSQL handler is enabled. Cost if wrong: retry work may remain pending longer than intended while worker clocks lag.
+- Task 7 out-of-scope observation: a pathological Repository implementation that ignores context cancellation indefinitely can keep a worker claim loop blocked after the cooperative handler is cancelled. Production database adapters receive deadline-bound contexts and are expected to honor cancellation; the fix test uses a deliberately noncompliant wrapper. Cost if that assumption fails: worker capacity can remain occupied until the call returns.
+- Task 7: consolidated fix wave committed as `84d45c6`; normal and race suites, PostgreSQL 16.16 conformance, exact CI predicate and negative controls, vet, gofmt and diff checks passed.
+- Task 7: complete for v0.8 (whole-change review plus scoped re-review complete; one Minor parked).
