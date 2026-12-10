@@ -71,6 +71,7 @@ type WorkerScope struct{ trusted bool }
 func newWorkerScope() WorkerScope { return WorkerScope{trusted: true} }
 
 type Repository interface {
+	scheduleRepository
 	RegisterQueue(context.Context, identity.ProjectScope, Queue, time.Time) (Queue, error)
 	Enqueue(context.Context, identity.ProjectScope, EnqueueRequest, time.Time, audit.Metadata) (Job, error)
 	GetJob(context.Context, identity.ProjectScope, string, string) (Job, error)

@@ -187,23 +187,14 @@ func (s *Service) invoke(ctx context.Context, scope identity.ProjectScope, name 
 	if !ok {
 		return nil, false, ErrInvalid
 	}
-	// JSONB can add a space after each separator. This upper bound prevents
-	// copying a large row written under a different configuration.
-	limit := s.limits.MaxPayloadBytes
-	if len(payload)-limit > limit {
-		return nil, false, ErrInvalid
-	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, payload); err != nil {
-		return nil, false, ErrInvalid
-	}
-	if err := validateBoundedJSON(compact.Bytes(), limit); err != nil {
+	compact, err := storedPayload(payload, s.limits.MaxPayloadBytes)
+	if err != nil {
 		return nil, false, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	result, err := handler(ctx, scope, compact.Bytes())
+	result, err := handler(ctx, scope, compact)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, false, ctxErr
 	}
@@ -220,6 +211,22 @@ func (s *Service) invoke(ctx context.Context, scope identity.ProjectScope, name 
 		}
 	}
 	return bytes.Clone(result), false, nil
+}
+
+func storedPayload(payload json.RawMessage, limit int) (json.RawMessage, error) {
+	// JSONB can add a space after each separator. This upper bound prevents
+	// copying a large row written under a different configuration.
+	if len(payload)-limit > limit {
+		return nil, ErrInvalid
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, payload); err != nil {
+		return nil, ErrInvalid
+	}
+	if err := validateBoundedJSON(compact.Bytes(), limit); err != nil {
+		return nil, err
+	}
+	return compact.Bytes(), nil
 }
 
 // validateBoundedJSON limits the submitted bytes and the compact JSON

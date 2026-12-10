@@ -37,3 +37,4 @@
 - Task 4: fix round 1 review clean (all 3 findings addressed; no new Critical/Important issues; commit `feb9cd7`).
 - Task 4: minor (deferred): no regression test exercises recovery batches above 256; final whole-change review should triage.
 - Task 4: complete (commits `dd72e3a`..`feb9cd7`).
+- Task 5: scheduler implementation and paired tests complete. PostgreSQL uses one pinned session per scheduler process for schema-scoped leadership. Task 6 must leave a pool slot for the workers and handle loss of the elected session. Independent review pending.
