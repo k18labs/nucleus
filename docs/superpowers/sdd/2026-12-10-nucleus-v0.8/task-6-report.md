@@ -25,3 +25,8 @@ ok      github.com/k18labs/nucleus/cmd/nucleus      1.786s
 go vet ./cmd/nucleus ./internal/config ./internal/core ./internal/queues
 (exit 0, no output)
 ```
+
+## Worker observations for follow-up
+
+- The Task 4 renewal test drives the worker with the wall clock while the fixture repository clock stays fixed. Use a shared advancing clock and prove that the job survives its initial lease deadline.
+- The claim path computes its lease deadline before acquiring the write transaction. Investigate whether a delayed SQLite writer can receive an already expired lease, and check PostgreSQL for the same timing condition. This requires a contention regression before declaring a defect.
