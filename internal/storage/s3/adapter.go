@@ -11,10 +11,13 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go/logging"
+	"github.com/aws/smithy-go/middleware"
 )
 
 // S3API is the client used by the transfer manager and staging cleanup.
@@ -56,10 +59,21 @@ func New(ctx context.Context, cfg Config, client S3API) (*Adapter, error) {
 
 	loadCtx, stop := context.WithTimeout(ctx, cfg.RequestTimeout)
 	defer stop()
+	// Keep the SDK's credential endpoint and trust configuration semantics.
+	// The buildable transport also lets the SDK apply its AWS_CA_BUNDLE settings.
+	credentialHTTP := awshttp.NewBuildableClient().WithTimeout(cfg.RequestTimeout).
+		WithTransportOptions(func(transport *http.Transport) {
+			transport.DisableKeepAlives = true
+		})
 	sdkConfig, err := awsconfig.LoadDefaultConfig(loadCtx,
 		awsconfig.WithRegion(cfg.Region),
 		awsconfig.WithLogger(logging.Nop{}),
 		awsconfig.WithClientLogMode(0),
+		awsconfig.WithHTTPClient(credentialHTTP),
+		awsconfig.WithEndpointCredentialOptions(func(options *endpointcreds.Options) {
+			options.HTTPClient = credentialHTTP
+		}),
+		awsconfig.WithAPIOptions([]func(*middleware.Stack) error{boundCredentialRequests(shutdown, cfg.RequestTimeout)}),
 	)
 	if err != nil {
 		cancel()
@@ -91,11 +105,15 @@ func New(ctx context.Context, cfg Config, client S3API) (*Adapter, error) {
 		httpClient.loopback = endpoint.Host
 	}
 	adapter.http = clientHTTP
-	sdkConfig.HTTPClient = httpClient
-	if sdkConfig.Credentials != nil {
-		sdkConfig.Credentials = redactedCredentials{CredentialsProvider: sdkConfig.Credentials, shutdown: shutdown}
+	serviceConfig := sdkConfig.Copy()
+	serviceConfig.HTTPClient = httpClient
+	// Credential responses are decoded inside their operation. Object
+	// responses instead retain their deadline and cancellation until closed.
+	serviceConfig.APIOptions = nil
+	if serviceConfig.Credentials != nil {
+		serviceConfig.Credentials = redactedCredentials{CredentialsProvider: serviceConfig.Credentials, shutdown: shutdown}
 	}
-	adapter.client = awss3.NewFromConfig(sdkConfig, func(options *awss3.Options) {
+	adapter.client = awss3.NewFromConfig(serviceConfig, func(options *awss3.Options) {
 		// AWS endpoint environment variables and profiles do not override the
 		// configured endpoint boundary. The default uses AWS endpoint rules.
 		options.BaseEndpoint = nil
@@ -105,6 +123,24 @@ func New(ctx context.Context, cfg Config, client S3API) (*Adapter, error) {
 		options.UsePathStyle = cfg.PathStyle
 	})
 	return adapter, nil
+}
+
+func boundCredentialRequests(shutdown context.Context, timeout time.Duration) func(*middleware.Stack) error {
+	return func(stack *middleware.Stack) error {
+		return stack.Initialize.Add(middleware.InitializeMiddlewareFunc("NucleusCredentialDeadline",
+			func(ctx context.Context, input middleware.InitializeInput, next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
+				if shutdown.Err() != nil {
+					return middleware.InitializeOutput{}, middleware.Metadata{}, os.ErrClosed
+				}
+				// The SDK cache may detach a shared refresh from the waiter.
+				// Attach the adapter lifetime at the credential service itself.
+				ctx, release := requestContext(ctx, shutdown)
+				defer release()
+				ctx, cancel := context.WithTimeout(ctx, timeout)
+				defer cancel()
+				return next.HandleInitialize(ctx, input)
+			}), middleware.Before)
+	}
 }
 
 // Close cancels requests and releases idle connections owned by the adapter.

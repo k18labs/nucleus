@@ -25,6 +25,7 @@ func isolateAWS(t *testing.T) {
 		"AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3",
 		"AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "AWS_USE_FIPS_ENDPOINT", "AWS_USE_DUALSTACK_ENDPOINT",
 		"AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_WEB_IDENTITY_TOKEN_FILE",
+		"AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
 		"AWS_CA_BUNDLE", "AWS_MAX_ATTEMPTS", "AWS_RETRY_MODE", "AWS_DEFAULTS_MODE",
 	} {
 		t.Setenv(key, "")
@@ -221,5 +222,84 @@ func TestClientDoesNotFollowRedirectsToAnotherOrigin(t *testing.T) {
 	_, err := client.client.HeadObject(t.Context(), &awss3.HeadObjectInput{Bucket: aws.String(testConfig().Bucket), Key: aws.String("fixture-key")})
 	if err == nil || hits.Load() != 0 {
 		t.Fatalf("S3 request followed the server redirect: hits=%d err=%v", hits.Load(), err)
+	}
+}
+
+func stalledCredentialRefresh(t *testing.T, timeout time.Duration) (*Adapter, <-chan struct{}) {
+	t.Helper()
+	started, stopped := make(chan struct{}, 1), make(chan struct{}, 1)
+	release := make(chan struct{})
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+			select {
+			case stopped <- struct{}{}:
+			default:
+			}
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() {
+		close(release)
+		endpoint.Close()
+	})
+	isolateAWS(t)
+	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", endpoint.URL)
+	cfg := testConfig()
+	cfg.RequestTimeout = timeout
+	adapter, err := New(t.Context(), cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = adapter.Close() })
+	requestCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	waiter := make(chan error, 1)
+	provider := adapter.client.(*awss3.Client).Options().Credentials
+	go func() {
+		_, err := provider.Retrieve(requestCtx)
+		waiter <- err
+	}()
+	select {
+	case <-started:
+	case err := <-waiter:
+		t.Fatalf("credential request exited before contacting the fixture: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("credential endpoint never received the refresh")
+	}
+	cancel()
+	select {
+	case err := <-waiter:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("credential waiter returned %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("credential waiter did not cancel")
+	}
+	return adapter, stopped
+}
+
+func TestEndpointCredentialRefreshTimesOutAfterCallerCancels(t *testing.T) {
+	_, stopped := stalledCredentialRefresh(t, time.Second)
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the detached credential HTTP request outlived the client timeout")
+	}
+}
+
+func TestCloseCancelsDetachedEndpointCredentialRefresh(t *testing.T) {
+	adapter, stopped := stalledCredentialRefresh(t, 30*time.Second)
+	if err := adapter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the detached credential HTTP request outlived adapter close")
 	}
 }
