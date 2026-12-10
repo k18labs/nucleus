@@ -12,6 +12,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	"github.com/google/uuid"
 
@@ -135,6 +136,62 @@ func TestCommitAmbiguousOwnershipAndConflict(t *testing.T) {
 				t.Fatalf("commit error = %v, failure = %+v, copies = %d, HEADs = %d", err, failure, copies, heads)
 			}
 		})
+	}
+}
+
+func TestCommitConsumesStageAfterSuccessfulCopy(t *testing.T) {
+	deleted := 0
+	fake := blobS3{
+		copy: func(context.Context, *awss3.CopyObjectInput) (*awss3.CopyObjectOutput, error) {
+			return &awss3.CopyObjectOutput{CopyObjectResult: &types.CopyObjectResult{ETag: aws.String("etag")}}, nil
+		},
+		remove: func(_ context.Context, input *awss3.DeleteObjectInput) (*awss3.DeleteObjectOutput, error) {
+			deleted++
+			if aws.ToString(input.Bucket) != testConfig().Bucket || aws.ToString(input.Key) == "" {
+				t.Fatal("Commit did not discard its own stage")
+			}
+			return nil, nil
+		},
+	}
+	a := newBlobTest(t, fake)
+	token := stageFixture(a, "project-a")
+	key := storage.BlobKey{ProjectID: token.blob.ProjectID, ID: uuid.NewString()}
+	if err := a.Commit(t.Context(), token, key); err != nil {
+		t.Fatalf("Commit = %v", err)
+	}
+	if deleted != 1 || !token.discarded {
+		t.Fatalf("Commit cleanup count = %d, stage discarded = %v", deleted, token.discarded)
+	}
+	if err := a.Discard(t.Context(), token); err != nil || deleted != 1 {
+		t.Fatalf("repeated Discard = %v, delete count %d", err, deleted)
+	}
+}
+
+func TestCommitReportsPublishedIfStageCleanupFails(t *testing.T) {
+	const marker = "private-delete-marker"
+	deletes := 0
+	fake := blobS3{
+		copy: func(context.Context, *awss3.CopyObjectInput) (*awss3.CopyObjectOutput, error) {
+			return &awss3.CopyObjectOutput{CopyObjectResult: &types.CopyObjectResult{ETag: aws.String("etag")}}, nil
+		},
+		remove: func(context.Context, *awss3.DeleteObjectInput) (*awss3.DeleteObjectOutput, error) {
+			deletes++
+			if deletes == 1 {
+				return nil, errors.New(marker)
+			}
+			return nil, nil
+		},
+	}
+	a := newBlobTest(t, fake)
+	token := stageFixture(a, "project-a")
+	key := storage.BlobKey{ProjectID: token.blob.ProjectID, ID: uuid.NewString()}
+	err := a.Commit(t.Context(), token, key)
+	var failure *storage.CommitError
+	if !errors.As(err, &failure) || !failure.Published || strings.Contains(err.Error(), marker) || deletes != 1 {
+		t.Fatalf("Commit cleanup failure = %v, failure = %+v, deletes %d", err, failure, deletes)
+	}
+	if err := a.Discard(t.Context(), token); err != nil || deletes != 2 {
+		t.Fatalf("retry stage cleanup = %v, deletes %d", err, deletes)
 	}
 }
 
@@ -354,6 +411,13 @@ func TestRustFSConcurrentConditionalCommit(t *testing.T) {
 	}
 	if got := readBlob(t, a, final); got != bodies[winner] {
 		t.Fatal("RustFS collision changed the winning bytes")
+	}
+	stages, err := a.client.ListObjectsV2(t.Context(), &awss3.ListObjectsV2Input{
+		Bucket: aws.String(a.cfg.Bucket), Prefix: aws.String(a.cfg.Prefix + "/projects/" + first.ProjectID + "/staging/"),
+	})
+	loserStage := tokens[1-winner].(*stageToken)
+	if err != nil || len(stages.Contents) != 1 || aws.ToString(stages.Contents[0].Key) != loserStage.objectKey {
+		t.Fatal("successful Commit did not consume exactly its own staged object")
 	}
 	wrongProject := storage.BlobKey{ProjectID: "project-b", ID: final.ID}
 	if _, err := a.Open(t.Context(), wrongProject); !errors.Is(err, storage.ErrNotFound) {

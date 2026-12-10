@@ -51,6 +51,9 @@ func (a *Adapter) Commit(ctx context.Context, staged storage.StagedBlob, key sto
 	}
 	output, copyErr := a.client.CopyObject(ctx, copyInput, stageSingleAttempt)
 	if copyErr == nil && output != nil && output.CopyObjectResult != nil && aws.ToString(output.CopyObjectResult.ETag) != "" {
+		if err := a.discardTokenLocked(ctx, token); err != nil {
+			return &storage.CommitError{Published: true, Err: safeCommitError(err)}
+		}
 		return nil
 	}
 	if copyErr == nil {
@@ -110,6 +113,12 @@ func (a *Adapter) Discard(ctx context.Context, staged storage.StagedBlob) error 
 	if token.discarded {
 		return nil
 	}
+	return a.discardTokenLocked(ctx, token)
+}
+
+// discardTokenLocked is called only while holding token.mu, so Commit cannot
+// race publication against stage removal.
+func (a *Adapter) discardTokenLocked(ctx context.Context, token *stageToken) error {
 	if a.shutdown.Err() != nil {
 		return os.ErrClosed
 	}
