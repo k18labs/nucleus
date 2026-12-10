@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
@@ -27,12 +28,16 @@ var (
 )
 
 type stageToken struct {
+	mu        sync.Mutex
 	adapter   *Adapter
 	blob      storage.BlobKey
 	objectKey string
 	attempt   string
 	size      int64
 	digest    [sha256.Size]byte
+	commitID  string
+	commitRun bool
+	discarded bool
 }
 
 func (t *stageToken) Size() int64               { return t.size }

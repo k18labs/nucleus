@@ -70,7 +70,8 @@ func (c *lostStageReply) PutObject(ctx context.Context, input *awss3.PutObjectIn
 	return nil, errors.New("simulated lost reply from the RustFS stage")
 }
 
-func TestRustFSStageObjectsAndProjectPrefixes(t *testing.T) {
+func newRustFSFixture(t *testing.T) (*Adapter, *awss3.Client) {
+	t.Helper()
 	endpoint := rustFSFixtureEndpoint(t)
 	access, secret := os.Getenv("S3_TEST_ACCESS_KEY"), os.Getenv("S3_TEST_SECRET_KEY")
 	if access == "" || secret == "" {
@@ -82,13 +83,13 @@ func TestRustFSStageObjectsAndProjectPrefixes(t *testing.T) {
 	cfg := testConfig()
 	cfg.Endpoint, cfg.PathStyle, cfg.AllowInsecureLoopback = endpoint.String(), true, true
 	cfg.Region = "us-east-1"
-	cfg.Bucket = "nucleus-stage-" + uuid.NewString()
+	cfg.Bucket = "nucleus-test-" + uuid.NewString()
 	a, err := New(t.Context(), cfg, nil)
 	if err != nil {
 		t.Fatal("could not configure the RustFS object fixture")
 	}
 	t.Cleanup(func() { _ = a.Close() })
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	client := a.client.(*awss3.Client)
 	bucket := aws.String(cfg.Bucket)
@@ -112,7 +113,15 @@ func TestRustFSStageObjectsAndProjectPrefixes(t *testing.T) {
 			t.Error("could not clean up the disposable RustFS bucket")
 		}
 	})
+	return a, client
+}
 
+func TestRustFSStageObjectsAndProjectPrefixes(t *testing.T) {
+	a, client := newRustFSFixture(t)
+	cfg := a.cfg
+	bucket := aws.String(cfg.Bucket)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
 	id := uuid.NewString()
 	for _, project := range []string{"project-a", "project-b"} {
 		key := storage.BlobKey{ProjectID: project, ID: id}
@@ -187,5 +196,43 @@ func TestRustFSStageObjectsAndProjectPrefixes(t *testing.T) {
 	uploads, err := client.ListMultipartUploads(ctx, &awss3.ListMultipartUploadsInput{Bucket: bucket})
 	if err != nil || len(uploads.Uploads) != 0 {
 		t.Fatal("failed stage left an incomplete RustFS multipart upload")
+	}
+}
+
+func TestRustFSRequiresConditionalCopyDestination(t *testing.T) {
+	a, client := newRustFSFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	bucket := aws.String(a.cfg.Bucket)
+	prefix := a.cfg.Prefix + "/copy-check/"
+	first, second, destination := prefix+"first", prefix+"second", prefix+"destination"
+	for _, object := range []string{first, second} {
+		if _, err := client.PutObject(ctx, &awss3.PutObjectInput{Bucket: bucket, Key: aws.String(object), Body: strings.NewReader(object)}); err != nil {
+			t.Fatal("could not stage the conditional copy fixture")
+		}
+	}
+	copyTo := func(source string) error {
+		_, err := client.CopyObject(ctx, &awss3.CopyObjectInput{
+			Bucket:      bucket,
+			Key:         aws.String(destination),
+			CopySource:  aws.String(a.cfg.Bucket + "/" + source),
+			IfNoneMatch: aws.String("*"),
+		}, stageSingleAttempt)
+		return err
+	}
+	if err := copyTo(first); err != nil {
+		t.Fatalf("conditional CopyObject to an absent destination failed with HTTP status %d", stageHTTPStatus(err))
+	}
+	if err := copyTo(second); !stageWriteConflict(err) {
+		t.Errorf("RustFS must reject conditional CopyObject to an occupied destination; HTTP status %d", stageHTTPStatus(err))
+	}
+	obj, err := client.GetObject(ctx, &awss3.GetObjectInput{Bucket: bucket, Key: aws.String(destination)})
+	if err != nil {
+		t.Fatal("could not read the conditional copy destination")
+	}
+	defer obj.Body.Close()
+	data, err := io.ReadAll(obj.Body)
+	if err != nil || string(data) != first {
+		t.Error("conditional CopyObject did not preserve the original destination")
 	}
 }
