@@ -76,6 +76,8 @@ func CheckQueueConstraints(t *testing.T, db *dbx.DB, projectA, projectB string) 
 	reject("invalid state", check, job, projectA, queueID, otherJob, "running", "other", hash, nil, nil)
 	reject("missing token and expiry", check, job, projectA, queueID, otherJob, "leased", "other", hash, nil, nil)
 	reject("pending job cannot hold a lease", check, "UPDATE jobs SET lease_token = ? WHERE project_id = ? AND id = ?", token, projectA, jobID)
+	const requestCancel = `UPDATE jobs SET cancel_requested_at = '2026-12-10T00:00:30Z' WHERE project_id = ? AND id = ?`
+	reject("pending job cannot retain a cancellation request", check, requestCancel, projectA, jobID)
 	reject("attempts do not exceed maximum", check, "UPDATE jobs SET attempts = 4 WHERE project_id = ? AND id = ?", projectA, jobID)
 	reject("idempotency key requires a hash", check, job, projectA, queueID, otherJob, "pending", "other", nil, nil, nil)
 	reject("duplicate idempotency key", unique, job, projectA, queueID, otherJob, "pending", "key", hash, nil, nil)
@@ -86,6 +88,16 @@ func CheckQueueConstraints(t *testing.T, db *dbx.DB, projectA, projectB string) 
 	exec(attempt, projectA, jobID, attemptID)
 	reject("duplicate attempt number", unique, attempt, projectA, jobID, otherJob)
 	reject("unfinished attempt cannot have an outcome", check, "UPDATE job_attempts SET outcome = 'succeeded' WHERE project_id = ? AND id = ?", projectA, attemptID)
+	exec(requestCancel, projectA, jobID)
+	var activeRequest bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM jobs WHERE project_id = ? AND id = ?
+		AND state = 'leased' AND lease_token = ? AND lease_until = '2026-12-10T00:01:00Z'
+		AND cancel_requested_at = '2026-12-10T00:00:30Z')`, projectA, jobID, token).Scan(&activeRequest); err != nil || !activeRequest {
+		t.Fatalf("cancellation request and active lease coexist = %v, error = %v", activeRequest, err)
+	}
+	const leaveLease = `UPDATE jobs SET state = 'cancelled', lease_token = NULL, lease_until = NULL`
+	reject("cancelled job cannot retain a cancellation request", check, leaveLease+" WHERE project_id = ? AND id = ?", projectA, jobID)
+	exec(leaveLease+", cancel_requested_at = NULL WHERE project_id = ? AND id = ?", projectA, jobID)
 	exec(queue, projectB, queueID, "primary", 1)
 	reject("schedule scope for job", fk, job, projectB, queueID, otherJob, "pending", "key", hash, schedule, "first")
 	exec(job, projectB, queueID, jobID, "pending", "key", hash, nil, nil)

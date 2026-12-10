@@ -32,6 +32,7 @@ CREATE TABLE jobs (
     available_at TEXT NOT NULL,
     lease_until TEXT,
     lease_token TEXT UNIQUE,
+    cancel_requested_at TEXT CHECK (cancel_requested_at IS NULL OR state = 'leased'),
     attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempts) = 'integer' AND attempts >= 0 AND attempts <= max_attempts),
     max_attempts INTEGER NOT NULL CHECK (typeof(max_attempts) = 'integer' AND max_attempts >= 1),
     idempotency_principal TEXT,

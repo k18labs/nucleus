@@ -29,3 +29,11 @@ With migrations absent, `go test ./internal/persistence/sqlite -run '^TestDurabl
 - Existing `migrate_test.go` (PostgreSQL) and `migrations_test.go` (SQLite) needed catalog count updates. The PostgreSQL test now queries the baseline row explicitly and uses a version outside the known catalog for its unknown-version case.
 - Reviewed foreign-key direction, uniqueness scope, nullable-field checks, and query indexes. The schedule foreign key includes the queue as well as the project so a job cannot refer to a schedule for a different queue in the same project. The shared test checks the exact foreign-key error with a distinct occurrence value.
 - The schema sets the structural constraints. Fair claims, expiration, cancellation, retries, project concurrency totals, schedule advancement, and JSON payload bounds still require the repository and service. No public routes are involved.
+
+## Cooperative cancellation follow-up
+
+Both version 21 migrations now define nullable `jobs.cancel_requested_at` using the engine's existing timestamp representation. The same database check on each engine permits a request only while the job is leased. The repository sets the request while preserving the lease and must clear the request in the same write that leaves the leased state. This lets workers observe cancellation while retaining their fencing token. Pending jobs can transition directly to `cancelled`. Version 21 is still unreleased.
+
+- RED: `go test ./internal/persistence/sqlite ./internal/persistence/postgres -run '^TestDurableQueuesMigration$' -count=1` failed all four fresh and upgrade cases before the migrations changed. SQLite reported the missing column and PostgreSQL returned SQLSTATE 42703.
+- GREEN: The same command with `-v` passed all four cases with the required PostgreSQL 16.16 fixture. SQLite returned `ok 0.156s`; PostgreSQL returned `ok 1.020s`. The shared assertions prove the database rejects a request on pending jobs, persists a request alongside the live lease, and requires the request to be cleared on transition to `cancelled`.
+- The complete SQLite and PostgreSQL persistence packages passed with `go test -count=1 ./internal/persistence/sqlite ./internal/persistence/postgres`. SQLite returned `ok 1.096s`; PostgreSQL returned `ok 6.542s`. Staged whitespace checks passed.

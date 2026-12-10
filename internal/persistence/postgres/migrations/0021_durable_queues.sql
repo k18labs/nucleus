@@ -32,6 +32,7 @@ CREATE TABLE jobs (
     available_at timestamptz NOT NULL,
     lease_until timestamptz,
     lease_token uuid UNIQUE,
+    cancel_requested_at timestamptz CHECK (cancel_requested_at IS NULL OR state = 'leased'),
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0 AND attempts <= max_attempts),
     max_attempts integer NOT NULL CHECK (max_attempts >= 1),
     idempotency_principal text,
