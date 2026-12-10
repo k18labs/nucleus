@@ -61,7 +61,7 @@ func TestMigrateConcurrentStartupAndRestart(t *testing.T) {
 	var version, count int
 	var originalTime time.Time
 	var stored []byte
-	if err := pools[0].QueryRowContext(ctx, "SELECT version, checksum, applied_at FROM schema_migrations").Scan(&version, &stored, &originalTime); err != nil {
+	if err := pools[0].QueryRowContext(ctx, "SELECT version, checksum, applied_at FROM schema_migrations WHERE version = 20").Scan(&version, &stored, &originalTime); err != nil {
 		t.Fatal(err)
 	}
 	baseline, err := migrationFiles.ReadFile("migrations/0020_baseline.sql")
@@ -96,7 +96,7 @@ func TestMigrateConcurrentStartupAndRestart(t *testing.T) {
 	if err := reopened.QueryRowContext(ctx, "SELECT count(*), min(applied_at) FROM schema_migrations").Scan(&count, &appliedAt); err != nil {
 		t.Fatal(err)
 	}
-	if count != 1 || !appliedAt.Equal(originalTime) {
+	if count != 2 || !appliedAt.Equal(originalTime) {
 		t.Fatalf("migration replay changed catalog: count = %d, timestamp unchanged = %v", count, appliedAt.Equal(originalTime))
 	}
 }
@@ -164,7 +164,7 @@ func TestMigrateAlreadyCurrentDoesNotIssueDDL(t *testing.T) {
 func TestMigrateRejectsUnknownOrModifiedCatalogRows(t *testing.T) {
 	for _, tc := range []struct{ name, statement, want string }{
 		{"changed checksum", "UPDATE schema_migrations SET checksum = decode(repeat('ff', 32), 'hex') WHERE version = 20", "checksum mismatch"},
-		{"unknown version", "INSERT INTO schema_migrations(version, checksum, applied_at) VALUES (21, decode(repeat('00', 32), 'hex'), now())", "missing from this binary"},
+		{"unknown version", "INSERT INTO schema_migrations(version, checksum, applied_at) VALUES (999999, decode(repeat('00', 32), 'hex'), now())", "missing from this binary"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := testdb.OpenPostgres(t)

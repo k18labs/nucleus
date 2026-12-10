@@ -1,0 +1,71 @@
+package sqlite
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"testing"
+
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
+	"github.com/k18labs/nucleus/internal/persistence/testdb"
+)
+
+func TestDurableQueuesMigration(t *testing.T) {
+	const (
+		projectA = "10000000-0000-4000-8000-000000000001"
+		projectB = "10000000-0000-4000-8000-000000000002"
+	)
+	for _, name := range []string{"fresh", "upgrade"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			db := openDatabase(t)
+			exec := func(query string, args ...any) {
+				t.Helper()
+				if _, err := db.ExecContext(ctx, query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			addProjects := func() {
+				exec(`INSERT INTO projects(id, slug, name, status, created_at)
+					VALUES (?, 'a', 'Project A', 'active', '2026-12-10T00:00:00Z'),
+					       (?, 'b', 'Project B', 'active', '2026-12-10T00:00:00Z')`, projectA, projectB)
+			}
+			if name == "upgrade" {
+				prefix := migrationPrefix(t, "migrations/00[01][0-9]_*.sql")
+				const path = "migrations/0020_realtime_checkpoint_repair.sql"
+				prefix[path] = migrationPrefix(t, path)[path]
+				if err := migrate(ctx, db, prefix); err != nil {
+					t.Fatal(err)
+				}
+				addProjects()
+			}
+			if err := Migrate(ctx, db); err != nil {
+				t.Fatal(err)
+			}
+			if name == "fresh" {
+				addProjects()
+			}
+			if err := CheckMigrations(ctx, db); err != nil {
+				t.Fatal(err)
+			}
+			var projectName string
+			if err := db.QueryRowContext(ctx, "SELECT name FROM projects WHERE id = ?", projectA).Scan(&projectName); err != nil || projectName != "Project A" {
+				t.Fatalf("project name = %q, error = %v", projectName, err)
+			}
+			const migrationPath = "migrations/0021_durable_queues.sql"
+			var checksum []byte
+			if err := db.QueryRowContext(ctx, "SELECT checksum FROM schema_migrations WHERE version = 21").Scan(&checksum); err != nil {
+				t.Fatalf("version 21 checksum is missing: %v", err)
+			}
+			migration, err := migrationFiles.ReadFile(migrationPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := sha256.Sum256(bytes.ReplaceAll(migration, []byte("\r\n"), []byte("\n")))
+			if !bytes.Equal(checksum, want[:]) {
+				t.Fatalf("version 21 checksum = %x, want %x", checksum, want)
+			}
+
+			testdb.CheckQueueConstraints(t, dbx.New(db, dbx.SQLite), projectA, projectB)
+		})
+	}
+}
