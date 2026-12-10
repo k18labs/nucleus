@@ -1,0 +1,30 @@
+# v0.8 Queue Milestone Ledger
+
+## Design review
+
+- Builder check asked which executable handler must ship because the proposed Go registry plus postponed functions could otherwise leave an unusable public enqueue contract.
+- Ruling: v0.8 provides the trusted internal queue engine and worker runtime only; public enqueue and schedule routes remain disabled until a supported handler ships. This preserves the no-arbitrary-code boundary and is recorded as a deviation from the proposed route table.
+- User clarification was offered; no alternate handler scope arrived during the 30-second response window. The stated design assumption follows the user-authorized implementation goal and is revisitable if corrected.
+
+## Plan pre-flight conflict scan
+
+| Task(s) | Shared file/interface | Producer and consumer check | Finding / ruling |
+|---|---|---|---|
+| 1 -> 2 | SQLite/PostgreSQL queue tables | Task 1 creates version 21 schema; Task 2 repositories consume queues, jobs, attempts, schedule and cursor state. | Consistent; Task 1 constrains state and project keys consumed by Task 2. |
+| 2 -> 3 | `Repository` | Task 2 owns transactional persistence; Task 3 calls only tenant-scoped registration/enqueue/read/cancel/dead-letter operations. | Consistent; public transports remain disconnected. |
+| 2 -> 4 | `Claim` / `Lease` | Task 2 produces leased rows with opaque token/expiry; Task 4 invokes handlers outside transactions and fences all completion. | Consistent; plan now identifies worker-only capability for cross-project claims. |
+| 2 -> 5 | Schedule persistence | Task 2 owns base schedule/job tables; Task 5 adds internal interval operations and unique deterministic occurrence insertion. | Consistent; Task 5 owns schedule transitions. |
+| 3 -> 4 | `Handler`, retry classification | Task 3 produces allowlisted handlers and retry policy; Task 4 consumes them during bounded execution. | Consistent; terminal vs retryable handler errors are explicit. |
+| 3/4/5 -> 6 | service/worker/scheduler lifecycle | Task 6 starts trusted services in standalone mode and worker-only runtime for PostgreSQL without storage/listener startup. | Consistent; Task 6 must not acquire the server's storage-recovery lock from worker mode. |
+| 6 -> 7 | Worker command and docs | Task 7 documents and validates actual process topology after Task 6. | Consistent. |
+| 1 | Migration paths | Tests target new version 21 SQLite and PostgreSQL migrations; implementation creates both exact paths. | Self-consistent. |
+| 2 | Repository files/interfaces | New type/interface/adapters and shared contract test are named; cases match the stated transitions. | Self-consistent; method signatures remain conventional implementation details. |
+| 3 | Service files/interfaces | New service and tests cover scope, handler allowlist, bounds, idempotency and redaction. | Self-consistent. |
+| 4 | Worker/config files | Worker methods and limits are added with tests for concurrency, lease expiry, cancellation and shutdown. | Self-consistent. |
+| 5 | Scheduler files/interfaces | UTC interval representation and startup skip policy match fake-clock tests. | Self-consistent. |
+| 6 | CLI/core files | `worker` opens shared DB, checks migration status, avoids listeners/storage reconciliation; SQLite serve embeds runtime. | Self-consistent. |
+| 7 | Docs/CI/report files | Operator docs and tests cover only internal queue behavior and explicitly note public route omission. | Self-consistent. |
+
+## Implementation task log
+
+- Task 1: pending.
