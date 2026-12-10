@@ -27,4 +27,4 @@
 
 ## Implementation task log
 
-- Task 1: pending.
+- Task 1: complete (commit `93a5bc8`, review clean).
