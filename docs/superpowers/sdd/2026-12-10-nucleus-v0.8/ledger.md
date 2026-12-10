@@ -28,3 +28,6 @@
 ## Implementation task log
 
 - Task 1: complete (commits `93a5bc8`, `f65f0d7`; initial review and cancellation follow-up review clean).
+- Task 2: minor finding fixed opportunistically during fix round 1 — contention test now accepts valid `SKIP LOCKED` skips and checks the cap sequentially.
+- Task 2: fix round 1/5 (2 addressed, 0 open — stale lease times; non-portable JSON; commits `68db5af`..`3791818`).
+- Task 2: complete (commits `68db5af`..`3791818`, review clean).
