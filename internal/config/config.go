@@ -231,10 +231,10 @@ func (q QueuesConfig) validate() error {
 
 // Load decodes and validates one strict TOML document.
 func Load(r io.Reader) (Config, error) {
-	return load(r, "")
+	return load(r, "", Config.validate)
 }
 
-func load(r io.Reader, base string) (Config, error) {
+func load(r io.Reader, base string, validate func(Config) error) (Config, error) {
 	if r == nil {
 		return Config{}, fmt.Errorf("decode config: reader is nil")
 	}
@@ -261,7 +261,7 @@ func load(r io.Reader, base string) (Config, error) {
 	if base != "" {
 		cfg = cfg.ResolvePaths(base)
 	}
-	if err := cfg.validate(); err != nil {
+	if err := validate(cfg); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -322,6 +322,22 @@ func (s *StorageConfig) applyDriverDefaults(metadata toml.MetaData) error {
 
 // LoadFile opens, decodes, and validates a TOML configuration file.
 func LoadFile(path string) (Config, error) {
+	return loadFile(path, Config.validate)
+}
+
+// LoadWorkerFile reads the same strict configuration as LoadFile. A queue
+// process only needs database and queue settings, including when its server
+// uses TLS keys or object storage credentials unavailable on the worker.
+func LoadWorkerFile(path string) (Config, error) {
+	return loadFile(path, func(cfg Config) error {
+		if err := cfg.Database.Validate(); err != nil {
+			return err
+		}
+		return cfg.Queues.validate()
+	})
+}
+
+func loadFile(path string, validate func(Config) error) (Config, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("open config %q: %w", path, err)
@@ -332,7 +348,7 @@ func LoadFile(path string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	cfg, err := load(f, filepath.Dir(abs))
+	cfg, err := load(f, filepath.Dir(abs), validate)
 	if err != nil {
 		return Config{}, fmt.Errorf("load config %q: %w", path, err)
 	}

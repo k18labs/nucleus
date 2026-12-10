@@ -57,6 +57,13 @@ func (r *Registry) Resolve(name string) (Handler, bool) {
 	return handler, ok
 }
 
+// Empty reports whether this process has any installed handlers.
+func (r *Registry) Empty() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.handlers) == 0
+}
+
 type Limits struct {
 	MaxPayloadBytes int
 	MaxResultBytes  int

@@ -44,7 +44,7 @@ func newRESTFixtureAt(t *testing.T, logger *slog.Logger, now func() time.Time, o
 		cfg.Server.PublicURL = origin
 	}
 	cfg.Limits.RequestBytes = 1024
-	app, err := start(context.Background(), cfg, logger, gateway.NewCredentialLimiter(now))
+	app, err := start(context.Background(), cfg, logger, gateway.NewCredentialLimiter(now), builtInQueueHandlers())
 	if err != nil {
 		t.Fatal(err)
 	}

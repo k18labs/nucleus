@@ -73,6 +73,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		err = runOperator(ctx, args[1:], stdin, stdout, stderr, terminalPasswordReader(stdin))
 	case "serve":
 		err = runServe(ctx, args[1:], stdout, stderr)
+	case "worker":
+		err = runWorker(ctx, args[1:], stderr)
 	default:
 		fmt.Fprintf(stderr, "nucleus: unknown command %q\n", args[0])
 		writeUsage(stderr)
@@ -90,7 +92,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: nucleus <command> [options]")
-	fmt.Fprintln(w, "Commands: init, migrate, doctor, operator, serve, version")
+	fmt.Fprintln(w, "Commands: init, migrate, doctor, operator, serve, worker, version")
 }
 
 func commandFlags(name string, args []string, stderr io.Writer) (string, error) {
@@ -273,6 +275,18 @@ func printStarterID(ctx context.Context, db *dbx.DB, stdout io.Writer) error {
 	}
 	_, err = fmt.Fprintf(stdout, "Starter project ID (%s): %s\n", state, id)
 	return err
+}
+
+func runWorker(ctx context.Context, args []string, stderr io.Writer) error {
+	path, err := commandFlags("worker", args, stderr)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadWorkerFile(path)
+	if err != nil {
+		return err
+	}
+	return databaseCommandError("worker", cfg.Database.Driver, core.RunWorker(ctx, cfg))
 }
 
 func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) error {

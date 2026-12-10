@@ -43,3 +43,4 @@
 - Task 5: fix round 1/5 (2 addressed, 0 open — shared scheduler cutoff across handoff; scheduler registry independence and empty-runtime guard; migration `0022`; commits `e29c726`).
 - Task 5: fix round 1 re-review clean; no new Critical/Important findings.
 - Task 5: complete (commits `5b15f63`..`e29c726`).
+- Task 6: implemented SQLite embedded queues and the separate PostgreSQL worker lifecycle. The stock CLI reports that no trusted handlers ship in this build. Two subprocesses with trusted test handlers completed jobs alongside a live server. Independent review pending.

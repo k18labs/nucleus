@@ -33,6 +33,7 @@ import (
 	"github.com/k18labs/nucleus/internal/persistence/postgres"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/projects"
+	"github.com/k18labs/nucleus/internal/queues"
 	"github.com/k18labs/nucleus/internal/realtime"
 	"github.com/k18labs/nucleus/internal/storage"
 	"github.com/k18labs/nucleus/internal/storage/local"
@@ -131,6 +132,9 @@ type App struct {
 	wsHandler    *wsadapter.Handler
 	hubCancel    context.CancelFunc
 	hubDone      chan struct{}
+	queueCancel  context.CancelFunc
+	queueDone    chan struct{}
+	queueErr     error // published before queueDone closes
 	server       *http.Server
 	grpcServer   *grpc.Server
 	grpcListener net.Listener
@@ -148,10 +152,10 @@ type App struct {
 // Start validates the listeners, opens and migrates the configured database,
 // wires local services, then opens the REST and gRPC listeners.
 func Start(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, error) {
-	return start(ctx, cfg, logger, gateway.NewCredentialLimiter(time.Now))
+	return start(ctx, cfg, logger, gateway.NewCredentialLimiter(time.Now), builtInQueueHandlers())
 }
 
-func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter *gateway.CredentialLimiter) (_ *App, err error) {
+func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter *gateway.CredentialLimiter, handlers *queues.Registry) (_ *App, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -288,6 +292,13 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		ReservationTTL:       cfg.Limits.StorageReservationTTL,
 	}
 	repositoryDB := db.Repositories()
+	var embedded *queueRuntime
+	if cfg.Database.Driver == config.DatabaseSQLite && !handlers.Empty() {
+		embedded, err = newQueueRuntime(repositoryDB, cfg.Queues, handlers)
+		if err != nil {
+			return nil, err
+		}
+	}
 	policies := policy.NewSQLiteRepository(repositoryDB)
 	files, err := storage.NewService(storage.NewSQLiteRepository(repositoryDB, limits), blobs, policies, audit.NewRepository(repositoryDB), limits, publicOrigin)
 	if err != nil {
@@ -416,6 +427,20 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	cleanupBlobs = false
 	cleanupDB = false
 	cleanupLock = false
+	if embedded != nil {
+		queueCtx, stopQueues := context.WithCancel(context.Background())
+		app.queueCancel = stopQueues
+		app.queueDone = make(chan struct{})
+		go func() {
+			app.queueErr = embedded.run(queueCtx)
+			close(app.queueDone)
+			if app.queueErr != nil {
+				app.ready.Store(false)
+				logger.Error("embedded queue runtime stopped", "error", app.queueErr)
+				_ = app.Close()
+			}
+		}()
+	}
 	if pgLock != nil {
 		context.AfterFunc(pgLock.ctx, func() {
 			if err := context.Cause(pgLock.ctx); errors.Is(err, errPostgresLocalLockLost) {
@@ -508,6 +533,9 @@ func (a *App) Close() error {
 		a.ready.Store(false)
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
+		if a.queueCancel != nil {
+			a.queueCancel()
+		}
 		if a.hubCancel != nil {
 			a.hubCancel()
 		}
@@ -540,6 +568,9 @@ func (a *App) Close() error {
 			<-grpcStopped
 		}
 		listenerErr := errors.Join(closeListener(a.listener), closeListener(a.grpcListener))
+		if a.queueDone != nil {
+			<-a.queueDone
+		}
 		// A forced HTTP close cancels requests but can return while a handler
 		// is finishing compensation. Wait until those handlers release their readers.
 		a.httpHandlers.Lock()
@@ -548,7 +579,7 @@ func (a *App) Close() error {
 		dbErr := a.db.Close()
 		a.httpHandlers.Unlock()
 		lockErr := a.lock.Close()
-		a.closeErr = errors.Join(realtimeErr, shutdownErr, listenerErr, blobErr, postgresLockErr, dbErr, lockErr)
+		a.closeErr = errors.Join(realtimeErr, a.queueErr, shutdownErr, listenerErr, blobErr, postgresLockErr, dbErr, lockErr)
 		a.logger.Info("nucleus stopped", "operation", "shutdown", "outcome", outcome(a.closeErr))
 	})
 	return a.closeErr
