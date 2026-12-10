@@ -32,9 +32,7 @@ func (r *repository) Claim(ctx context.Context, w WorkerScope, handlers []string
 	if len(handlers) == 0 {
 		return Lease{}, false, nil
 	}
-	when := stamp(now)
-	until := now.Add(leaseFor).UTC().Truncate(time.Microsecond)
-	args := []any{when}
+	args := []any{stamp(now)}
 	for _, handler := range handlers {
 		if !textID(handler, 128) {
 			return Lease{}, false, ErrInvalid
@@ -67,6 +65,15 @@ func (r *repository) Claim(ctx context.Context, w WorkerScope, handlers []string
 	if json.Unmarshal(policyJSON, &policy) != nil || !policyOK(policy) {
 		return Lease{}, false, ErrPersistence
 	}
+	// Lock acquisition may have waited on the SQLite writer slot or the
+	// PostgreSQL project cursor/job rows. Start the lease clock only after
+	// those locks are held so the returned lease has its full duration.
+	leaseNow := r.clock().UTC()
+	if !validTime(leaseNow) || !validTime(leaseNow.Add(leaseFor)) {
+		return Lease{}, false, ErrInvalid
+	}
+	when := stamp(leaseNow)
+	until := leaseNow.Add(leaseFor).Truncate(time.Microsecond)
 	token, err := uuid.NewRandom()
 	if err != nil {
 		return Lease{}, false, err

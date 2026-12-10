@@ -176,6 +176,17 @@ func TestWorkerRecoversExpiredLease(t *testing.T) {
 	})
 }
 
+type observedRenewalRepository struct {
+	Repository
+	renewed chan struct{}
+}
+
+func (r *observedRenewalRepository) RenewLease(ctx context.Context, scope WorkerScope, lease Lease, now, until time.Time) (bool, error) {
+	cancelRequested, err := r.Repository.RenewLease(ctx, scope, lease, now, until)
+	r.renewed <- struct{}{}
+	return cancelRequested, err
+}
+
 func TestWorkerRenewsLeaseWhileHandlerRuns(t *testing.T) {
 	contract(t, func(f *fixture) {
 		started := make(chan struct{}, 2)
@@ -188,7 +199,9 @@ func TestWorkerRenewsLeaseWhileHandlerRuns(t *testing.T) {
 		}); err != nil {
 			f.t.Fatal(err)
 		}
-		service, err := NewService(f.r, &registry, Limits{1024, 1024}, time.Now, func(d time.Duration) time.Duration { return d })
+		clock := func() time.Time { return time.UnixMicro(f.clock.Load()).UTC() }
+		observed := &observedRenewalRepository{Repository: f.r, renewed: make(chan struct{}, 8)}
+		service, err := NewService(f.r, &registry, Limits{1024, 1024}, clock, func(d time.Duration) time.Duration { return d })
 		if err != nil {
 			f.t.Fatal(err)
 		}
@@ -196,8 +209,9 @@ func TestWorkerRenewsLeaseWhileHandlerRuns(t *testing.T) {
 		if err != nil {
 			f.t.Fatal(err)
 		}
-		cfg := WorkerConfig{Workers: 2, ProjectConcurrencyLimit: 2, LeaseDuration: 3 * time.Second, PollInterval: 10 * time.Millisecond, RecoveryBatchSize: 10, ShutdownGrace: time.Second, MaxPayloadBytes: 1024, MaxResultBytes: 1024}
-		worker, err := NewWorker(f.r, service, &registry, cfg, time.Now)
+		leaseDuration := 3 * time.Second
+		cfg := WorkerConfig{Workers: 2, ProjectConcurrencyLimit: 2, LeaseDuration: leaseDuration, PollInterval: 10 * time.Millisecond, RecoveryBatchSize: 10, ShutdownGrace: time.Second, MaxPayloadBytes: 1024, MaxResultBytes: 1024}
+		worker, err := NewWorker(observed, service, &registry, cfg, clock)
 		if err != nil {
 			f.t.Fatal(err)
 		}
@@ -210,13 +224,37 @@ func TestWorkerRenewsLeaseWhileHandlerRuns(t *testing.T) {
 			cancel()
 			f.t.Fatal("handler did not start")
 		}
-		time.Sleep(3200 * time.Millisecond)
+		for i := 0; i < 3; i++ {
+			f.clock.Add((2 * time.Second).Microseconds())
+			select {
+			case <-observed.renewed:
+			case <-time.After(2 * time.Second):
+				cancel()
+				close(release)
+				<-done
+				f.t.Fatal("lease heartbeat did not renew")
+			}
+		}
+		current := clock()
+		if !current.After(f.now.Add(leaseDuration)) {
+			cancel()
+			close(release)
+			<-done
+			f.t.Fatalf("test clock %s did not pass initial lease expiry", current)
+		}
+		expired, err := f.r.ListExpired(f.t.Context(), f.w, current, 10)
+		if err != nil || len(expired) != 0 {
+			cancel()
+			close(release)
+			<-done
+			f.t.Fatalf("renewed lease appears expired: %d leases, %v", len(expired), err)
+		}
 		select {
 		case <-started:
 			cancel()
 			close(release)
 			<-done
-			f.t.Fatal("lease was not renewed; duplicate handler started")
+			f.t.Fatal("worker duplicated work after original lease deadline")
 		default:
 		}
 		close(release)

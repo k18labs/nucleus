@@ -514,3 +514,87 @@ func TestPostgresSkipsLockedJob(t *testing.T) {
 		}
 	})
 }
+
+func TestClaimLeaseClockStartsAfterContentionWait(t *testing.T) {
+	contract(t, func(f *fixture) {
+		f.addJob(f.s, f.q)
+		ctx, cancel := context.WithTimeout(f.t.Context(), 5*time.Second)
+		defer cancel()
+		leaseFor := time.Minute
+		advanced := f.now.Add(10 * time.Minute)
+		leaseResult := make(chan struct {
+			lease Lease
+			ok    bool
+			err   error
+		}, 1)
+		started := make(chan struct{}, 1)
+		var release func()
+		if f.db.Dialect() == dbx.SQLite {
+			lock, err := f.db.BeginWriteTx(ctx)
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			if _, err := lock.ExecContext(ctx, "UPDATE queue_claim_cursors SET last_claimed_at=? WHERE project_id=?", stamp(f.now), f.s.ProjectID()); err != nil {
+				_ = lock.Rollback()
+				f.t.Fatal(err)
+			}
+			release = func() { _ = lock.Rollback() }
+		} else {
+			// PostgreSQL claims use SKIP LOCKED for project cursors/jobs, so they
+			// never wait on another claim's row lock. Exhaust the pool instead to
+			// force pre-transaction contention before the claim acquires row locks.
+			f.pool.SetMaxOpenConns(1)
+			conn, err := f.pool.Conn(ctx)
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			release = func() { _ = conn.Close() }
+		}
+		before := f.pool.Stats()
+		go func() {
+			started <- struct{}{}
+			lease, ok, err := f.r.Claim(ctx, f.w, []string{"work"}, f.now, leaseFor)
+			leaseResult <- struct {
+				lease Lease
+				ok    bool
+				err   error
+			}{lease, ok, err}
+		}()
+		<-started
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			stats := f.pool.Stats()
+			waiting := stats.WaitCount > before.WaitCount
+			if f.db.Dialect() == dbx.SQLite {
+				waiting = stats.InUse >= 2
+			}
+			if waiting {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		stats := f.pool.Stats()
+		if f.db.Dialect() == dbx.SQLite && stats.InUse < 2 {
+			release()
+			f.t.Fatal("SQLite claim did not contend for writer while holding a connection")
+		}
+		if f.db.Dialect() == dbx.Postgres && stats.WaitCount <= before.WaitCount {
+			release()
+			f.t.Fatal("PostgreSQL claim did not contend for the sole pool connection")
+		}
+		f.clock.Store(advanced.UnixMicro())
+		release()
+		select {
+		case result := <-leaseResult:
+			if result.err != nil || !result.ok {
+				f.t.Fatalf("Claim after contention: ok=%v err=%v", result.ok, result.err)
+			}
+			wantUntil := advanced.Add(leaseFor).Truncate(time.Microsecond)
+			if !result.lease.Until.Equal(wantUntil) {
+				f.t.Fatalf("lease expiry = %s, want full duration from lock acquisition %s", result.lease.Until, wantUntil)
+			}
+		case <-ctx.Done():
+			f.t.Fatal("Claim remained blocked after contention was released")
+		}
+	})
+}

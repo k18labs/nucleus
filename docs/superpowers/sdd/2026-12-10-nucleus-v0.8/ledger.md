@@ -49,3 +49,4 @@
 - Task 6: fix round 1/5 (1 addressed, 0 open — SQLite embedded queue startup before listeners/readiness; commit 4d9cf00).
 - Task 6: fix round 1 re-review clean; no new Critical/Important findings.
 - Task 6: complete (commits 7ad995c..4d9cf00).
+- Task 4: follow-up fix round 2/5 (2 addressed, 0 open — shared deterministic renewal clock; claim lease starts after contention/row-lock acquisition).
