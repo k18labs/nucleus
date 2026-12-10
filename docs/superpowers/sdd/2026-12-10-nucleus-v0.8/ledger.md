@@ -33,3 +33,4 @@
 - Task 2: complete (commits `68db5af`..`3791818`, review clean).
 - Task 3: complete (commit `d0a14cc`, review clean).
 - Task 4: initial independent review found two Important worker races and a configuration consistency issue; fix round pending.
+- Task 4: fix round 1/5 (3 addressed, 0 open — renewal completion race; cancel/completion race; config limits and recovery page bounds). Repository project cap must be wired from shared config in Task 6.

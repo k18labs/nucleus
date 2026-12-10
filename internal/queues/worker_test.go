@@ -31,6 +31,7 @@ func TestNewWorkerRejectsInvalidDependenciesAndBounds(t *testing.T) {
 		{"mismatched registry", &repository{}, service, &Registry{}, cfg, time.Now},
 		{"nil clock", &repository{}, service, registry, cfg, nil},
 		{"invalid config", &repository{}, service, registry, WorkerConfig{}, time.Now},
+		{"payload limit mismatch", &repository{}, service, registry, WorkerConfig{Workers: 1, ProjectConcurrencyLimit: 1, LeaseDuration: 3 * time.Second, PollInterval: 10 * time.Millisecond, RecoveryBatchSize: 1, ShutdownGrace: time.Second, MaxPayloadBytes: 2, MaxResultBytes: 1}, time.Now},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := NewWorker(tc.repo, tc.service, tc.registry, tc.cfg, tc.clock); !errors.Is(err, ErrInvalid) {
@@ -347,5 +348,149 @@ func TestWorkerShutdownGraceLeavesUnresponsiveLeaseForRecovery(t *testing.T) {
 			f.t.Fatalf("unfinished work state = %s, %v; want leased for expiry recovery", got.State, err)
 		}
 		close(release)
+	})
+}
+
+type renewalBarrierRepository struct {
+	Repository
+	started chan struct{}
+}
+
+func (r *renewalBarrierRepository) RenewLease(ctx context.Context, scope WorkerScope, lease Lease, now, until time.Time) (bool, error) {
+	r.started <- struct{}{}
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+type completeBarrierRepository struct {
+	Repository
+	entered chan struct{}
+	proceed chan struct{}
+}
+
+func (r *completeBarrierRepository) Complete(ctx context.Context, scope WorkerScope, lease Lease, result json.RawMessage, now time.Time) error {
+	r.entered <- struct{}{}
+	select {
+	case <-r.proceed:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return r.Repository.Complete(ctx, scope, lease, result, now)
+}
+
+func TestWorkerCompletesWhenHandlerFinishesDuringRenewal(t *testing.T) {
+	contract(t, func(f *fixture) {
+		renewals := &renewalBarrierRepository{Repository: f.r, started: make(chan struct{}, 4)}
+		var registry Registry
+		if err := registry.Register("work", func(context.Context, identity.ProjectScope, json.RawMessage) (json.RawMessage, error) {
+			<-renewals.started
+			return json.RawMessage(`{"done":true}`), nil
+		}); err != nil {
+			f.t.Fatal(err)
+		}
+		service, err := NewService(f.r, &registry, Limits{1024, 1024}, time.Now, func(d time.Duration) time.Duration { return d })
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		jobs := make([]Job, 0, 3)
+		for range 3 {
+			job, err := service.Enqueue(audit.WithRequestID(f.t.Context(), uuid.NewString()), f.s, EnqueueRequest{QueueID: f.q.ID, Handler: "work", Payload: json.RawMessage(`{}`)})
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			jobs = append(jobs, job)
+		}
+		cfg := WorkerConfig{Workers: 1, ProjectConcurrencyLimit: 2, LeaseDuration: 3 * time.Second, PollInterval: 10 * time.Millisecond, RecoveryBatchSize: 10, ShutdownGrace: time.Second, MaxPayloadBytes: 1024, MaxResultBytes: 1024}
+		worker, err := NewWorker(renewals, service, &registry, cfg, time.Now)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		runCtx, cancel := context.WithCancel(f.t.Context())
+		done := make(chan struct{})
+		go func() { _ = worker.Run(runCtx); close(done) }()
+		deadline := time.Now().Add(6 * time.Second)
+		for time.Now().Before(deadline) {
+			succeeded := 0
+			for _, job := range jobs {
+				got, err := f.r.GetJob(f.t.Context(), f.s, f.q.ID, job.ID)
+				if err == nil && got.State == Succeeded {
+					succeeded++
+				}
+			}
+			if succeeded == len(jobs) {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		for _, job := range jobs {
+			got, err := f.r.GetJob(f.t.Context(), f.s, f.q.ID, job.ID)
+			if err != nil || got.State != Succeeded {
+				cancel()
+				<-done
+				f.t.Fatalf("completion during renewal: state=%s err=%v", got.State, err)
+			}
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			f.t.Fatal("worker did not stop")
+		}
+	})
+}
+
+func TestWorkerAcknowledgesCancellationRacingCompletion(t *testing.T) {
+	contract(t, func(f *fixture) {
+		barrier := &completeBarrierRepository{Repository: f.r, entered: make(chan struct{}, 1), proceed: make(chan struct{})}
+		var registry Registry
+		if err := registry.Register("work", func(context.Context, identity.ProjectScope, json.RawMessage) (json.RawMessage, error) {
+			return nil, nil
+		}); err != nil {
+			f.t.Fatal(err)
+		}
+		service, err := NewService(f.r, &registry, Limits{1024, 1024}, time.Now, func(d time.Duration) time.Duration { return d })
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		job, err := service.Enqueue(audit.WithRequestID(f.t.Context(), uuid.NewString()), f.s, EnqueueRequest{QueueID: f.q.ID, Handler: "work", Payload: json.RawMessage(`{}`)})
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		cfg := WorkerConfig{Workers: 1, ProjectConcurrencyLimit: 2, LeaseDuration: 3 * time.Second, PollInterval: 10 * time.Millisecond, RecoveryBatchSize: 10, ShutdownGrace: time.Second, MaxPayloadBytes: 1024, MaxResultBytes: 1024}
+		worker, err := NewWorker(barrier, service, &registry, cfg, time.Now)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		runCtx, cancel := context.WithCancel(f.t.Context())
+		defer cancel()
+		done := make(chan struct{})
+		go func() { _ = worker.Run(runCtx); close(done) }()
+		select {
+		case <-barrier.entered:
+		case <-time.After(3 * time.Second):
+			f.t.Fatal("worker did not enter completion")
+		}
+		if _, err := service.CancelJob(audit.WithRequestID(f.t.Context(), uuid.NewString()), f.s, f.q.ID, job.ID); err != nil {
+			f.t.Fatal(err)
+		}
+		close(barrier.proceed)
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			got, err := f.r.GetJob(f.t.Context(), f.s, f.q.ID, job.ID)
+			if err == nil && got.State == Cancelled {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		got, err := f.r.GetJob(f.t.Context(), f.s, f.q.ID, job.ID)
+		if err != nil || got.State != Cancelled {
+			f.t.Fatalf("completion-racing cancellation = %+v, %v", got, err)
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			f.t.Fatal("worker did not stop")
+		}
 	})
 }

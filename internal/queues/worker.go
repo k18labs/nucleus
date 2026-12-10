@@ -2,6 +2,7 @@ package queues
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -49,7 +50,7 @@ type Worker struct {
 }
 
 func NewWorker(repo Repository, service *Service, registry *Registry, cfg WorkerConfig, clock func() time.Time) (*Worker, error) {
-	if repo == nil || service == nil || registry == nil || service.registry != registry || clock == nil || cfg.Validate() != nil {
+	if repo == nil || service == nil || registry == nil || service.registry != registry || service.limits.MaxPayloadBytes != cfg.MaxPayloadBytes || service.limits.MaxResultBytes != cfg.MaxResultBytes || clock == nil || cfg.Validate() != nil {
 		return nil, ErrInvalid
 	}
 	return &Worker{repo: repo, service: service, registry: registry, cfg: cfg, clock: clock}, nil
@@ -129,8 +130,12 @@ func (w *Worker) execute(parent context.Context, workerScope WorkerScope, lease 
 				now := w.clock()
 				cancelRequested, renewErr := w.repo.RenewLease(handlerCtx, workerScope, lease, now, now.Add(w.cfg.LeaseDuration))
 				if renewErr != nil {
-					fenced.Store(true)
-					stopHandler()
+					// A normal handler completion cancels this context to stop a
+					// renewal already in flight. That is not evidence of fencing.
+					if handlerCtx.Err() == nil {
+						fenced.Store(true)
+						stopHandler()
+					}
 					return
 				}
 				if cancelRequested {
@@ -154,7 +159,9 @@ func (w *Worker) execute(parent context.Context, workerScope WorkerScope, lease 
 		return
 	}
 	if invokeErr == nil {
-		_ = w.repo.Complete(parent, workerScope, lease, result, now)
+		if err := w.repo.Complete(parent, workerScope, lease, result, now); err != nil {
+			w.ackCancellationAfterConflict(parent, workerScope, lease, err)
+		}
 		return
 	}
 	var retryAt *time.Time
@@ -167,15 +174,32 @@ func (w *Worker) execute(parent context.Context, workerScope WorkerScope, lease 
 			retryable = false
 		}
 	}
-	_ = w.repo.Fail(parent, workerScope, lease, retryable, retryAt, now)
+	if err := w.repo.Fail(parent, workerScope, lease, retryable, retryAt, now); err != nil {
+		w.ackCancellationAfterConflict(parent, workerScope, lease, err)
+	}
+}
+
+// A cancellation can commit after the heartbeat's last renewal and before the
+// handler's terminal transition. Completion/failure and cancellation both
+// remain fenced by the same lease token, so a stale attempt cannot acknowledge
+// cancellation for a newer lease.
+func (w *Worker) ackCancellationAfterConflict(ctx context.Context, workerScope WorkerScope, lease Lease, transitionErr error) {
+	if errors.Is(transitionErr, ErrConflict) {
+		_ = w.repo.AcknowledgeCancellation(ctx, workerScope, lease, w.clock())
+	}
 }
 
 func (w *Worker) recoveryLoop(ctx context.Context) {
 	workerScope := newWorkerScope()
 	for ctx.Err() == nil {
 		now := w.clock()
-		leases, err := w.repo.ListExpired(ctx, workerScope, now, min(w.cfg.RecoveryBatchSize, 256))
-		if err == nil {
+		remaining := w.cfg.RecoveryBatchSize
+		for remaining > 0 && ctx.Err() == nil {
+			batch := min(remaining, pageLimit)
+			leases, err := w.repo.ListExpired(ctx, workerScope, now, batch)
+			if err != nil || len(leases) == 0 {
+				break
+			}
 			for _, lease := range leases {
 				if ctx.Err() != nil {
 					return
@@ -189,6 +213,10 @@ func (w *Worker) recoveryLoop(ctx context.Context) {
 					delay = 0
 				}
 				_ = w.repo.RecoverExpired(ctx, workerScope, lease, now.Add(delay), now)
+			}
+			remaining -= len(leases)
+			if len(leases) < batch {
+				break
 			}
 		}
 		w.wait(ctx, w.cfg.PollInterval)
