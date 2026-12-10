@@ -27,4 +27,4 @@
 
 ## Implementation task log
 
-- Task 1: complete (commit `93a5bc8`, review clean).
+- Task 1: complete (commits `93a5bc8`, `f65f0d7`; initial review and cancellation follow-up review clean).
