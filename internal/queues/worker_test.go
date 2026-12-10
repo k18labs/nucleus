@@ -1,0 +1,351 @@
+package queues
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/k18labs/nucleus/internal/audit"
+	"github.com/k18labs/nucleus/internal/identity"
+)
+
+func TestNewWorkerRejectsInvalidDependenciesAndBounds(t *testing.T) {
+	registry := &Registry{}
+	service, _ := NewService(&repository{}, registry, Limits{1, 1}, time.Now, func(d time.Duration) time.Duration { return d })
+	cfg := WorkerConfig{Workers: 1, ProjectConcurrencyLimit: 1, LeaseDuration: 3 * time.Second, PollInterval: 10 * time.Millisecond, RecoveryBatchSize: 1, ShutdownGrace: time.Second, MaxPayloadBytes: 1, MaxResultBytes: 1}
+	for _, tc := range []struct {
+		name     string
+		repo     Repository
+		service  *Service
+		registry *Registry
+		cfg      WorkerConfig
+		clock    func() time.Time
+	}{
+		{"nil repository", nil, service, registry, cfg, time.Now},
+		{"nil service", &repository{}, nil, registry, cfg, time.Now},
+		{"nil registry", &repository{}, service, nil, cfg, time.Now},
+		{"mismatched registry", &repository{}, service, &Registry{}, cfg, time.Now},
+		{"nil clock", &repository{}, service, registry, cfg, nil},
+		{"invalid config", &repository{}, service, registry, WorkerConfig{}, time.Now},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := NewWorker(tc.repo, tc.service, tc.registry, tc.cfg, tc.clock); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("NewWorker error = %v", err)
+			}
+		})
+	}
+}
+
+func TestWorkerBoundsConcurrentHandlersAndStops(t *testing.T) {
+	contract(t, func(f *fixture) {
+		started := make(chan struct{}, 2)
+		release := make(chan struct{})
+		var active, maximum atomic.Int32
+		var registry Registry
+		if err := registry.Register("work", func(ctx context.Context, _ identity.ProjectScope, _ json.RawMessage) (json.RawMessage, error) {
+			current := active.Add(1)
+			for old := maximum.Load(); current > old && !maximum.CompareAndSwap(old, current); old = maximum.Load() {
+			}
+			started <- struct{}{}
+			defer active.Add(-1)
+			select {
+			case <-release:
+				return json.RawMessage(`{"ok":true}`), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}); err != nil {
+			f.t.Fatal(err)
+		}
+		service, err := NewService(f.r, &registry, Limits{1024, 1024}, func() time.Time { return f.now }, func(d time.Duration) time.Duration { return d })
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		ctx := audit.WithRequestID(f.t.Context(), uuid.NewString())
+		jobs := make([]Job, 0, 2)
+		for i := 0; i < 2; i++ {
+			job, err := service.Enqueue(ctx, f.s, EnqueueRequest{QueueID: f.q.ID, Handler: "work", Payload: json.RawMessage(`{}`)})
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			jobs = append(jobs, job)
+		}
+		cfg := WorkerConfig{Workers: 1, ProjectConcurrencyLimit: 2, LeaseDuration: 3 * time.Second, PollInterval: 10 * time.Millisecond, RecoveryBatchSize: 10, ShutdownGrace: time.Second, MaxPayloadBytes: 1024, MaxResultBytes: 1024}
+		worker, err := NewWorker(f.r, service, &registry, cfg, time.Now)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		runCtx, cancel := context.WithCancel(f.t.Context())
+		runDone := make(chan struct{})
+		go func() { _ = worker.Run(runCtx); close(runDone) }()
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			f.t.Fatal("first handler did not start")
+		}
+		select {
+		case <-started:
+			f.t.Fatal("worker exceeded its handler concurrency")
+		case <-time.After(50 * time.Millisecond):
+		}
+		release <- struct{}{}
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			f.t.Fatal("second handler did not start")
+		}
+		release <- struct{}{}
+		deadline := time.Now().Add(3 * time.Second)
+		allSucceeded := false
+		for time.Now().Before(deadline) {
+			succeeded := 0
+			for _, queued := range jobs {
+				current, err := f.r.GetJob(f.t.Context(), f.s, f.q.ID, queued.ID)
+				if err == nil && current.State == Succeeded {
+					succeeded++
+				}
+			}
+			if succeeded == 2 {
+				allSucceeded = true
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !allSucceeded {
+			f.t.Fatal("worker did not complete both jobs")
+		}
+		if maximum.Load() != 1 {
+			f.t.Fatalf("maximum active handlers = %d, want 1", maximum.Load())
+		}
+		cancel()
+		select {
+		case <-runDone:
+		case <-time.After(2 * time.Second):
+			f.t.Fatal("worker did not stop")
+		}
+	})
+}
+
+func TestWorkerRecoversExpiredLease(t *testing.T) {
+	contract(t, func(f *fixture) {
+		job := f.addJob(f.s, f.q)
+		lease, ok, err := f.r.Claim(f.t.Context(), f.w, []string{"work"}, f.now, 3*time.Second)
+		if err != nil || !ok || lease.Job.ID != job.ID {
+			f.t.Fatalf("Claim() = %#v, %v, %v", lease, ok, err)
+		}
+		advanced := f.now.Add(4 * time.Second)
+		f.clock.Store(advanced.UnixMicro())
+		registry := &Registry{}
+		service, err := NewService(f.r, registry, Limits{1024, 1024}, func() time.Time { return advanced }, func(d time.Duration) time.Duration { return 0 })
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		cfg := WorkerConfig{Workers: 1, ProjectConcurrencyLimit: 2, LeaseDuration: 3 * time.Second, PollInterval: 10 * time.Millisecond, RecoveryBatchSize: 10, ShutdownGrace: time.Second, MaxPayloadBytes: 1024, MaxResultBytes: 1024}
+		worker, err := NewWorker(f.r, service, registry, cfg, func() time.Time { return advanced })
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		runCtx, cancel := context.WithCancel(f.t.Context())
+		done := make(chan struct{})
+		go func() { _ = worker.Run(runCtx); close(done) }()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			got, err := f.r.GetJob(f.t.Context(), f.s, f.q.ID, job.ID)
+			if err == nil && got.State == Pending && got.Attempts == 1 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		got, err := f.r.GetJob(f.t.Context(), f.s, f.q.ID, job.ID)
+		if err != nil || got.State != Pending || got.Attempts != 1 {
+			cancel()
+			<-done
+			f.t.Fatalf("recovered job = %+v, %v", got, err)
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			f.t.Fatal("worker did not stop")
+		}
+	})
+}
+
+func TestWorkerRenewsLeaseWhileHandlerRuns(t *testing.T) {
+	contract(t, func(f *fixture) {
+		started := make(chan struct{}, 2)
+		release := make(chan struct{})
+		var registry Registry
+		if err := registry.Register("work", func(context.Context, identity.ProjectScope, json.RawMessage) (json.RawMessage, error) {
+			started <- struct{}{}
+			<-release
+			return nil, nil
+		}); err != nil {
+			f.t.Fatal(err)
+		}
+		service, err := NewService(f.r, &registry, Limits{1024, 1024}, time.Now, func(d time.Duration) time.Duration { return d })
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		job, err := service.Enqueue(audit.WithRequestID(f.t.Context(), uuid.NewString()), f.s, EnqueueRequest{QueueID: f.q.ID, Handler: "work", Payload: json.RawMessage(`{}`)})
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		cfg := WorkerConfig{Workers: 2, ProjectConcurrencyLimit: 2, LeaseDuration: 3 * time.Second, PollInterval: 10 * time.Millisecond, RecoveryBatchSize: 10, ShutdownGrace: time.Second, MaxPayloadBytes: 1024, MaxResultBytes: 1024}
+		worker, err := NewWorker(f.r, service, &registry, cfg, time.Now)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		runCtx, cancel := context.WithCancel(f.t.Context())
+		done := make(chan struct{})
+		go func() { _ = worker.Run(runCtx); close(done) }()
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			cancel()
+			f.t.Fatal("handler did not start")
+		}
+		time.Sleep(3200 * time.Millisecond)
+		select {
+		case <-started:
+			cancel()
+			close(release)
+			<-done
+			f.t.Fatal("lease was not renewed; duplicate handler started")
+		default:
+		}
+		close(release)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			got, err := f.r.GetJob(f.t.Context(), f.s, f.q.ID, job.ID)
+			if err == nil && got.State == Succeeded {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		got, err := f.r.GetJob(f.t.Context(), f.s, f.q.ID, job.ID)
+		if err != nil || got.State != Succeeded {
+			cancel()
+			<-done
+			f.t.Fatalf("renewed job = %+v, %v", got, err)
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			f.t.Fatal("worker did not stop")
+		}
+	})
+}
+
+func TestWorkerAcknowledgesPersistedCancellation(t *testing.T) {
+	contract(t, func(f *fixture) {
+		started := make(chan struct{}, 1)
+		var registry Registry
+		if err := registry.Register("work", func(ctx context.Context, _ identity.ProjectScope, _ json.RawMessage) (json.RawMessage, error) {
+			close(started)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}); err != nil {
+			f.t.Fatal(err)
+		}
+		service, err := NewService(f.r, &registry, Limits{1024, 1024}, time.Now, func(d time.Duration) time.Duration { return d })
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		job, err := service.Enqueue(audit.WithRequestID(f.t.Context(), uuid.NewString()), f.s, EnqueueRequest{QueueID: f.q.ID, Handler: "work", Payload: json.RawMessage(`{}`)})
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		cfg := WorkerConfig{Workers: 1, ProjectConcurrencyLimit: 2, LeaseDuration: 3 * time.Second, PollInterval: 10 * time.Millisecond, RecoveryBatchSize: 10, ShutdownGrace: time.Second, MaxPayloadBytes: 1024, MaxResultBytes: 1024}
+		worker, err := NewWorker(f.r, service, &registry, cfg, time.Now)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		runCtx, cancel := context.WithCancel(f.t.Context())
+		defer cancel()
+		done := make(chan struct{})
+		go func() { _ = worker.Run(runCtx); close(done) }()
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			f.t.Fatal("handler did not start")
+		}
+		if _, err := service.CancelJob(audit.WithRequestID(f.t.Context(), uuid.NewString()), f.s, f.q.ID, job.ID); err != nil {
+			f.t.Fatal(err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			got, err := f.r.GetJob(f.t.Context(), f.s, f.q.ID, job.ID)
+			if err == nil && got.State == Cancelled {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		got, err := f.r.GetJob(f.t.Context(), f.s, f.q.ID, job.ID)
+		if err != nil || got.State != Cancelled {
+			f.t.Fatalf("cancelled job = %+v, %v", got, err)
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			f.t.Fatal("worker did not stop")
+		}
+	})
+}
+
+func TestWorkerShutdownGraceLeavesUnresponsiveLeaseForRecovery(t *testing.T) {
+	contract(t, func(f *fixture) {
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+		var registry Registry
+		if err := registry.Register("work", func(context.Context, identity.ProjectScope, json.RawMessage) (json.RawMessage, error) {
+			started <- struct{}{}
+			<-release
+			return nil, nil
+		}); err != nil {
+			f.t.Fatal(err)
+		}
+		service, err := NewService(f.r, &registry, Limits{1024, 1024}, time.Now, func(d time.Duration) time.Duration { return d })
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		job, err := service.Enqueue(audit.WithRequestID(f.t.Context(), uuid.NewString()), f.s, EnqueueRequest{QueueID: f.q.ID, Handler: "work", Payload: json.RawMessage(`{}`)})
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		cfg := WorkerConfig{Workers: 1, ProjectConcurrencyLimit: 2, LeaseDuration: 3 * time.Second, PollInterval: 10 * time.Millisecond, RecoveryBatchSize: 10, ShutdownGrace: 25 * time.Millisecond, MaxPayloadBytes: 1024, MaxResultBytes: 1024}
+		worker, err := NewWorker(f.r, service, &registry, cfg, time.Now)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		runCtx, cancel := context.WithCancel(f.t.Context())
+		done := make(chan struct{})
+		go func() { _ = worker.Run(runCtx); close(done) }()
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			cancel()
+			close(release)
+			f.t.Fatal("handler did not start")
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+			close(release)
+			f.t.Fatal("shutdown exceeded configured grace")
+		}
+		got, err := f.r.GetJob(f.t.Context(), f.s, f.q.ID, job.ID)
+		if err != nil || got.State != Leased {
+			close(release)
+			f.t.Fatalf("unfinished work state = %s, %v; want leased for expiry recovery", got.State, err)
+		}
+		close(release)
+	})
+}

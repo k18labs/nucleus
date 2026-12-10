@@ -69,6 +69,7 @@ type Config struct {
 	Security  SecurityConfig  `toml:"security"`
 	Limits    LimitsConfig    `toml:"limits"`
 	Realtime  RealtimeConfig  `toml:"realtime"`
+	Queues    QueuesConfig    `toml:"queues"`
 }
 
 type ServerConfig struct {
@@ -202,6 +203,30 @@ type RealtimeConfig struct {
 	Retention                     time.Duration `toml:"retention"`
 	TicketCleanupInterval         time.Duration `toml:"ticket_cleanup_interval"`
 	IdentityCheckInterval         time.Duration `toml:"identity_check_interval"`
+}
+
+// QueuesConfig bounds durable queue workers and stored job data.
+type QueuesConfig struct {
+	Workers                 int           `toml:"workers"`
+	ProjectConcurrencyLimit int           `toml:"project_concurrency_limit"`
+	LeaseDuration           time.Duration `toml:"lease_duration"`
+	PollInterval            time.Duration `toml:"poll_interval"`
+	RecoveryBatchSize       int           `toml:"recovery_batch_size"`
+	ShutdownGrace           time.Duration `toml:"shutdown_grace"`
+	MaxPayloadBytes         int           `toml:"max_payload_bytes"`
+	MaxResultBytes          int           `toml:"max_result_bytes"`
+}
+
+func (q QueuesConfig) validate() error {
+	if q.Workers < 1 || q.Workers > 128 || q.ProjectConcurrencyLimit < 1 || q.ProjectConcurrencyLimit > 4096 ||
+		q.LeaseDuration < 3*time.Second || q.LeaseDuration > 24*time.Hour ||
+		q.PollInterval < 10*time.Millisecond || q.PollInterval > 30*time.Second ||
+		q.RecoveryBatchSize < 1 || q.RecoveryBatchSize > 1000 ||
+		q.ShutdownGrace < 0 || q.ShutdownGrace > 5*time.Minute ||
+		q.MaxPayloadBytes < 1 || q.MaxPayloadBytes > 1<<20 || q.MaxResultBytes < 1 || q.MaxResultBytes > 1<<20 {
+		return fmt.Errorf("validate config: queues settings are outside supported bounds")
+	}
+	return nil
 }
 
 // Load decodes and validates one strict TOML document.
@@ -343,6 +368,7 @@ func defaultConfig() Config {
 			StorageMaxConcurrentUploads: 4,
 			StorageReservationTTL:       15 * time.Minute,
 		},
+		Queues: QueuesConfig{Workers: 2, ProjectConcurrencyLimit: 16, LeaseDuration: 30 * time.Second, PollInterval: 250 * time.Millisecond, RecoveryBatchSize: 100, ShutdownGrace: 5 * time.Second, MaxPayloadBytes: 1 << 20, MaxResultBytes: 256 << 10},
 		Realtime: RealtimeConfig{
 			TicketTTL:         60 * time.Second,
 			TicketLimit:       1024,
@@ -388,7 +414,10 @@ func (cfg Config) validate() error {
 	if err := cfg.Limits.validateStorage(); err != nil {
 		return err
 	}
-	return cfg.Realtime.validate()
+	if err := cfg.Realtime.validate(); err != nil {
+		return err
+	}
+	return cfg.Queues.validate()
 }
 
 func (r RealtimeConfig) validate() error {

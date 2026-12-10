@@ -31,3 +31,5 @@
 - Task 2: minor finding fixed opportunistically during fix round 1 — contention test now accepts valid `SKIP LOCKED` skips and checks the cap sequentially.
 - Task 2: fix round 1/5 (2 addressed, 0 open — stale lease times; non-portable JSON; commits `68db5af`..`3791818`).
 - Task 2: complete (commits `68db5af`..`3791818`, review clean).
+- Task 3: complete (commit `d0a14cc`, review clean).
+- Task 4: initial independent review found two Important worker races and a configuration consistency issue; fix round pending.

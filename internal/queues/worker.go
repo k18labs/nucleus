@@ -1,0 +1,216 @@
+package queues
+
+import (
+	"context"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/k18labs/nucleus/internal/identity"
+)
+
+const (
+	minLeaseDuration = 3 * time.Second
+	maxLeaseDuration = 24 * time.Hour
+)
+
+// WorkerConfig contains validated bounds for all queue runtime activity.
+type WorkerConfig struct {
+	Workers                 int
+	ProjectConcurrencyLimit int
+	LeaseDuration           time.Duration
+	PollInterval            time.Duration
+	RecoveryBatchSize       int
+	ShutdownGrace           time.Duration
+	MaxPayloadBytes         int
+	MaxResultBytes          int
+}
+
+func (c WorkerConfig) Validate() error {
+	if c.Workers < 1 || c.Workers > 128 || c.ProjectConcurrencyLimit < 1 || c.ProjectConcurrencyLimit > 4096 ||
+		c.LeaseDuration < minLeaseDuration || c.LeaseDuration > maxLeaseDuration ||
+		c.PollInterval < 10*time.Millisecond || c.PollInterval > 30*time.Second ||
+		c.RecoveryBatchSize < 1 || c.RecoveryBatchSize > 1000 ||
+		c.ShutdownGrace < 0 || c.ShutdownGrace > 5*time.Minute ||
+		c.MaxPayloadBytes < 1 || c.MaxPayloadBytes > 1<<20 || c.MaxResultBytes < 1 || c.MaxResultBytes > 1<<20 {
+		return ErrInvalid
+	}
+	return nil
+}
+
+// Worker claims and executes only handlers registered by trusted nucleus code.
+type Worker struct {
+	repo     Repository
+	service  *Service
+	registry *Registry
+	cfg      WorkerConfig
+	clock    func() time.Time
+}
+
+func NewWorker(repo Repository, service *Service, registry *Registry, cfg WorkerConfig, clock func() time.Time) (*Worker, error) {
+	if repo == nil || service == nil || registry == nil || service.registry != registry || clock == nil || cfg.Validate() != nil {
+		return nil, ErrInvalid
+	}
+	return &Worker{repo: repo, service: service, registry: registry, cfg: cfg, clock: clock}, nil
+}
+
+// Run starts a fixed number of claim loops and one bounded lease recovery loop.
+// It stops claiming on cancellation, cancels active handlers, then waits at most
+// ShutdownGrace. Handlers that ignore cancellation may outlive this method; no
+// lease transition is attempted for such abandoned work.
+func (w *Worker) Run(ctx context.Context) error {
+	if ctx == nil {
+		return ErrInvalid
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	var loops sync.WaitGroup
+	for i := 0; i < w.cfg.Workers; i++ {
+		loops.Add(1)
+		go func() { defer loops.Done(); w.claimLoop(runCtx) }()
+	}
+	loops.Add(1)
+	go func() { defer loops.Done(); w.recoveryLoop(runCtx) }()
+	<-ctx.Done()
+	cancel()
+	done := make(chan struct{})
+	go func() { loops.Wait(); close(done) }()
+	if w.cfg.ShutdownGrace == 0 {
+		return nil
+	}
+	timer := time.NewTimer(w.cfg.ShutdownGrace)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+	return nil
+}
+
+func (w *Worker) claimLoop(ctx context.Context) {
+	names := w.registry.names()
+	if len(names) == 0 {
+		<-ctx.Done()
+		return
+	}
+	scope := newWorkerScope()
+	for ctx.Err() == nil {
+		lease, ok, err := w.repo.Claim(ctx, scope, names, w.clock(), w.cfg.LeaseDuration)
+		if err == nil && ok {
+			w.execute(ctx, scope, lease)
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		w.wait(ctx, w.cfg.PollInterval)
+	}
+}
+
+func (w *Worker) execute(parent context.Context, workerScope WorkerScope, lease Lease) {
+	scope, err := identity.NewServiceScope("queue-worker", lease.Job.ProjectID)
+	if err != nil {
+		return
+	}
+	handlerCtx, stopHandler := context.WithCancel(parent)
+	defer stopHandler()
+	var requested atomic.Bool
+	var fenced atomic.Bool
+	heartbeatDone := make(chan struct{})
+	go func() {
+		defer close(heartbeatDone)
+		tick := time.NewTicker(w.cfg.LeaseDuration / 3)
+		defer tick.Stop()
+		for {
+			select {
+			case <-handlerCtx.Done():
+				return
+			case <-tick.C:
+				now := w.clock()
+				cancelRequested, renewErr := w.repo.RenewLease(handlerCtx, workerScope, lease, now, now.Add(w.cfg.LeaseDuration))
+				if renewErr != nil {
+					fenced.Store(true)
+					stopHandler()
+					return
+				}
+				if cancelRequested {
+					requested.Store(true)
+					stopHandler()
+					return
+				}
+			}
+		}
+	}()
+
+	result, retryable, invokeErr := w.service.invoke(handlerCtx, scope, lease.Job.Handler, lease.Job.Payload)
+	stopHandler()
+	<-heartbeatDone
+	if parent.Err() != nil || fenced.Load() {
+		return
+	}
+	now := w.clock()
+	if requested.Load() {
+		_ = w.repo.AcknowledgeCancellation(parent, workerScope, lease, now)
+		return
+	}
+	if invokeErr == nil {
+		_ = w.repo.Complete(parent, workerScope, lease, result, now)
+		return
+	}
+	var retryAt *time.Time
+	if retryable && lease.Job.Attempts < lease.Job.MaxAttempts {
+		delay, delayErr := w.service.RetryDelay(lease.RetryPolicy, lease.Job.Attempts)
+		if delayErr == nil {
+			at := now.Add(delay)
+			retryAt = &at
+		} else {
+			retryable = false
+		}
+	}
+	_ = w.repo.Fail(parent, workerScope, lease, retryable, retryAt, now)
+}
+
+func (w *Worker) recoveryLoop(ctx context.Context) {
+	workerScope := newWorkerScope()
+	for ctx.Err() == nil {
+		now := w.clock()
+		leases, err := w.repo.ListExpired(ctx, workerScope, now, min(w.cfg.RecoveryBatchSize, 256))
+		if err == nil {
+			for _, lease := range leases {
+				if ctx.Err() != nil {
+					return
+				}
+				if lease.Job.CancelRequested {
+					_ = w.repo.RecoverExpired(ctx, workerScope, lease, now, now)
+					continue
+				}
+				delay, delayErr := w.service.RetryDelay(lease.RetryPolicy, max(1, lease.Job.Attempts))
+				if delayErr != nil {
+					delay = 0
+				}
+				_ = w.repo.RecoverExpired(ctx, workerScope, lease, now.Add(delay), now)
+			}
+		}
+		w.wait(ctx, w.cfg.PollInterval)
+	}
+}
+
+func (w *Worker) wait(ctx context.Context, duration time.Duration) {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
+func (r *Registry) names() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	names := make([]string, 0, len(r.handlers))
+	for name := range r.handlers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}

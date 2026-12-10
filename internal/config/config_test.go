@@ -90,6 +90,7 @@ func TestLoadDesignExample(t *testing.T) {
 			StorageProjectQuotaBytes: 4 << 30, StorageMaxConcurrentUploads: 4, StorageReservationTTL: 15 * time.Minute,
 		},
 		Realtime: Default().Realtime,
+		Queues:   Default().Queues,
 	}
 	if cfg != want {
 		t.Fatalf("Load() = %#v, want %#v", cfg, want)
@@ -338,6 +339,28 @@ func TestLoadRejectsStorageLimitsOutsideBounds(t *testing.T) {
 		t.Run(setting, func(t *testing.T) {
 			if _, err := Load(strings.NewReader("[limits]\n" + setting)); err == nil {
 				t.Fatal("accepted storage limit outside bounds")
+			}
+		})
+	}
+}
+
+func TestLoadQueueBounds(t *testing.T) {
+	cfg, err := Load(strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Queues != (QueuesConfig{Workers: 2, ProjectConcurrencyLimit: 16, LeaseDuration: 30 * time.Second, PollInterval: 250 * time.Millisecond, RecoveryBatchSize: 100, ShutdownGrace: 5 * time.Second, MaxPayloadBytes: 1 << 20, MaxResultBytes: 256 << 10}) {
+		t.Fatalf("queue defaults = %+v", cfg.Queues)
+	}
+	for _, tc := range []struct{ name, toml string }{
+		{"zero workers", "[queues]\nworkers = 0\n"},
+		{"too many workers", "[queues]\nworkers = 129\n"},
+		{"short lease", "[queues]\nlease_duration = \"2s\"\n"},
+		{"oversized payload", "[queues]\nmax_payload_bytes = 1048577\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Load(strings.NewReader(tc.toml)); err == nil {
+				t.Fatal("Load accepted invalid queue configuration")
 			}
 		})
 	}
