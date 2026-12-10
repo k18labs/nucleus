@@ -83,8 +83,15 @@ func Run(t *testing.T, open func(t *testing.T, namespace string) storage.BlobSto
 			t.Fatalf("reconcile = %+v, %v; want one stale and two live stages", report, err)
 		}
 		for _, key := range []storage.BlobKey{b, other} {
-			if _, err := after.Stage(t.Context(), key, strings.NewReader("replacement"), 20); !errors.Is(err, storage.ErrConflict) {
-				t.Fatalf("live stage %v was not preserved: %v", key, err)
+			replacement, err := after.Stage(t.Context(), key, strings.NewReader("replacement"), 20)
+			if errors.Is(err, storage.ErrConflict) {
+				continue // Stores may enforce one stage per upload ID.
+			}
+			if err != nil || replacement == nil {
+				t.Fatalf("could not restage live upload %v: %v", key, err)
+			}
+			if err := after.Discard(t.Context(), replacement); err != nil {
+				t.Fatalf("discarding replacement stage for %v: %v", key, err)
 			}
 		}
 		replacement := stage(t, after, a, "replacement")

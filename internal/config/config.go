@@ -140,17 +140,18 @@ type StorageConfig struct {
 	S3     *s3config.Config `toml:"s3,omitempty"`
 }
 
-// S3Config combines transport settings with the service's one object limit.
-func (s StorageConfig) S3Config(maxObjectBytes int64) s3config.Config {
+// S3Config combines transport settings with the service's object limit and upload lease.
+func (s StorageConfig) S3Config(maxObjectBytes int64, reservationTTL time.Duration) s3config.Config {
 	var cfg s3config.Config
 	if s.S3 != nil {
 		cfg = *s.S3
 	}
 	cfg.MaxObjectBytes = maxObjectBytes
+	cfg.UploadReservationTTL = reservationTTL
 	return cfg
 }
 
-func (s StorageConfig) validate(maxObjectBytes int64) error {
+func (s StorageConfig) validate(maxObjectBytes int64, reservationTTL time.Duration) error {
 	switch s.Driver {
 	case StorageLocal:
 		if s.S3 != nil {
@@ -161,7 +162,7 @@ func (s StorageConfig) validate(maxObjectBytes int64) error {
 		if s.Path != "" {
 			return fmt.Errorf("validate config: storage.path requires the local driver")
 		}
-		if err := s.S3Config(maxObjectBytes).Validate(); err != nil {
+		if err := s.S3Config(maxObjectBytes, reservationTTL).Validate(); err != nil {
 			return fmt.Errorf("validate config: storage.s3: %w", err)
 		}
 		return nil
@@ -372,7 +373,7 @@ func (cfg Config) validate() error {
 	if err := cfg.Database.Validate(); err != nil {
 		return err
 	}
-	if err := cfg.Storage.validate(cfg.Limits.StorageMaxObjectBytes); err != nil {
+	if err := cfg.Storage.validate(cfg.Limits.StorageMaxObjectBytes, cfg.Limits.StorageReservationTTL); err != nil {
 		return err
 	}
 	if cfg.Functions.Enabled {

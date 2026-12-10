@@ -13,7 +13,7 @@ func testConfig() Config {
 		Endpoint: "https://objects.example.test", Region: "us-west-2",
 		Bucket: "nucleus-objects", Prefix: "nucleus/private",
 		MaxObjectBytes: 64 << 20, PartSize: 8 << 20, Concurrency: 1,
-		RequestTimeout: 30 * time.Second,
+		RequestTimeout: 30 * time.Second, UploadReservationTTL: 15 * time.Minute,
 	}
 }
 

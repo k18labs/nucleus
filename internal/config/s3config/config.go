@@ -26,6 +26,7 @@ type Config struct {
 	PathStyle             bool          `toml:"path_style,omitempty"`
 	AllowInsecureLoopback bool          `toml:"allow_insecure_loopback,omitempty"`
 	MaxObjectBytes        int64         `toml:"-"`
+	UploadReservationTTL  time.Duration `toml:"-"`
 	PartSize              int64         `toml:"part_size"`
 	Concurrency           int           `toml:"concurrency"`
 	RequestTimeout        time.Duration `toml:"request_timeout"`
@@ -53,6 +54,9 @@ func (cfg Config) Validate() error {
 	}
 	if cfg.MaxObjectBytes < 1 || cfg.MaxObjectBytes > 1<<30 {
 		return errors.New("S3 maximum object bytes must be between 1 byte and 1 GiB")
+	}
+	if cfg.UploadReservationTTL < time.Second || cfg.UploadReservationTTL > 24*time.Hour {
+		return errors.New("S3 upload reservation lifetime must be between 1 second and 24 hours")
 	}
 	if cfg.PartSize < 5<<20 || cfg.PartSize > 64<<20 {
 		return errors.New("S3 part_size must be between 5 MiB and 64 MiB")

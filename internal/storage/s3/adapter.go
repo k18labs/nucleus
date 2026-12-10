@@ -27,6 +27,8 @@ type S3API interface {
 	DeleteObject(context.Context, *awss3.DeleteObjectInput, ...func(*awss3.Options)) (*awss3.DeleteObjectOutput, error)
 	GetObject(context.Context, *awss3.GetObjectInput, ...func(*awss3.Options)) (*awss3.GetObjectOutput, error)
 	HeadObject(context.Context, *awss3.HeadObjectInput, ...func(*awss3.Options)) (*awss3.HeadObjectOutput, error)
+	ListObjectsV2(context.Context, *awss3.ListObjectsV2Input, ...func(*awss3.Options)) (*awss3.ListObjectsV2Output, error)
+	ListMultipartUploads(context.Context, *awss3.ListMultipartUploadsInput, ...func(*awss3.Options)) (*awss3.ListMultipartUploadsOutput, error)
 }
 
 var _ S3API = (*awss3.Client)(nil)
@@ -39,6 +41,7 @@ type Adapter struct {
 	http     *http.Client
 	shutdown context.Context
 	cancel   context.CancelFunc
+	now      func() time.Time
 }
 
 // New binds an S3 client without making a bucket or object request. A nil
@@ -55,7 +58,7 @@ func New(ctx context.Context, cfg Config, client S3API) (*Adapter, error) {
 		return nil, err
 	}
 	shutdown, cancel := context.WithCancel(context.Background())
-	adapter := &Adapter{cfg: cfg, client: client, shutdown: shutdown, cancel: cancel}
+	adapter := &Adapter{cfg: cfg, client: client, shutdown: shutdown, cancel: cancel, now: time.Now}
 	if client != nil {
 		return adapter, nil
 	}

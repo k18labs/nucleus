@@ -23,11 +23,11 @@ storage_max_object_bytes = 4194304
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := cfg.Storage.S3Config(cfg.Limits.StorageMaxObjectBytes)
+	client := cfg.Storage.S3Config(cfg.Limits.StorageMaxObjectBytes, cfg.Limits.StorageReservationTTL)
 	if cfg.Storage.Driver != "s3" || cfg.Storage.Path != "" || client.Endpoint != "http://127.0.0.1:59000" ||
 		client.Bucket != "nucleus-objects" || client.Prefix != "installation/private" || client.Region != "us-east-1" ||
 		!client.PathStyle || !client.AllowInsecureLoopback || client.MaxObjectBytes != 4<<20 ||
-		client.PartSize != 8<<20 || client.Concurrency != 1 || client.RequestTimeout != 30*time.Second {
+		client.PartSize != 8<<20 || client.Concurrency != 1 || client.RequestTimeout != 30*time.Second || client.UploadReservationTTL != 15*time.Minute {
 		t.Fatalf("unexpected storage configuration: %+v", cfg.Storage)
 	}
 }

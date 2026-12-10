@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/k18labs/nucleus/internal/storage"
+	"github.com/k18labs/nucleus/internal/storage/blobtest"
 )
 
 // TestRustFSFixtureHealth exercises the real fixture without needing the
@@ -235,4 +236,76 @@ func TestRustFSRequiresConditionalCopyDestination(t *testing.T) {
 	if err != nil || string(data) != first {
 		t.Error("conditional CopyObject did not preserve the original destination")
 	}
+}
+
+func TestRustFSReconcileRemovesOnlyStaleStagesAndMultipartUploads(t *testing.T) {
+	a, client := newRustFSFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	bucket := aws.String(a.cfg.Bucket)
+	liveKey := storage.BlobKey{ProjectID: "project-a", ID: uuid.NewString()}
+	staleKey := storage.BlobKey{ProjectID: "project-b", ID: uuid.NewString()}
+	liveStage, err := a.Stage(ctx, liveKey, strings.NewReader("live stage"), 32)
+	if err != nil {
+		t.Fatal("could not create the live RustFS stage")
+	}
+	staleStage, err := a.Stage(ctx, staleKey, strings.NewReader("stale stage"), 32)
+	if err != nil {
+		t.Fatal("could not create the stale RustFS stage")
+	}
+	liveToken, ok := liveStage.(*stageToken)
+	if !ok {
+		t.Fatal("RustFS stage has an unexpected token type")
+	}
+	staleToken, ok := staleStage.(*stageToken)
+	if !ok {
+		t.Fatal("RustFS stage has an unexpected token type")
+	}
+	createMPU := func(key storage.BlobKey) string {
+		attempt := uuid.NewString()
+		objectKey := aws.String(a.cfg.Prefix + "/projects/" + key.ProjectID + "/staging/" + key.ID + "/" + attempt)
+		created, err := client.CreateMultipartUpload(ctx, &awss3.CreateMultipartUploadInput{Bucket: bucket, Key: objectKey})
+		if err != nil || created == nil || aws.ToString(created.UploadId) == "" {
+			t.Fatal("could not create the RustFS multipart reconciliation fixture")
+		}
+		return aws.ToString(created.UploadId)
+	}
+	liveMPU := createMPU(liveKey)
+	staleMPU := createMPU(staleKey)
+	// Move the adapter clock forward past both the configured reservation
+	// lifetime and safety allowances, making only these fixture entries stale.
+	a.now = func() time.Time { return time.Now().Add(48 * time.Hour) }
+	report, err := a.Reconcile(ctx, map[storage.UploadKey]struct{}{{ProjectID: liveKey.ProjectID, ID: liveKey.ID}: {}})
+	if err != nil || report.Removed != 2 {
+		t.Fatalf("RustFS Reconcile = %+v, %v; want the stale stage and MPU removed", report, err)
+	}
+	if _, err := client.HeadObject(ctx, &awss3.HeadObjectInput{Bucket: bucket, Key: aws.String(liveToken.objectKey)}); err != nil {
+		t.Fatal("RustFS reconciliation removed the live stage")
+	}
+	if _, err := client.HeadObject(ctx, &awss3.HeadObjectInput{Bucket: bucket, Key: aws.String(staleToken.objectKey)}); !isNotFound(err) {
+		t.Fatal("RustFS reconciliation retained the stale stage")
+	}
+	remaining, err := client.ListMultipartUploads(ctx, &awss3.ListMultipartUploadsInput{Bucket: bucket, Prefix: aws.String(a.cfg.Prefix + "/projects/")})
+	if err != nil || len(remaining.Uploads) != 1 || aws.ToString(remaining.Uploads[0].UploadId) != liveMPU {
+		t.Fatal("RustFS reconciliation did not preserve exactly the live multipart upload")
+	}
+	if aws.ToString(remaining.Uploads[0].UploadId) == staleMPU {
+		t.Fatal("RustFS reconciliation retained the stale multipart upload")
+	}
+}
+
+func TestRustFSBlobStoreContract(t *testing.T) {
+	base, client := newRustFSFixture(t)
+	blobtest.Run(t, func(t *testing.T, namespace string) storage.BlobStore {
+		cfg := base.cfg
+		cfg.Prefix = base.cfg.Prefix + "/contract/" + namespace
+		store, err := New(t.Context(), cfg, client)
+		if err != nil {
+			t.Fatal("could not open namespaced RustFS BlobStore")
+		}
+		// Make omitted fixture stages old enough to reconcile. Live snapshot
+		// entries remain protected regardless of their object age.
+		store.now = func() time.Time { return time.Now().Add(48 * time.Hour) }
+		return store
+	})
 }
