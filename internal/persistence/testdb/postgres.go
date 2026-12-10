@@ -20,6 +20,9 @@ func PostgresDSN(t testing.TB) string {
 	t.Helper()
 	dsn := os.Getenv("POSTGRES_TEST_DSN")
 	if dsn == "" {
+		if os.Getenv("POSTGRES_TEST_REQUIRED") == "1" {
+			t.Fatal("POSTGRES_TEST_DSN is required when POSTGRES_TEST_REQUIRED=1")
+		}
 		t.Skip("POSTGRES_TEST_DSN is unset; start the PostgreSQL integration service to run this test")
 	}
 	target, err := url.Parse(dsn)
@@ -32,6 +35,15 @@ func PostgresDSN(t testing.TB) string {
 	schema := pgx.Identifier{name}.Sanitize()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
+	if expected := os.Getenv("POSTGRES_TEST_VERSION_NUM"); expected != "" {
+		var actual string
+		if err := admin.QueryRowContext(ctx, "SHOW server_version_num").Scan(&actual); err != nil {
+			t.Fatal("could not verify the PostgreSQL test server version")
+		}
+		if actual != expected {
+			t.Fatalf("PostgreSQL test server version %s, want %s", actual, expected)
+		}
+	}
 	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatalf("create isolated PostgreSQL test schema: %v", err)
 	}

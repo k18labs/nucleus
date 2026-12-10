@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -22,9 +23,10 @@ import (
 	"golang.org/x/term"
 )
 
-func bootstrapTokenPath(cfg config.Config) string {
+func bootstrapTokenPath(cfg config.Config, configPath string) string {
 	if cfg.Database.Driver == config.DatabasePostgres {
-		return filepath.Join(filepath.Dir(cfg.Security.KeyFile), "bootstrap.token")
+		installation := sha256.Sum256([]byte(configPath))
+		return filepath.Join(filepath.Dir(cfg.Security.KeyFile), fmt.Sprintf("bootstrap-%x.token", installation[:16]))
 	}
 	return filepath.Join(filepath.Dir(cfg.Database.Path), "bootstrap.token")
 }
@@ -192,7 +194,7 @@ func runOperator(parent context.Context, args []string, stdin io.Reader, stdout,
 	}
 
 	if command == "enroll" {
-		tokenPath := bootstrapTokenPath(cfg)
+		tokenPath := bootstrapTokenPath(cfg, path)
 		rawToken, err := bootstrap.ReadEnrollmentToken(ctx, repositoryDB, tokenPath)
 		if err != nil {
 			return err

@@ -22,6 +22,74 @@ jobs:
       - run: go test -race -count=1 ./...
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - run: python3 scripts/ci/go-licenses.py
+  postgres-conformance:
+    name: PostgreSQL ${{ matrix.version }} conformance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '15.20'
+            version_num: '150020'
+            image: postgres:15.20-alpine@sha256:4d19eae3dfa404d597863062ea78fcf2874839e43ea13b5e04716d57aa081c2c
+          - version: '16.16'
+            version_num: '160016'
+            image: postgres:16.16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
+          - version: '17.12'
+            version_num: '170012'
+            image: postgres:17.12-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
+          - version: '18.7'
+            version_num: '180007'
+            image: postgres:18.7-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
+          - version: '19.0'
+            version_num: '190000'
+            image: postgres:19.0-alpine@sha256:5486f5ec5895b1865a92723024e364ed90d09f3def5380251a0523df50608baa
+    services:
+      postgres:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_DB: nucleus_test
+          POSTGRES_USER: nucleus_test
+          POSTGRES_PASSWORD: nucleus_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U nucleus_test -d nucleus_test"
+          --health-interval 2s --health-timeout 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: '1.27.4'
+      - name: Run and verify the PostgreSQL gate
+        shell: bash
+        env:
+          POSTGRES_TEST_DSN: postgres://nucleus_test:nucleus_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/nucleus_test?sslmode=disable
+          POSTGRES_TEST_REQUIRED: '1'
+          POSTGRES_TEST_VERSION_NUM: ${{ matrix.version_num }}
+        run: |
+          set -euo pipefail
+          run_tests() {
+            local log
+            log=$(mktemp "${RUNNER_TEMP}/postgres-tests-XXXXXX.jsonl")
+            go test -mod=readonly -json -count=1 "$@" ./... | tee "$log"
+            jq -e -s '
+              any(.[]; .Action == "pass" and .Test == "TestPersistenceContract/postgres"
+                and (.Package | endswith("/internal/conformance")))
+              and any(.[]; .Action == "pass" and .Test == "TestConfiguredDatabaseMigrateAndDoctor/postgres"
+                and (.Package | endswith("/cmd/nucleus")))
+              and any(.[]; .Action == "pass" and .Test == "TestCheckMigrationsUsesOnlyCurrentSchemaCatalog"
+                and (.Package | endswith("/internal/persistence/postgres")))
+              and all(.[]; .Action != "skip" or (.Test // "") == ""
+                or ((.Package | endswith("/internal/persistence/postgres") | not)
+                  and ((.Test // "") | test("(^TestPostgres|/postgres(/|$))") | not)))
+            ' "$log"
+          }
+          run_tests
+          run_tests -race
   contracts-and-clients:
     runs-on: ubuntu-24.04
     timeout-minutes: 35

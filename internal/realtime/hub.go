@@ -1298,7 +1298,9 @@ func (h *Hub) pruneStep(ctx context.Context) (bool, error) {
 			break
 		}
 		if err := ctx.Err(); err != nil {
-			firstErr = err
+			if firstErr == nil {
+				firstErr = err
+			}
 			break
 		}
 		scope, err := identity.NewServiceScope("realtime-retention", id)
@@ -1329,7 +1331,7 @@ func (h *Hub) pruneStep(ctx context.Context) (bool, error) {
 func (h *Hub) recordPruneResult(removed uint64, err error) {
 	h.mu.Lock()
 	h.prunedRows += removed
-	if err != nil {
+	if err != nil && !errors.Is(err, context.Canceled) {
 		h.pruneFailures++
 	}
 	h.mu.Unlock()

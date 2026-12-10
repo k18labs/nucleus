@@ -1,8 +1,20 @@
 # PostgreSQL migrations
 
+## Supported versions
+
+nucleus supports PostgreSQL majors 15–19, the upstream-supported range on December 9, 2026. PostgreSQL 14 reached end of life on November 12, 2026. The conformance matrix pins the current minor of each supported major. See the [PostgreSQL versioning policy](https://www.postgresql.org/support/versioning/).
+
+| Major version | Pinned conformance release |
+| --- | --- |
+| 15 | 15.20 |
+| 16 | 16.16 |
+| 17 | 17.12 |
+| 18 | 18.7 |
+| 19 | 19.0 |
+
 ## Starting schema
 
-The PostgreSQL baseline installs logical version 20 into a fresh PostgreSQL 14 or newer database schema. It uses PostgreSQL built-in types and functions. The schema includes the project-scoped relationships, policy defaults, bootstrap singleton, append-only audit, storage metadata, and realtime replay state present in nucleus's deployed SQLite v20 schema. Fresh PostgreSQL databases have no legacy replay data to backfill. Project role IDs and policy IDs use text because the schemas reserve stable identifiers such as `owner`, `application-user`, and `owner-collection-create`.
+The PostgreSQL baseline installs logical version 20 into a fresh database schema. It uses PostgreSQL built-in types and functions. The schema includes the project-scoped relationships, policy defaults, bootstrap singleton, append-only audit, storage metadata, and realtime replay state present in nucleus's deployed SQLite v20 schema. Project role IDs and policy IDs use text because the schemas reserve stable identifiers such as `owner`, `application-user`, and `owner-collection-create`.
 
 SQLite remains the standalone default. To select PostgreSQL, set `database.driver = "postgres"` and `database.url` in the [database configuration](../configuration.md).
 
@@ -26,23 +38,25 @@ The catalog contains PostgreSQL-specific SHA-256 checksums and application times
 
 Keep applied SQL files immutable and use LF line endings. Add a new PostgreSQL migration and a SQLite migration under the same logical version for subsequent changes. Follow the deployment's backup and restore procedure before upgrades involving destructive changes.
 
-Changing the connection URL does not move existing SQLite data. Moving between engines requires a separate, versioned logical export and import process.
+Moving existing data between engines requires a separate, versioned logical export and import process.
 
 ## Local verification
 
-The repository's PowerShell harness starts a loopback-only PostgreSQL 16.16 service. Each Go integration test creates and cleans up its own schema. The test database role therefore needs permission to create schemas. With the DSN unset, the package reports that it skipped PostgreSQL integration tests.
+The repository's PowerShell harness starts a loopback-only PostgreSQL 16.16 service. Each Go integration test creates and cleans up its own schema. The fixture database role needs permission to create schemas. Set `POSTGRES_TEST_REQUIRED=1` to fail if the DSN is missing and `POSTGRES_TEST_VERSION_NUM` to require a particular server version. The CI matrix runs normal and race suites and checks that PostgreSQL conformance completed without skipped PostgreSQL tests.
 
 ```powershell
 $env:POSTGRES_TEST_DSN = & ./scripts/test-postgres.ps1
+$env:POSTGRES_TEST_REQUIRED = '1'
+$env:POSTGRES_TEST_VERSION_NUM = '160016'
 try {
-    go test -v -count=1 ./internal/persistence/postgres ./internal/persistence/sqlite
+    go test -v -count=1 ./internal/conformance ./internal/persistence/postgres ./internal/persistence/sqlite ./cmd/nucleus
     if ($LASTEXITCODE -ne 0) { throw 'Database verification failed' }
-    go test -race -count=1 ./internal/persistence/postgres ./internal/persistence/sqlite
+    go test -race -count=1 ./internal/conformance ./internal/persistence/postgres ./internal/persistence/sqlite ./cmd/nucleus
     if ($LASTEXITCODE -ne 0) { throw 'Database race verification failed' }
 } finally {
     & ./scripts/test-postgres.ps1 -Action Stop
-    Remove-Item Env:POSTGRES_TEST_DSN
+    Remove-Item Env:POSTGRES_TEST_DSN, Env:POSTGRES_TEST_REQUIRED, Env:POSTGRES_TEST_VERSION_NUM
 }
 ```
 
-Stopping the fixture removes its dedicated Compose volume.
+Stopping the fixture removes its dedicated Compose volume. With `POSTGRES_TEST_DSN` and `POSTGRES_TEST_REQUIRED` unset, ordinary Go tests run SQLite and report PostgreSQL fixture skips.

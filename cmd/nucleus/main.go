@@ -166,7 +166,7 @@ func runInit(parent context.Context, args []string, stdout, stderr io.Writer) (e
 			return err
 		}
 	}
-	tokenPath := bootstrapTokenPath(cfg)
+	tokenPath := bootstrapTokenPath(cfg, configPath)
 	expires, err := bootstrap.Ensure(ctx, repositoryDB, tokenPath, bootstrapLifetime)
 	if err != nil {
 		return err

@@ -120,7 +120,7 @@ func TestRepositoryStarterClaimIsTransactional(t *testing.T) {
 			t.Fatalf("duplicate starter = %v, want ErrSlugExists", err)
 		}
 		ordinary := createProject(t, repo, "ordinary")
-		tx, err := db.BeginTx(ctx, nil)
+		tx, err := db.BeginWriteTx(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -139,7 +139,7 @@ func TestRepositoryStarterClaimIsTransactional(t *testing.T) {
 		start := make(chan struct{})
 		claim := func() error {
 			<-start
-			tx, err := db.BeginTx(ctx, nil)
+			tx, err := db.BeginWriteTx(ctx)
 			if err != nil {
 				return err
 			}
@@ -167,7 +167,7 @@ func TestRepositoryStarterClaimIsTransactional(t *testing.T) {
 		if claims != 1 || unavailable != 1 {
 			t.Fatalf("after rollback, got %d concurrent claims and %d no matches, want one each", claims, unavailable)
 		}
-		tx, err = db.BeginTx(ctx, nil)
+		tx, err = db.BeginWriteTx(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}

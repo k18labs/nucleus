@@ -18,4 +18,4 @@ Standalone nucleus uses SQLite on local disk. A PostgreSQL deployment needs the 
 
 ## Consequences
 
-PostgreSQL requires a reachable server and a role with sufficient schema privileges. Several engine-specific SQL statements and concurrency controls still need repository ports before PostgreSQL can run the service. See the [PostgreSQL migration guide](../migrations/postgresql.md) for adapter operation and local verification.
+PostgreSQL requires a reachable server and a role with sufficient schema privileges. The runtime shares repository and service contracts across PostgreSQL and SQLite. The [PostgreSQL migration guide](../migrations/postgresql.md) lists supported server versions, configuration and verification commands.

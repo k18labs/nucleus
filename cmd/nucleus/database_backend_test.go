@@ -151,7 +151,10 @@ func TestPostgresCLIInitAndOperatorEnrollment(t *testing.T) {
 	if code := Run(t.Context(), []string{"init", "--config", path}, nil, &stdout, &stderr); code != 0 {
 		t.Fatalf("init failed (%d): %s", code, stderr.String())
 	}
-	tokenPath := filepath.Join(root, "keys", "bootstrap.token")
+	tokenPath := printedBootstrapPath(t, stdout.String())
+	if filepath.Dir(tokenPath) != filepath.Join(root, "keys") {
+		t.Fatal("PostgreSQL enrollment token was stored outside the configured key directory")
+	}
 	if _, err := os.Stat(tokenPath); err != nil {
 		t.Fatalf("PostgreSQL enrollment token was not created near the configured key file: %v", err)
 	}
@@ -170,6 +173,44 @@ func TestPostgresCLIInitAndOperatorEnrollment(t *testing.T) {
 	if err != nil || loaded.Database.Driver != "postgres" {
 		t.Fatalf("load configured backend: %v", err)
 	}
+}
+
+func TestPostgresBootstrapTokensAreIsolatedByConfig(t *testing.T) {
+	root := t.TempDir()
+	initialize := func(name string) (string, []byte) {
+		t.Helper()
+		path := filepath.Join(root, name+".toml")
+		writePostgresCLIConfig(t, path, testdb.PostgresDSN(t))
+		var stdout, stderr bytes.Buffer
+		if code := Run(t.Context(), []string{"init", "--config", path}, nil, &stdout, &stderr); code != 0 {
+			t.Fatalf("init failed for %s (%d): %s", name, code, stderr.String())
+		}
+		tokenPath := printedBootstrapPath(t, stdout.String())
+		payload, err := os.ReadFile(tokenPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tokenPath, payload
+	}
+	firstPath, firstToken := initialize("first")
+	secondPath, secondToken := initialize("second")
+	if firstPath == secondPath || bytes.Equal(firstToken, secondToken) {
+		t.Fatal("distinct PostgreSQL installations share an enrollment token file or credential")
+	}
+	currentFirst, err := os.ReadFile(firstPath)
+	if err != nil || !bytes.Equal(currentFirst, firstToken) {
+		t.Fatalf("the second installation replaced the first token: %v", err)
+	}
+}
+
+func printedBootstrapPath(t *testing.T, stdout string) string {
+	t.Helper()
+	_, details, found := strings.Cut(stdout, "init: ok; enrollment file ")
+	name, _, hasExpiry := strings.Cut(details, " expires ")
+	if !found || !hasExpiry || name == "" {
+		t.Fatal("init did not identify the enrollment file")
+	}
+	return name
 }
 
 func writePostgresCLIConfig(t *testing.T, path, dsn string) {

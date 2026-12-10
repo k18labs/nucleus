@@ -52,6 +52,6 @@ nucleus doctor --config nucleus.toml
 nucleus serve --config nucleus.toml
 ```
 
-`migrate` applies pending migrations and `serve` also applies them during startup. PostgreSQL `init` stores the local enrollment token beside `security.key_file`. Run `operator enroll` with the same configuration. PostgreSQL `doctor` checks the existing migration catalog in a read-only transaction. `migrate` and `doctor` report the selected engine without showing the connection URL.
+`migrate` applies pending migrations and `serve` also applies them during startup. PostgreSQL `init` prints the path to its enrollment token beside `security.key_file`. The filename is specific to the absolute configuration path, so installations can use the same key directory. Run `operator enroll` with the same configuration path. PostgreSQL `doctor` checks the existing migration catalog in a read-only transaction. `migrate` and `doctor` report the selected engine without showing the connection URL.
 
 An engine change with existing data requires a separate logical export and import process.

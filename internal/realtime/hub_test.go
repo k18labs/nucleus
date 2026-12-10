@@ -2383,7 +2383,8 @@ func TestHubPruneProcessesMoreThanOneBatchAndReportsMetrics(t *testing.T) {
 
 type failingPruneOutbox struct {
 	outbox.Repository
-	err error
+	err    error
+	cancel context.CancelFunc
 }
 
 type blockingPruneOutbox struct {
@@ -2404,6 +2405,9 @@ func (r *blockingPruneOutbox) Prune(ctx context.Context, scope identity.ProjectS
 }
 
 func (r failingPruneOutbox) Prune(context.Context, identity.ProjectScope, time.Time, int) (int, error) {
+	if r.cancel != nil {
+		r.cancel()
+	}
 	return 0, r.err
 }
 
@@ -2415,6 +2419,45 @@ func TestHubRetentionFailureIsReturnedAndCounted(t *testing.T) {
 	}
 	if got := h.hub.Stats().RetentionFailures; got != 1 {
 		t.Fatalf("retention failure metric=%d; want 1", got)
+	}
+}
+
+func TestHubRetentionCancellationDoesNotCountAsFailure(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	blocked := &blockingPruneOutbox{countingOutbox: h.events, started: make(chan struct{}), release: make(chan struct{})}
+	h.hub.events = blocked
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- h.hub.prune(ctx) }()
+	select {
+	case <-blocked.started:
+		cancel()
+	case <-ctx.Done():
+		t.Fatal("retention did not start")
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("retention returned %v, want cancellation", err)
+	}
+	if got := h.hub.Stats().RetentionFailures; got != 0 {
+		t.Fatalf("orderly retention cancellation counted as a failure: %d", got)
+	}
+}
+
+func TestHubRetentionKeepsFailureBeforeCancellation(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	if _, err := projects.NewRepository(dbx.New(h.f.db, dbx.SQLite)).Create(t.Context(), "Another project", "retention-other"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	failure := errors.New("simulated prune failure before shutdown")
+	h.hub.events = failingPruneOutbox{Repository: h.events, err: failure, cancel: cancel}
+	if err := h.hub.prune(ctx); !errors.Is(err, failure) {
+		t.Errorf("retention returned %v, want the repository failure", err)
+	}
+	if got := h.hub.Stats().RetentionFailures; got != 1 {
+		t.Fatalf("retention failure was lost during shutdown: %d", got)
 	}
 }
 

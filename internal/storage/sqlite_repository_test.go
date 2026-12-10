@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -357,15 +358,23 @@ func TestStorageRepositoryRollsBackCompletionIfBlobMetadataConflicts(t *testing.
 		second := createBucket(t, repo, b, "files")
 		committed := complete(t, repo, a, reserve(t, repo, a, first.ID, 1))
 		pending := reserve(t, repo, b, second.ID, 1)
-		payload := ObjectCompletion{BlobID: committed.BlobID, Size: 1}
-		if _, err := repo.CompleteUpload(t.Context(), b, second.ID, pending.ID, payload, testAudit); !errors.Is(err, ErrConflict) {
-			t.Fatalf("reuse of committed blob ID: %v", err)
+		const setBlobID = "UPDATE objects SET blob_id=? WHERE project_id=? AND id=?"
+		// Older objects could use blob IDs independent of their reservations.
+		if _, err := repo.db.ExecContext(t.Context(), setBlobID, pending.ID, a.ProjectID(), committed.ID); err != nil {
+			t.Fatal(err)
+		}
+		payload := ObjectCompletion{BlobID: pending.ID, Size: pending.ExpectedSize}
+		if _, err := repo.CompleteUpload(t.Context(), b, second.ID, pending.ID, payload, testAudit); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "blob ID already exists") {
+			t.Fatalf("uniqueness conflict when writing object metadata: %v", err)
 		}
 		if upload, err := repo.GetUpload(t.Context(), b, second.ID, pending.ID, testNow); err != nil || upload.State != UploadReserved {
 			t.Fatalf("upload state after failed metadata write: %+v, %v", upload, err)
 		}
 		if objects, err := repo.ListObjects(t.Context(), b, second.ID, "", 10); err != nil || len(objects) != 0 {
 			t.Fatalf("objects after failed metadata write: %+v, %v", objects, err)
+		}
+		if _, err := repo.db.ExecContext(t.Context(), setBlobID, committed.BlobID, a.ProjectID(), committed.ID); err != nil {
+			t.Fatal(err)
 		}
 		complete(t, repo, b, pending)
 		if _, err := repo.ReleaseUpload(t.Context(), b, second.ID, pending.ID, testNow, testAudit); !errors.Is(err, ErrConflict) {
