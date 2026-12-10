@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,19 +27,22 @@ func NewScheduler(service *Service, poll time.Duration, batch int) (*Scheduler, 
 	return &Scheduler{service: service, poll: poll, batch: batch}, nil
 }
 
-// Run captures one startup cutoff. A standby keeps that cutoff on takeover,
-// so an already-running process can deliver the most recent live occurrence.
+// Run uses the startup cutoff shared by the continuous group of live schedulers.
+// Runtime registries are assembled before startup. An empty runtime stays idle.
 func (s *Scheduler) Run(ctx context.Context) error {
 	if ctx == nil {
 		return ErrInvalid
+	}
+	if len(s.service.registry.names()) == 0 {
+		return nil
 	}
 	start := s.service.clock().UTC().Truncate(time.Microsecond)
 	if !validTime(start) {
 		return ErrInvalid
 	}
-	err := s.service.repo.runScheduler(ctx, newWorkerScope(), s.poll, func(w scheduleWriter) error {
+	err := s.service.repo.runScheduler(ctx, newWorkerScope(), s.poll, start, func(w scheduleWriter, cutoff time.Time) error {
 		for ctx.Err() == nil {
-			if err := s.tick(ctx, w, start, s.service.clock()); err != nil {
+			if err := s.tick(ctx, w, cutoff, s.service.clock()); err != nil {
 				return err
 			}
 			if !waitForSchedulePoll(ctx, s.poll) {
@@ -68,28 +70,37 @@ func waitForSchedulePoll(ctx context.Context, d time.Duration) bool {
 
 type scheduleWriter struct{ db transactionSource }
 
-// A schema can have many PostgreSQL job workers. Only the elected scheduler
-// performs startup skipping. In particular, a newly joining process cannot
-// skip a live leader's imminent occurrence. The SQLite server already owns
-// its database for its lifetime.
-func (r *repository) runScheduler(ctx context.Context, scope WorkerScope, poll time.Duration, run func(scheduleWriter) error) error {
+const (
+	// These two-int lock classes are distinct from the storage and migration locks.
+	schedulerLeaderClass int32 = 0x6e736368
+	schedulerMemberClass int32 = 0x6e736370
+)
+
+// Joining and leading are separate. Every PostgreSQL participant holds a
+// shared membership lock for its lifetime, including while waiting to lead.
+func (r *repository) runScheduler(ctx context.Context, scope WorkerScope, poll time.Duration, start time.Time, run func(scheduleWriter, time.Time) error) error {
 	if !scope.trusted {
 		return ErrDenied
 	}
 	if r.db.Dialect() == dbx.SQLite {
-		return run(scheduleWriter{r.db})
+		// Standalone serve owns the database for its lifetime.
+		if _, err := r.db.ExecContext(ctx, "UPDATE queue_scheduler_epoch SET startup_cutoff=? WHERE slot=1", stamp(start)); err != nil {
+			return databaseError(ctx, err)
+		}
+		return run(scheduleWriter{r.db}, start)
 	}
 	err := r.db.WithDedicatedSession(ctx, func(session *dbx.Session) error {
+		namespace, cutoff, err := joinSchedulerEpoch(ctx, session, start)
+		if err != nil {
+			return err
+		}
 		for ctx.Err() == nil {
 			var elected bool
-			// A separate two-int lock class from server storage and bigint migrations.
-			err := session.QueryRowContext(ctx, `SELECT pg_catalog.pg_try_advisory_lock(?,n.oid::integer)
- FROM pg_catalog.pg_namespace n WHERE n.nspname=pg_catalog.current_schema()`, int32(0x6e736368)).Scan(&elected)
-			if err != nil {
-				return databaseError(ctx, err)
+			if err := session.QueryRowContext(ctx, "SELECT pg_catalog.pg_try_advisory_lock(?,?)", schedulerLeaderClass, namespace).Scan(&elected); err != nil {
+				return err
 			}
 			if elected {
-				return run(scheduleWriter{session})
+				return run(scheduleWriter{session}, cutoff)
 			}
 			if !waitForSchedulePoll(ctx, poll) {
 				break
@@ -100,18 +111,56 @@ func (r *repository) runScheduler(ctx context.Context, scope WorkerScope, poll t
 	return databaseError(ctx, err)
 }
 
+// The singleton row serializes joins. Cold startup obtains the exclusive
+// transaction lock because no previous member remains. Acquiring a shared
+// session lock before commit preserves membership when that exclusive lock
+// is released. The last departing session implicitly ends the epoch.
+func joinSchedulerEpoch(ctx context.Context, session *dbx.Session, start time.Time) (int32, time.Time, error) {
+	tx, err := session.BeginWriteTx(ctx)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	defer tx.Rollback()
+	stored := dbx.Timestamp{Layout: timeLayout}
+	var namespace int32
+	err = tx.QueryRowContext(ctx, `SELECT e.startup_cutoff,n.oid::integer
+ FROM queue_scheduler_epoch e JOIN pg_catalog.pg_namespace n ON n.nspname=pg_catalog.current_schema()
+ WHERE e.slot=1 FOR UPDATE OF e`).Scan(&stored, &namespace)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	var first bool
+	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.pg_try_advisory_xact_lock(?,?)", schedulerMemberClass, namespace).Scan(&first); err != nil {
+		return 0, time.Time{}, err
+	}
+	cutoff := start
+	if first {
+		if _, err := tx.ExecContext(ctx, "UPDATE queue_scheduler_epoch SET startup_cutoff=? WHERE slot=1", stamp(start)); err != nil {
+			return 0, time.Time{}, err
+		}
+	} else {
+		cutoff, err = time.Parse(timeLayout, stored.String)
+		if err != nil {
+			return 0, time.Time{}, ErrPersistence
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.pg_advisory_lock_shared(?,?)", schedulerMemberClass, namespace); err != nil {
+		return 0, time.Time{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, time.Time{}, err
+	}
+	return namespace, cutoff, nil
+}
+
 // tick holds each schedule lock for one transaction and visits at most batch
 // schedules. Every processed next_run advances beyond this fixed poll time.
 func (s *Scheduler) tick(ctx context.Context, w scheduleWriter, start, now time.Time) error {
 	if !validTime(now) || !validTime(start) {
 		return ErrInvalid
 	}
-	names := s.service.registry.names()
-	if len(names) == 0 {
-		return nil
-	}
 	for range s.batch {
-		processed, err := w.advance(ctx, names, s.service.limits.MaxPayloadBytes, start, now)
+		processed, err := w.advance(ctx, s.service.limits.MaxPayloadBytes, start, now)
 		if err != nil || !processed {
 			return err
 		}
@@ -135,7 +184,7 @@ func scheduleWindow(first, now time.Time, every time.Duration) (time.Time, time.
 	return due, next, nil
 }
 
-func (w scheduleWriter) advance(ctx context.Context, names []string, limit int, start, now time.Time) (bool, error) {
+func (w scheduleWriter) advance(ctx context.Context, limit int, start, now time.Time) (bool, error) {
 	tx, err := queueWrite(ctx, w.db)
 	if err != nil {
 		return false, err
@@ -146,17 +195,12 @@ func (w scheduleWriter) advance(ctx context.Context, names []string, limit int, 
 	if tx.Dialect() == dbx.Postgres {
 		active, lock = "s.active", " FOR UPDATE OF s SKIP LOCKED"
 	}
-	slots := strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")
-	args := []any{stamp(now)}
-	for _, name := range names {
-		args = append(args, name)
-	}
 	var project, id, queue, handler string
 	var ms int64
 	first := dbx.Timestamp{Layout: timeLayout}
 	err = tx.QueryRowContext(ctx, `SELECT s.project_id,s.id,s.queue_id,s.handler,s.interval_ms,s.next_run
- FROM schedules s WHERE `+active+` AND s.next_run<=? AND s.handler IN (`+slots+`)
- ORDER BY s.next_run,s.project_id,s.id LIMIT 1`+lock, args...).Scan(&project, &id, &queue, &handler, &ms, &first)
+ FROM schedules s WHERE `+active+` AND s.next_run<=?
+ ORDER BY s.next_run,s.project_id,s.id LIMIT 1`+lock, stamp(now)).Scan(&project, &id, &queue, &handler, &ms, &first)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

@@ -29,7 +29,7 @@ type scheduleRepository interface {
 	saveSchedule(context.Context, identity.ProjectScope, string, ScheduleDefinition, time.Time) (Schedule, error)
 	getSchedule(context.Context, identity.ProjectScope, string, string) (Schedule, error)
 	disableSchedule(context.Context, identity.ProjectScope, string, string) error
-	runScheduler(context.Context, WorkerScope, time.Duration, func(scheduleWriter) error) error
+	runScheduler(context.Context, WorkerScope, time.Duration, time.Time, func(scheduleWriter, time.Time) error) error
 }
 
 func validInterval(d time.Duration) bool {

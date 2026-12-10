@@ -14,7 +14,7 @@ func TestDurableQueuesMigration(t *testing.T) {
 		projectA = "10000000-0000-4000-8000-000000000001"
 		projectB = "10000000-0000-4000-8000-000000000002"
 	)
-	for _, name := range []string{"fresh", "upgrade"} {
+	for _, name := range []string{"fresh", "upgrade", "upgrade21"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			db := openDatabase(t)
@@ -29,14 +29,22 @@ func TestDurableQueuesMigration(t *testing.T) {
 					VALUES (?, 'a', 'Project A', 'active', '2026-12-10T00:00:00Z'),
 					       (?, 'b', 'Project B', 'active', '2026-12-10T00:00:00Z')`, projectA, projectB)
 			}
-			if name == "upgrade" {
+			if name != "fresh" {
 				prefix := migrationPrefix(t, "migrations/00[01][0-9]_*.sql")
 				const path = "migrations/0020_realtime_checkpoint_repair.sql"
 				prefix[path] = migrationPrefix(t, path)[path]
+				if name == "upgrade21" {
+					const qpath = "migrations/0021_durable_queues.sql"
+					prefix[qpath] = migrationPrefix(t, qpath)[qpath]
+				}
 				if err := migrate(ctx, db, prefix); err != nil {
 					t.Fatal(err)
 				}
 				addProjects()
+			}
+			if name == "upgrade21" {
+				exec(`INSERT INTO queues(project_id,id,name,retry_policy_json,concurrency_limit) VALUES('10000000-0000-4000-8000-000000000001','a0000000-0000-4000-8000-000000000001','existing','{}',1)`)
+				exec(`INSERT INTO schedules(project_id,id,queue_id,handler,payload_json,interval_ms,next_run,active) VALUES('10000000-0000-4000-8000-000000000001','a0000000-0000-4000-8000-000000000002','a0000000-0000-4000-8000-000000000001','work','{}',60000,'2026-12-10T00:00:00.000000Z',TRUE)`)
 			}
 			if err := Migrate(ctx, db); err != nil {
 				t.Fatal(err)
@@ -46,6 +54,16 @@ func TestDurableQueuesMigration(t *testing.T) {
 			}
 			if err := CheckMigrations(ctx, db); err != nil {
 				t.Fatal(err)
+			}
+			var blank bool
+			if err := db.QueryRowContext(ctx, "SELECT startup_cutoff IS NULL FROM queue_scheduler_epoch WHERE slot=1").Scan(&blank); err != nil || !blank {
+				t.Fatalf("scheduler epoch not initialized: %t, %v", blank, err)
+			}
+			if name == "upgrade21" {
+				var active bool
+				if err := db.QueryRowContext(ctx, "SELECT active FROM schedules WHERE id='a0000000-0000-4000-8000-000000000002'").Scan(&active); err != nil || !active {
+					t.Fatalf("v21 schedule not preserved: %t, %v", active, err)
+				}
 			}
 			var projectName string
 			if err := db.QueryRowContext(ctx, "SELECT name FROM projects WHERE id = ?", projectA).Scan(&projectName); err != nil || projectName != "Project A" {

@@ -38,3 +38,4 @@
 - Task 4: minor (deferred): no regression test exercises recovery batches above 256; final whole-change review should triage.
 - Task 4: complete (commits `dd72e3a`..`feb9cd7`).
 - Task 5: scheduler implementation and paired tests complete. PostgreSQL uses one pinned session per scheduler process for schema-scoped leadership. Task 6 must leave a pool slot for the workers and handle loss of the elected session. Independent review pending.
+- Task 5: fix round 1/5 implemented after review of `5b15f63`. Migration 22 preserves one cutoff across overlapping PostgreSQL sessions and resets it on cold startup. The scheduler queues jobs for trusted peer definitions across mixed handler registries. Empty registries skip election. Paired migration and queue tests, queue race tests, and vet passed. Scoped re-review pending.

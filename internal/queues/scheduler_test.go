@@ -232,6 +232,27 @@ func TestSchedulerRunSkipsStartupAndStops(t *testing.T) {
 		if err := f.db.QueryRowContext(t.Context(), "SELECT count(*) FROM jobs WHERE schedule_id=?", sc.ID).Scan(&n); err != nil || n != 1 {
 			t.Fatalf("jobs after restart: %d, %v", n, err)
 		}
+		// All sessions have exited. A new scheduler must overwrite the previous
+		// epoch and skip everything due during the outage.
+		restarted := start.Add(24 * time.Hour)
+		f.clock.Store(restarted.UnixMicro())
+		resumeCtx, stop := context.WithCancel(t.Context())
+		defer stop()
+		go func() { done <- sched.Run(resumeCtx) }()
+		waitNext(restarted.Add(time.Minute))
+		stop()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("restarted scheduler did not stop")
+		}
+		if err := f.db.QueryRowContext(t.Context(), "SELECT count(*) FROM jobs WHERE schedule_id=?", sc.ID).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("cold restart generated missed work: %d, %v", n, err)
+		}
+
 	})
 }
 
@@ -265,7 +286,7 @@ func TestPostgresSchedulerJoiningAndSessionLoss(t *testing.T) {
 		leaderCtx, stopLeader := context.WithCancel(ctx)
 		leaderDone := make(chan error, 1)
 		go func() {
-			leaderDone <- repo.runScheduler(leaderCtx, f.w, 10*time.Millisecond, func(w scheduleWriter) error {
+			leaderDone <- repo.runScheduler(leaderCtx, f.w, 10*time.Millisecond, f.now, func(w scheduleWriter, _ time.Time) error {
 				var pid int
 				if err := w.db.(*dbx.Session).QueryRowContext(leaderCtx, "SELECT pg_catalog.pg_backend_pid()").Scan(&pid); err != nil {
 					return err
@@ -282,7 +303,7 @@ func TestPostgresSchedulerJoiningAndSessionLoss(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("leader did not acquire its session")
 		}
-		f.clock.Store(due.UnixMicro())
+		f.clock.Store(due.Add(10 * time.Second).UnixMicro())
 		standbyCtx, stopStandby := context.WithCancel(ctx)
 		standbyDone := make(chan error, 1)
 		go func() { standbyDone <- scheduler.Run(standbyCtx) }()
@@ -293,14 +314,22 @@ func TestPostgresSchedulerJoiningAndSessionLoss(t *testing.T) {
 			}
 		}()
 		deadline := time.Now().Add(3 * time.Second)
-		for f.pool.Stats().InUse < 2 && time.Now().Before(deadline) {
+		// Wait until both sessions have joined this schema's scheduling epoch.
+		members := func() int {
+			t.Helper()
+			var n int
+			err := f.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_namespace n ON n.oid=l.objid
+ WHERE n.nspname=pg_catalog.current_schema() AND l.locktype='advisory' AND l.classid::bigint=? AND l.objsubid=2 AND l.mode='ShareLock' AND l.granted AND l.database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=pg_catalog.current_database())`, int64(schedulerMemberClass)).Scan(&n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		for members() < 2 && time.Now().Before(deadline) {
 			time.Sleep(time.Millisecond)
 		}
-		if f.pool.Stats().InUse < 2 {
-			t.Fatal("standby did not reserve its session")
-		}
-		if err := scheduler.tick(ctx, owned.writer, f.now, due); err != nil {
-			t.Fatal(err)
+		if members() != 2 {
+			t.Fatal("standby did not join the leader's epoch")
 		}
 		var jobs int
 		count := func() int {
@@ -310,23 +339,26 @@ func TestPostgresSchedulerJoiningAndSessionLoss(t *testing.T) {
 			}
 			return jobs
 		}
-		if count() != 1 {
-			t.Fatal("joining scheduler skipped the live occurrence")
+		if count() != 0 {
+			t.Fatal("standby wrote an occurrence while the leader held its lock")
 		}
 		var terminated bool
 		if err := f.db.QueryRowContext(ctx, "SELECT pg_catalog.pg_terminate_backend(?)", owned.pid).Scan(&terminated); err != nil || !terminated {
 			t.Fatalf("could not terminate fixture leader: %t %v", terminated, err)
 		}
-		f.clock.Store(due.Add(time.Minute).UnixMicro())
 		if err := scheduler.tick(ctx, owned.writer, f.now, svc.clock()); err == nil {
 			t.Fatal("scheduler with disconnected ownership session committed another tick")
 		}
 		deadline = time.Now().Add(3 * time.Second)
-		for count() < 2 && time.Now().Before(deadline) {
+		for count() < 1 && time.Now().Before(deadline) {
 			time.Sleep(5 * time.Millisecond)
 		}
-		if count() != 2 {
-			t.Fatalf("standby takeover queued %d total jobs", jobs)
+		if count() != 1 {
+			t.Fatalf("standby takeover queued %d total jobs, want one due before joining", jobs)
+		}
+		var occurrence string
+		if err := f.db.QueryRowContext(ctx, "SELECT occurrence_id FROM jobs WHERE schedule_id=?", sc.ID).Scan(&occurrence); err != nil || occurrence != stamp(due) {
+			t.Fatalf("takeover occurrence %q, want %s (%v)", occurrence, stamp(due), err)
 		}
 	})
 }
@@ -377,7 +409,7 @@ func TestScheduleTickHonorsBudgetAndCurrentHandlerLimits(t *testing.T) {
 	contract(t, func(f *fixture) {
 		t, ctx := f.t, f.t.Context()
 		svc := queueService(t, f.r, f.now, 64, noWork)
-		if err := svc.registry.Register("removed", noWork); err != nil {
+		if err := svc.registry.Register("peer", noWork); err != nil {
 			t.Fatal(err)
 		}
 		def := scheduleDef(f.q)
@@ -391,8 +423,9 @@ func TestScheduleTickHonorsBudgetAndCurrentHandlerLimits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		def.Handler = "removed"
-		removed, err := svc.CreateSchedule(ctx, f.s, def)
+		def.Handler = "peer"
+		def.Payload = json.RawMessage("{}")
+		peer, err := svc.CreateSchedule(ctx, f.s, def)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -415,11 +448,14 @@ func TestScheduleTickHonorsBudgetAndCurrentHandlerLimits(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := f.db.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE schedule_id IS NOT NULL").Scan(&n); err != nil || n != 3 {
+		if err := f.db.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE schedule_id IS NOT NULL").Scan(&n); err != nil || n != 4 {
 			t.Fatalf("eligible jobs: %d, %v", n, err)
 		}
-		if err := f.db.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE schedule_id IN (?,?)", large.ID, removed.ID).Scan(&n); err != nil || n != 0 {
+		if err := f.db.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE schedule_id=?", large.ID).Scan(&n); err != nil || n != 0 {
 			t.Fatalf("jobs outside current bounds: %d, %v", n, err)
+		}
+		if err := f.db.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE schedule_id=? AND handler=?", peer.ID, "peer").Scan(&n); err != nil || n != 1 {
+			t.Fatalf("supported peer jobs omitted by the scheduler: %d, %v", n, err)
 		}
 	})
 }
@@ -493,4 +529,147 @@ func TestSQLiteScheduleSurvivesCloseAndReopen(t *testing.T) {
 	if rows.Next() || rows.Err() != nil {
 		t.Fatalf("unexpected occurrences after reopen: %v", rows.Err())
 	}
+}
+
+func TestSchedulerWithNoHandlersLeavesEpochAndLockFree(t *testing.T) {
+	contract(t, func(f *fixture) {
+		t, ctx := f.t, f.t.Context()
+		svc, err := NewService(f.r, &Registry{}, Limits{32, 32}, time.Now, func(time.Duration) time.Duration { return 0 })
+		if err != nil {
+			t.Fatal(err)
+		}
+		scheduler, err := NewScheduler(svc, 10*time.Millisecond, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		idle, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if err := scheduler.Run(idle); err != nil || idle.Err() != nil {
+			t.Fatalf("empty scheduler entered runtime: %v, %v", err, idle.Err())
+		}
+		var untouched bool
+		if err := f.db.QueryRowContext(ctx, "SELECT startup_cutoff IS NULL FROM queue_scheduler_epoch WHERE slot=1").Scan(&untouched); err != nil || !untouched {
+			t.Fatalf("empty registry started epoch: %t %v", untouched, err)
+		}
+		if f.db.Dialect() == dbx.Postgres {
+			var free bool
+			if err := f.db.QueryRowContext(ctx, `SELECT pg_catalog.pg_try_advisory_xact_lock(?,oid::integer) FROM pg_catalog.pg_namespace WHERE nspname=pg_catalog.current_schema()`, schedulerLeaderClass).Scan(&free); err != nil || !free {
+				t.Fatalf("empty registry retained leader lock: %t %v", free, err)
+			}
+		}
+	})
+}
+
+func TestPostgresSchedulerConcurrentJoinsShareOneCutoff(t *testing.T) {
+	contract(t, func(f *fixture) {
+		if f.db.Dialect() != dbx.Postgres {
+			return
+		}
+		t := f.t
+		ctx, cancel := context.WithCancel(t.Context())
+		var group sync.WaitGroup
+		defer func() { cancel(); group.Wait() }()
+		type joined struct {
+			cutoff time.Time
+			err    error
+		}
+		joinedCh := make(chan joined, 2)
+		start := make(chan struct{})
+		ready := make(chan struct{}, 2)
+		first, second := f.now, f.now.Add(time.Minute)
+		for _, local := range []time.Time{first, second} {
+			group.Go(func() {
+				err := f.db.WithDedicatedSession(ctx, func(session *dbx.Session) error {
+					ready <- struct{}{}
+					select {
+					case <-start:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+					_, cutoff, err := joinSchedulerEpoch(ctx, session, local)
+					if err != nil {
+						return err
+					}
+					joinedCh <- joined{cutoff: cutoff}
+					<-ctx.Done()
+					return nil
+				})
+				if err != nil {
+					joinedCh <- joined{err: err}
+				}
+			})
+		}
+		for range 2 {
+			select {
+			case <-ready:
+			case <-time.After(3 * time.Second):
+				t.Fatal("concurrent joins did not start")
+			}
+		}
+		close(start)
+		var shared time.Time
+		for range 2 {
+			select {
+			case result := <-joinedCh:
+				if result.err != nil {
+					t.Fatal(result.err)
+				}
+				if shared.IsZero() {
+					shared = result.cutoff
+				}
+				if !result.cutoff.Equal(shared) {
+					t.Fatalf("concurrent joins chose different cutoffs: %s and %s", shared, result.cutoff)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("concurrent joins did not finish")
+			}
+		}
+		if !shared.Equal(first) && !shared.Equal(second) {
+			t.Fatalf("unexpected startup cutoff: %s", shared)
+		}
+		cancel()
+		group.Wait()
+		cold := second.Add(48 * time.Hour)
+		err := f.db.WithDedicatedSession(t.Context(), func(session *dbx.Session) error {
+			_, cutoff, err := joinSchedulerEpoch(t.Context(), session, cold)
+			if err == nil && !cutoff.Equal(cold) {
+				t.Errorf("cold start inherited stale cutoff %s", cutoff)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestScheduleForPeerHandlerCanOnlyBeClaimedByThatPeer(t *testing.T) {
+	contract(t, func(f *fixture) {
+		t, ctx := f.t, f.t.Context()
+		peer := queueService(t, f.r, f.now, 64, noWork)
+		if err := peer.registry.Register("peer", noWork); err != nil {
+			t.Fatal(err)
+		}
+		def := scheduleDef(f.q)
+		def.Handler = "peer"
+		sc, err := peer.CreateSchedule(ctx, f.s, def)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leader := queueService(t, f.r, f.now, 64, noWork)
+		scheduler, err := NewScheduler(leader, 10*time.Millisecond, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := scheduler.tick(ctx, scheduleWriter{f.db}, f.now, sc.NextRun); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := f.r.Claim(ctx, f.w, leader.registry.names(), sc.NextRun, time.Minute); ok || err != nil {
+			t.Fatalf("leader claimed unsupported handler: %t, %v", ok, err)
+		}
+		lease, ok, err := f.r.Claim(ctx, f.w, peer.registry.names(), sc.NextRun, time.Minute)
+		if err != nil || !ok || lease.Job.Handler != "peer" {
+			t.Fatalf("registered peer could not claim job: %t, %v", ok, err)
+		}
+	})
 }

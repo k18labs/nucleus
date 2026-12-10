@@ -96,7 +96,7 @@ func TestMigrateConcurrentStartupAndRestart(t *testing.T) {
 	if err := reopened.QueryRowContext(ctx, "SELECT count(*), min(applied_at) FROM schema_migrations").Scan(&count, &appliedAt); err != nil {
 		t.Fatal(err)
 	}
-	if count != 2 || !appliedAt.Equal(originalTime) {
+	if count != 3 || !appliedAt.Equal(originalTime) {
 		t.Fatalf("migration replay changed catalog: count = %d, timestamp unchanged = %v", count, appliedAt.Equal(originalTime))
 	}
 }
