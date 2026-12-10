@@ -49,8 +49,8 @@ func (a *Adapter) Commit(ctx context.Context, staged storage.StagedBlob, key sto
 			commitTokenMetadata: token.commitID,
 		},
 	}
-	output, copyErr := a.client.CopyObject(ctx, copyInput)
-	if copyErr == nil && output != nil {
+	output, copyErr := a.client.CopyObject(ctx, copyInput, stageSingleAttempt)
+	if copyErr == nil && output != nil && output.CopyObjectResult != nil && aws.ToString(output.CopyObjectResult.ETag) != "" {
 		return nil
 	}
 	if copyErr == nil {

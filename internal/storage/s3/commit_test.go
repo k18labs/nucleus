@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -132,6 +135,63 @@ func TestCommitAmbiguousOwnershipAndConflict(t *testing.T) {
 				t.Fatalf("commit error = %v, failure = %+v, copies = %d, HEADs = %d", err, failure, copies, heads)
 			}
 		})
+	}
+}
+
+func TestCommitDoesNotRetryAmbiguousConditionalCopy(t *testing.T) {
+	var copies, heads atomic.Int32
+	var stageID, commitID atomic.Value
+	const marker = "private-copy-error"
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			copies.Add(1)
+			stageID.Store(r.Header.Get("X-Amz-Meta-Nucleus-Stage-Token"))
+			commitID.Store(r.Header.Get("X-Amz-Meta-Nucleus-Commit-Token"))
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, "<Error><Code>InternalError</Code><Message>"+marker+"</Message></Error>")
+		case http.MethodHead:
+			heads.Add(1)
+			w.Header().Set("X-Amz-Meta-Nucleus-Stage-Token", stageID.Load().(string))
+			w.Header().Set("X-Amz-Meta-Nucleus-Commit-Token", commitID.Load().(string))
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer endpoint.Close()
+	a := localSDK(t, endpoint.URL)
+	token := stageFixture(a, "project-a")
+	key := storage.BlobKey{ProjectID: token.blob.ProjectID, ID: uuid.NewString()}
+	err := a.Commit(t.Context(), token, key)
+	var failure *storage.CommitError
+	if !errors.As(err, &failure) || !failure.Published || strings.Contains(err.Error(), marker) || copies.Load() != 1 || heads.Load() != 1 {
+		t.Fatalf("ambiguous Commit = %v, failure = %+v, copies %d, HEADs %d", err, failure, copies.Load(), heads.Load())
+	}
+}
+
+func TestCommitRejectsEmptySuccessfulCopyResponse(t *testing.T) {
+	var copies, heads atomic.Int32
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			copies.Add(1)
+			w.WriteHeader(http.StatusOK)
+		case http.MethodHead:
+			heads.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer endpoint.Close()
+	a := localSDK(t, endpoint.URL)
+	token := stageFixture(a, "project-a")
+	key := storage.BlobKey{ProjectID: token.blob.ProjectID, ID: uuid.NewString()}
+	err := a.Commit(t.Context(), token, key)
+	var failure *storage.CommitError
+	if !errors.As(err, &failure) || failure.Published || errors.Is(err, storage.ErrConflict) || copies.Load() != 1 || heads.Load() != 1 {
+		t.Fatalf("empty CopyObject response = %v, failure = %+v, copies %d, HEADs %d", err, failure, copies.Load(), heads.Load())
 	}
 }
 
