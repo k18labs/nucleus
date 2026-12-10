@@ -2,7 +2,9 @@ package storage_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,8 +13,10 @@ import (
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/persistence/dbx"
+	"github.com/k18labs/nucleus/internal/persistence/testdb/engines"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/storage"
+	"github.com/k18labs/nucleus/internal/storage/local"
 )
 
 type uncertainCompletion struct {
@@ -21,6 +25,90 @@ type uncertainCompletion struct {
 }
 
 var responseLost = errors.New("completion response lost")
+
+func TestRecoverInterruptedPublicationAfterReopen(t *testing.T) {
+	engines.Run(t, func(t *testing.T, pool *sql.DB, dialect dbx.Dialect) {
+		ctx := t.Context()
+		const projectID = "00000000-0000-4000-8000-000000000101"
+		owner := actor(t, projectID, "00000000-0000-4000-8000-000000000010", identity.PrincipalOperator)
+		db := dbx.New(pool, dialect)
+		if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at) VALUES(?,'recovery','Recovery','active',?)`, projectID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+		limits := storage.Limits{MaxObjectBytes: 4, BucketQuotaBytes: 8, ProjectQuotaBytes: 8, MaxConcurrentUploads: 2, ReservationTTL: time.Minute}
+		build := func(blobs storage.BlobStore) (*storage.Service, storage.Repository) {
+			t.Helper()
+			repo := storage.NewSQLiteRepository(db, limits)
+			svc, err := storage.NewService(repo, blobs, policy.NewSQLiteRepository(db), audit.NewRepository(db), limits, "https://example.test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return svc, repo
+		}
+		root := filepath.Join(t.TempDir(), "blobs")
+		before, err := local.New(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = before.Close() })
+		svc, _ := build(before)
+		bucket, err := svc.CreateBucket(ctx, owner, "private")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := fixture{owner: owner, bucket: bucket, svc: svc}
+		ready := f.put(t)
+		abandoned := f.reserve(t, 4)
+		staged, err := before.Stage(ctx, abandoned.ID, strings.NewReader("data"), limits.MaxObjectBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := before.Commit(ctx, staged, abandoned.ID); err != nil {
+			t.Fatal(err)
+		}
+		// The process stopped after publishing bytes, before the metadata commit.
+		if err := before.Close(); err != nil {
+			t.Fatal(err)
+		}
+		pool.SetMaxIdleConns(0)
+		db = dbx.New(pool, dialect)
+		after, err := local.New(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = after.Close() })
+		restarted, repo := build(after)
+		recovery, err := identity.NewServiceScope("upload-recovery", projectID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := restarted.RecoverProjectUploads(ctx, recovery); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if body, err := after.Open(ctx, abandoned.ID); !errors.Is(err, storage.ErrNotFound) {
+			if body != nil {
+				_ = body.Close()
+			}
+			t.Fatalf("interrupted publication survived recovery: %v", err)
+		}
+		if state, err := repo.GetUpload(ctx, owner, bucket.ID, abandoned.ID, time.Now()); err != nil || state.State != storage.UploadReleased {
+			t.Fatalf("interrupted upload = %+v, %v", state, err)
+		}
+		if object, err := repo.GetObjectByBlobID(ctx, owner, bucket.ID, ready.BlobID); err != nil || object.ID != ready.ID {
+			t.Fatalf("completed object metadata = %+v, %v", object, err)
+		}
+		body, err := after.Open(ctx, ready.BlobID)
+		if err != nil {
+			t.Fatalf("completed object bytes: %v", err)
+		}
+		_ = body.Close()
+		if _, err := restarted.CreateUpload(ctx, owner, bucket.ID, 4); err != nil {
+			t.Fatalf("recovered upload still holds quota: %v", err)
+		}
+	})
+}
 
 func (r *uncertainCompletion) CompleteUpload(ctx context.Context, scope identity.ProjectScope, bucket, id string, o storage.ObjectCompletion, m audit.Metadata) (storage.Object, error) {
 	r.attempted = true

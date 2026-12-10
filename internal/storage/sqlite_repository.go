@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/persistence/dbx"
@@ -48,6 +50,9 @@ func (r *sqliteRepository) CreateBucket(ctx context.Context, scope identity.Proj
 	if now.IsZero() || r.limits.BucketQuotaBytes <= 0 {
 		return Bucket{}, fmt.Errorf("%w: bucket timestamp and positive quota required", ErrInvalid)
 	}
+	if storageIDParam(r.db.Dialect(), scope.ProjectID()) == nil {
+		return Bucket{}, ErrNotFound
+	}
 	id, err := uuid.NewRandom()
 	if err != nil {
 		return Bucket{}, fmt.Errorf("generate bucket ID: %w", err)
@@ -60,11 +65,11 @@ func (r *sqliteRepository) CreateBucket(ctx context.Context, scope identity.Proj
 	bucket, err := scanBucket(tx.QueryRowContext(ctx, `INSERT INTO buckets
 		(project_id, id, name, quota_bytes, policy_version, created_at) VALUES (?, ?, ?, ?, 1, ?)
 		ON CONFLICT(project_id, name) DO NOTHING RETURNING `+bucketColumns,
-		scope.ProjectID(), id.String(), name, r.limits.BucketQuotaBytes, timestamp(now)))
+		scope.ProjectID(), id.String(), name, r.limits.BucketQuotaBytes, storageTimeParam(tx.Dialect(), now)))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return Bucket{}, fmt.Errorf("%w: bucket name already exists", ErrConflict)
-	case sqliteErrorCode(err) == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
+	case storageForeignKeyViolation(err):
 		return Bucket{}, ErrNotFound
 	case err != nil:
 		return Bucket{}, fmt.Errorf("create bucket: %w", err)
@@ -79,8 +84,12 @@ func (r *sqliteRepository) CreateBucket(ctx context.Context, scope identity.Proj
 		return Bucket{}, err
 	}
 	for _, action := range []string{"object.create", "object.read", "object.delete"} {
+		ruleID, err := uuid.NewRandom()
+		if err != nil {
+			return Bucket{}, fmt.Errorf("generate bucket policy ID: %w", err)
+		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO policies(project_id,id,resource_type,resource_id,action,effect,expression_json,version,created_at)
-   VALUES (?,lower(hex(randomblob(16))),'object',?,?,'allow',?,1,?)`, scope.ProjectID(), bucket.ID, action, string(expression), timestamp(now)); err != nil {
+   VALUES (?,?,'object',?,?,'allow',?,1,?)`, scope.ProjectID(), strings.ReplaceAll(ruleID.String(), "-", ""), bucket.ID, action, string(expression), storageTimeParam(tx.Dialect(), now)); err != nil {
 			return Bucket{}, err
 		}
 	}
@@ -95,7 +104,7 @@ func (r *sqliteRepository) GetBucket(ctx context.Context, scope identity.Project
 		return Bucket{}, err
 	}
 	bucket, err := scanBucket(r.db.QueryRowContext(ctx, `SELECT `+bucketColumns+` FROM buckets WHERE project_id = ? AND id = ?`,
-		scope.ProjectID(), bucketID))
+		storageIDParam(r.db.Dialect(), scope.ProjectID()), storageIDParam(r.db.Dialect(), bucketID)))
 	return bucket, lookupError("get bucket", err)
 }
 
@@ -107,7 +116,8 @@ func (r *sqliteRepository) ListBuckets(ctx context.Context, scope identity.Proje
 		return nil, err
 	}
 	buckets, err := queryAll(ctx, r.db, scanBucket,
-		`SELECT `+bucketColumns+` FROM buckets WHERE project_id = ? AND id > ? ORDER BY id LIMIT ?`, scope.ProjectID(), afterID, limit)
+		`SELECT `+bucketColumns+` FROM buckets WHERE project_id = ? AND `+storageCursorPredicate(r.db.Dialect(), afterID)+` ORDER BY id LIMIT ?`,
+		storageIDParam(r.db.Dialect(), scope.ProjectID()), afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list buckets: %w", err)
 	}
@@ -119,7 +129,8 @@ func (r *sqliteRepository) GetObject(ctx context.Context, scope identity.Project
 		return Object{}, err
 	}
 	object, err := scanObject(r.db.QueryRowContext(ctx, `SELECT `+objectColumns+` FROM objects
-		WHERE project_id = ? AND bucket_id = ? AND id = ? AND status = 'ready'`, scope.ProjectID(), bucketID, objectID))
+		WHERE project_id = ? AND bucket_id = ? AND id = ? AND status = 'ready'`,
+		storageIDParam(r.db.Dialect(), scope.ProjectID()), storageIDParam(r.db.Dialect(), bucketID), storageIDParam(r.db.Dialect(), objectID)))
 	return object, lookupError("get object", err)
 }
 
@@ -131,8 +142,8 @@ func (r *sqliteRepository) ListObjects(ctx context.Context, scope identity.Proje
 		return nil, err
 	}
 	objects, err := queryAll(ctx, r.db, scanObject, `SELECT `+objectColumns+` FROM objects
-		WHERE project_id = ? AND bucket_id = ? AND id > ? AND status = 'ready' ORDER BY id LIMIT ?`,
-		scope.ProjectID(), bucketID, afterID, limit)
+		WHERE project_id = ? AND bucket_id = ? AND `+storageCursorPredicate(r.db.Dialect(), afterID)+` AND status = 'ready' ORDER BY id LIMIT ?`,
+		storageIDParam(r.db.Dialect(), scope.ProjectID()), storageIDParam(r.db.Dialect(), bucketID), afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list objects: %w", err)
 	}
@@ -150,7 +161,7 @@ func (r *sqliteRepository) DeleteObject(ctx context.Context, scope identity.Proj
 	defer tx.Rollback()
 	object, err := scanObject(tx.QueryRowContext(ctx, `DELETE FROM objects
 		WHERE project_id = ? AND bucket_id = ? AND id = ? AND status = 'ready'
-		RETURNING `+objectColumns, scope.ProjectID(), bucketID, objectID))
+		RETURNING `+objectColumns, storageIDParam(tx.Dialect(), scope.ProjectID()), storageIDParam(tx.Dialect(), bucketID), storageIDParam(tx.Dialect(), objectID)))
 	if err != nil {
 		return Object{}, lookupError("delete object", err)
 	}
@@ -174,14 +185,17 @@ func (r *sqliteRepository) ReserveUpload(ctx context.Context, scope identity.Pro
 	if err != nil {
 		return Upload{}, fmt.Errorf("generate upload ID: %w", err)
 	}
-	tx, now, err := r.beginUploadWrite(ctx)
+	tx, err := r.beginUploadWrite(ctx, scope.ProjectID())
 	if err != nil {
 		return Upload{}, fmt.Errorf("begin upload reservation: %w", err)
 	}
 	defer tx.Rollback()
+	now := r.now()
+	dialect := tx.Dialect()
 
 	// Older completed objects used blob IDs independent of their reservations.
-	// Check that globally unique namespace while holding the SQLite writer lock.
+	// Check that globally unique namespace. New objects use their reservation's
+	// ID, whose cross-project uniqueness is enforced by the uploads index.
 	var occupied bool
 	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM objects WHERE blob_id=?)", id.String()).Scan(&occupied); err != nil {
 		return Upload{}, err
@@ -191,19 +205,27 @@ func (r *sqliteRepository) ReserveUpload(ctx context.Context, scope identity.Pro
 	}
 	// Persist expired states before reassigning capacity.
 	if _, err := tx.ExecContext(ctx, `UPDATE uploads SET state = 'expired'
-		WHERE project_id = ? AND state = 'reserved' AND expires_at <= ?`, scope.ProjectID(), timestamp(now)); err != nil {
+		WHERE project_id = ? AND state = 'reserved' AND expires_at <= ?`, scope.ProjectID(), storageTimeParam(dialect, now)); err != nil {
 		return Upload{}, fmt.Errorf("expire upload reservations: %w", err)
 	}
 	// Include the candidate in all quota measurements. Rollback removes it
 	// if admitting it would exceed a limit.
+	if storageIDParam(dialect, bucketID) == nil {
+		return Upload{}, ErrNotFound
+	}
+	expires := now.Add(limits.ReservationTTL)
+	if dialect == dbx.Postgres && expires.Nanosecond()%int(time.Microsecond) != 0 {
+		// Preserve the full reservation lifetime at PostgreSQL's precision.
+		expires = expires.Truncate(time.Microsecond).Add(time.Microsecond)
+	}
 	upload, err := scanUpload(tx.QueryRowContext(ctx, `INSERT INTO uploads
 		(project_id, bucket_id, id, expected_size, expires_at, state, created_at)
 		VALUES (?, ?, ?, ?, ?, 'reserved', ?) RETURNING `+uploadColumns,
-		scope.ProjectID(), bucketID, id.String(), expectedSize, timestamp(now.Add(limits.ReservationTTL)), timestamp(now)), now)
-	if sqliteErrorCode(err) == sqlite3.SQLITE_CONSTRAINT_UNIQUE || sqliteErrorCode(err) == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY {
+		scope.ProjectID(), bucketID, id.String(), expectedSize, storageTimeParam(dialect, expires), storageTimeParam(dialect, now)), now)
+	if storageUniqueViolation(err) {
 		return Upload{}, ErrConflict
 	}
-	if sqliteErrorCode(err) == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY {
+	if storageForeignKeyViolation(err) {
 		return Upload{}, ErrNotFound
 	}
 	if err != nil {
@@ -221,18 +243,27 @@ func (r *sqliteRepository) ReserveUpload(ctx context.Context, scope identity.Pro
 	return upload, nil
 }
 
-func (r *sqliteRepository) beginUploadWrite(ctx context.Context) (*dbx.Tx, time.Time, error) {
-	tx, err := r.db.BeginTx(ctx, nil)
+func (r *sqliteRepository) beginUploadWrite(ctx context.Context, projectID string) (*dbx.Tx, error) {
+	tx, err := r.db.BeginWriteTx(ctx)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, err
 	}
-	// SQLite begins a deferred transaction. A write statement acquires its
-	// writer lock even when no rows match. Read the clock after that wait.
-	if _, err := tx.ExecContext(ctx, "UPDATE uploads SET state = state WHERE 0"); err != nil {
+	if tx.Dialect() == dbx.Postgres {
+		// The limits span every bucket in the project. Serialize quota reads
+		// and state transitions without locking uploads in other projects.
+		var lockedProject string
+		err = tx.QueryRowContext(ctx, "SELECT id FROM projects WHERE id=? FOR NO KEY UPDATE", storageIDParam(tx.Dialect(), projectID)).Scan(&lockedProject)
+		err = lookupError("lock project upload state", err)
+	} else {
+		// SQLite starts a deferred transaction. A write acquires its lock
+		// even when no rows match. Callers read the clock after the wait.
+		_, err = tx.ExecContext(ctx, "UPDATE uploads SET state = state WHERE 0")
+	}
+	if err != nil {
 		_ = tx.Rollback()
-		return nil, time.Time{}, err
+		return nil, err
 	}
-	return tx, r.now(), nil
+	return tx, nil
 }
 
 func checkQuota(ctx context.Context, tx *dbx.Tx, limits Limits, upload Upload) error {
@@ -241,7 +272,7 @@ func checkQuota(ctx context.Context, tx *dbx.Tx, limits Limits, upload Upload) e
 	err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(expected_size), 0),
 		COALESCE(SUM(CASE WHEN bucket_id = ? THEN expected_size ELSE 0 END), 0)
 		FROM uploads WHERE project_id = ? AND `+activeUpload,
-		upload.BucketID, upload.ProjectID, timestamp(upload.CreatedAt)).Scan(&count, &projectReserved, &bucketReserved)
+		upload.BucketID, upload.ProjectID, storageTimeParam(tx.Dialect(), upload.CreatedAt)).Scan(&count, &projectReserved, &bucketReserved)
 	if err != nil {
 		return fmt.Errorf("read reserved storage quota: %w", err)
 	}
@@ -277,11 +308,12 @@ func (r *sqliteRepository) GetUpload(ctx context.Context, scope identity.Project
 
 type rowQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *dbx.Row
+	Dialect() dbx.Dialect
 }
 
 func getUpload(ctx context.Context, q rowQuerier, projectID, bucketID, uploadID string, now time.Time) (Upload, error) {
 	upload, err := scanUpload(q.QueryRowContext(ctx, `SELECT `+uploadColumns+` FROM uploads
-		WHERE project_id = ? AND bucket_id = ? AND id = ?`, projectID, bucketID, uploadID), now)
+		WHERE project_id = ? AND bucket_id = ? AND id = ?`, storageIDParam(q.Dialect(), projectID), storageIDParam(q.Dialect(), bucketID), storageIDParam(q.Dialect(), uploadID)), now)
 	return upload, lookupError("get upload", err)
 }
 
@@ -300,15 +332,22 @@ func (r *sqliteRepository) CompleteUpload(ctx context.Context, scope identity.Pr
 	if err != nil {
 		return Object{}, fmt.Errorf("generate object ID: %w", err)
 	}
-	tx, now, err := r.beginUploadWrite(ctx)
+	tx, err := r.beginUploadWrite(ctx, scope.ProjectID())
 	if err != nil {
 		return Object{}, fmt.Errorf("begin upload completion: %w", err)
 	}
 	defer tx.Rollback()
+	dialect := tx.Dialect()
+	bucketKey := storageIDParam(dialect, bucketID)
+	uploadKey := storageIDParam(dialect, uploadID)
 
 	if completion.PolicyVersion != 0 {
 		var version int64
-		err = tx.QueryRowContext(ctx, "SELECT policy_version FROM buckets WHERE project_id=? AND id=?", scope.ProjectID(), bucketID).Scan(&version)
+		query := "SELECT policy_version FROM buckets WHERE project_id=? AND id=?"
+		if dialect == dbx.Postgres {
+			query += " FOR SHARE"
+		}
+		err = tx.QueryRowContext(ctx, query, scope.ProjectID(), bucketKey).Scan(&version)
 		if err != nil {
 			return Object{}, lookupError("get bucket version", err)
 		}
@@ -316,10 +355,11 @@ func (r *sqliteRepository) CompleteUpload(ctx context.Context, scope identity.Pr
 			return Object{}, ErrConflict
 		}
 	}
+	now := r.now()
 	var expectedSize int64
 	err = tx.QueryRowContext(ctx, `UPDATE uploads SET state = 'completed'
 		WHERE project_id = ? AND bucket_id = ? AND id = ? AND `+activeUpload+` RETURNING expected_size`,
-		scope.ProjectID(), bucketID, uploadID, timestamp(now)).Scan(&expectedSize)
+		scope.ProjectID(), bucketKey, uploadKey, storageTimeParam(dialect, now)).Scan(&expectedSize)
 	if errors.Is(err, sql.ErrNoRows) {
 		upload, err := getUpload(ctx, tx, scope.ProjectID(), bucketID, uploadID, now)
 		if err != nil {
@@ -340,8 +380,8 @@ func (r *sqliteRepository) CompleteUpload(ctx context.Context, scope identity.Pr
 		(project_id, bucket_id, id, object_key, blob_id, size, digest, content_type, status, version, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ready', 1, ?) RETURNING `+objectColumns,
 		scope.ProjectID(), bucketID, id.String(), completion.ObjectKey, completion.BlobID,
-		completion.Size, completion.Digest[:], completion.ContentType, timestamp(now)))
-	if sqliteErrorCode(err) == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+		completion.Size, completion.Digest[:], completion.ContentType, storageTimeParam(dialect, now)))
+	if storageUniqueViolation(err) {
 		return Object{}, fmt.Errorf("%w: blob ID already exists", ErrConflict)
 	}
 	if err != nil {
@@ -360,15 +400,16 @@ func (r *sqliteRepository) ReleaseUpload(ctx context.Context, scope identity.Pro
 	if now.IsZero() {
 		return Upload{}, fmt.Errorf("%w: upload timestamp required", ErrInvalid)
 	}
-	tx, err := r.db.BeginTx(ctx, nil)
+	tx, err := r.beginUploadWrite(ctx, scope.ProjectID())
 	if err != nil {
 		return Upload{}, err
 	}
 	defer tx.Rollback()
+	dialect := tx.Dialect()
 	upload, err := scanUpload(tx.QueryRowContext(ctx, `UPDATE uploads
 		SET state = CASE WHEN expires_at <= ? THEN 'expired' ELSE 'released' END
 		WHERE project_id = ? AND bucket_id = ? AND id = ? AND state = 'reserved' RETURNING `+uploadColumns,
-		timestamp(now), scope.ProjectID(), bucketID, uploadID), now)
+		storageTimeParam(dialect, now), scope.ProjectID(), storageIDParam(dialect, bucketID), storageIDParam(dialect, uploadID)), now)
 	if errors.Is(err, sql.ErrNoRows) {
 		upload, err = getUpload(ctx, tx, scope.ProjectID(), bucketID, uploadID, now)
 		if err == nil && upload.State == UploadCompleted {
@@ -394,7 +435,7 @@ func (r *sqliteRepository) CountActiveUploads(ctx context.Context, scope identit
 	}
 	var count int
 	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM uploads WHERE project_id = ? AND `+activeUpload,
-		scope.ProjectID(), timestamp(now)).Scan(&count); err != nil {
+		storageIDParam(r.db.Dialect(), scope.ProjectID()), storageTimeParam(r.db.Dialect(), now)).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count active uploads: %w", err)
 	}
 	return count, nil
@@ -414,8 +455,30 @@ func checkListLimit(limit int) error {
 	return nil
 }
 
-func timestamp(t time.Time) string {
+func storageTimeParam(dialect dbx.Dialect, t time.Time) any {
+	if dialect == dbx.Postgres {
+		return t.UTC().Truncate(time.Microsecond)
+	}
 	return t.UTC().Format(timestampLayout)
+}
+
+func storageIDParam(dialect dbx.Dialect, id string) any {
+	if dialect == dbx.Postgres && !canonicalStorageID(id) {
+		return nil
+	}
+	return id
+}
+
+func storageCursorPredicate(dialect dbx.Dialect, afterID string) string {
+	if dialect == dbx.Postgres && !canonicalStorageID(afterID) {
+		return `CAST(id AS text) COLLATE "C" > ?`
+	}
+	return `id > ?`
+}
+
+func canonicalStorageID(value string) bool {
+	id, err := uuid.Parse(value)
+	return err == nil && id.String() == value
 }
 
 func validText(value string, maxBytes int) bool {
@@ -440,25 +503,42 @@ func sqliteErrorCode(err error) int {
 	return 0
 }
 
+func storageForeignKeyViolation(err error) bool {
+	return sqliteErrorCode(err) == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY || storageSQLState(err) == "23503"
+}
+
+func storageUniqueViolation(err error) bool {
+	code := sqliteErrorCode(err)
+	return code == sqlite3.SQLITE_CONSTRAINT_UNIQUE || code == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY || storageSQLState(err) == "23505"
+}
+
+func storageSQLState(err error) string {
+	var pgError *pgconn.PgError
+	if errors.As(err, &pgError) {
+		return pgError.Code
+	}
+	return ""
+}
+
 type rowScanner interface {
 	Scan(...any) error
 }
 
 func scanBucket(row rowScanner) (Bucket, error) {
 	var bucket Bucket
-	var created string
+	created := dbx.Timestamp{Layout: timestampLayout}
 	if err := row.Scan(&bucket.ProjectID, &bucket.ID, &bucket.Name, &bucket.QuotaBytes, &bucket.PolicyVersion, &created); err != nil {
 		return Bucket{}, err
 	}
 	var err error
-	bucket.CreatedAt, err = time.Parse(timestampLayout, created)
+	bucket.CreatedAt, err = time.Parse(timestampLayout, created.String)
 	return bucket, err
 }
 
 func scanObject(row rowScanner) (Object, error) {
 	var object Object
 	var digest []byte
-	var created string
+	created := dbx.Timestamp{Layout: timestampLayout}
 	if err := row.Scan(&object.ProjectID, &object.BucketID, &object.ID, &object.ObjectKey, &object.BlobID,
 		&object.Size, &digest, &object.ContentType, &object.Status, &object.Version, &created); err != nil {
 		return Object{}, err
@@ -468,23 +548,24 @@ func scanObject(row rowScanner) (Object, error) {
 	}
 	copy(object.Digest[:], digest)
 	var err error
-	object.CreatedAt, err = time.Parse(timestampLayout, created)
+	object.CreatedAt, err = time.Parse(timestampLayout, created.String)
 	return object, err
 }
 
 func scanUpload(row rowScanner, now time.Time, extra ...any) (Upload, error) {
 	var upload Upload
-	var expires, created string
+	expires := dbx.Timestamp{Layout: timestampLayout}
+	created := dbx.Timestamp{Layout: timestampLayout}
 	columns := []any{&upload.ProjectID, &upload.BucketID, &upload.ID, &upload.ExpectedSize, &expires, &upload.State, &created}
 	if err := row.Scan(append(columns, extra...)...); err != nil {
 		return Upload{}, err
 	}
 	var err error
-	upload.ExpiresAt, err = time.Parse(timestampLayout, expires)
+	upload.ExpiresAt, err = time.Parse(timestampLayout, expires.String)
 	if err != nil {
 		return Upload{}, err
 	}
-	upload.CreatedAt, err = time.Parse(timestampLayout, created)
+	upload.CreatedAt, err = time.Parse(timestampLayout, created.String)
 	if upload.State == UploadReserved && !now.Before(upload.ExpiresAt) {
 		upload.State = UploadExpired
 	}
@@ -534,28 +615,41 @@ func (r *sqliteRepository) ListVisibleBuckets(ctx context.Context, scope identit
 	if limit < 1 || limit > MaxListLimit+1 || len(exceptions) > policy.MaxRules {
 		return nil, ErrInvalid
 	}
-	if len(exceptions) == 0 {
-		if !wildcard {
-			return []Bucket{}, nil
+	dialect := r.db.Dialect()
+	if dialect == dbx.Postgres {
+		exceptions = slices.DeleteFunc(slices.Clone(exceptions), func(id string) bool { return !canonicalStorageID(id) })
+	}
+	if len(exceptions) == 0 && !wildcard {
+		return []Bucket{}, nil
+	}
+	query := `SELECT ` + bucketColumns + ` FROM buckets WHERE project_id=? AND ` + storageCursorPredicate(dialect, after)
+	args := []any{storageIDParam(dialect, scope.ProjectID()), after}
+	if len(exceptions) > 0 {
+		ids, err := json.Marshal(exceptions)
+		if err != nil {
+			return nil, err
 		}
-		return queryAll(ctx, r.db, scanBucket, `SELECT `+bucketColumns+` FROM buckets WHERE project_id=? AND id>? ORDER BY id LIMIT ?`, scope.ProjectID(), after, limit)
+		id, values := `id`, `(SELECT value FROM json_each(?))`
+		if dialect == dbx.Postgres {
+			id, values = `CAST(id AS text)`, `(SELECT value FROM jsonb_array_elements_text(CAST(? AS jsonb)) AS ids(value))`
+		}
+		operator := ` IN `
+		if wildcard {
+			operator = ` NOT IN `
+		}
+		query += ` AND ` + id + operator + values
+		args = append(args, string(ids))
 	}
-	ids, err := json.Marshal(exceptions)
-	if err != nil {
-		return nil, err
-	}
-	filter := " IN "
-	if wildcard {
-		filter = " NOT IN "
-	}
-	return queryAll(ctx, r.db, scanBucket, `SELECT `+bucketColumns+` FROM buckets WHERE project_id=? AND id>? AND id`+filter+`(SELECT value FROM json_each(?)) ORDER BY id LIMIT ?`, scope.ProjectID(), after, string(ids), limit)
+	return queryAll(ctx, r.db, scanBucket, query+` ORDER BY id LIMIT ?`, append(args, limit)...)
 }
 
 func (r *sqliteRepository) GetObjectByBlobID(ctx context.Context, scope identity.ProjectScope, bucketID, blobID string) (Object, error) {
 	if err := r.checkScope(scope); err != nil {
 		return Object{}, err
 	}
-	o, err := scanObject(r.db.QueryRowContext(ctx, `SELECT `+objectColumns+` FROM objects WHERE project_id=? AND bucket_id=? AND blob_id=? AND status='ready'`, scope.ProjectID(), bucketID, blobID))
+	dialect := r.db.Dialect()
+	o, err := scanObject(r.db.QueryRowContext(ctx, `SELECT `+objectColumns+` FROM objects WHERE project_id=? AND bucket_id=? AND blob_id=? AND status='ready'`,
+		storageIDParam(dialect, scope.ProjectID()), storageIDParam(dialect, bucketID), storageIDParam(dialect, blobID)))
 	return o, lookupError("resolve published object", err)
 }
 func (r *sqliteRepository) ListRecoverableUploads(ctx context.Context, scope identity.ProjectScope, afterID string, limit int) ([]Upload, error) {
@@ -572,6 +666,8 @@ func (r *sqliteRepository) ListRecoverableUploads(ctx context.Context, scope ide
 		u.hasReadyBlob = referenced
 		return u, err
 	}
+	dialect := r.db.Dialect()
 	return queryAll(ctx, r.db, scan, `SELECT `+uploadColumns+`,EXISTS(SELECT 1 FROM objects WHERE blob_id=uploads.id)
- FROM uploads WHERE project_id=? AND id>? AND state <> 'completed' ORDER BY id LIMIT ?`, scope.ProjectID(), afterID, limit)
+ FROM uploads WHERE project_id=? AND `+storageCursorPredicate(dialect, afterID)+` AND state <> 'completed' ORDER BY id LIMIT ?`,
+		storageIDParam(dialect, scope.ProjectID()), afterID, limit)
 }

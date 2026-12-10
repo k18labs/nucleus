@@ -439,14 +439,16 @@ func (r *sqlRepository) deleteRecord(ctx context.Context, scope identity.Project
 	if deleted == 0 {
 		return missingRecordMutation(ctx, tx, scope, collectionID, recordID)
 	}
+	// Retention locks the project sequence before deleting tombstones. Take
+	// that same lock first when replacing a tombstone for a restored ID.
+	if err := outbox.AppendRecordTx(ctx, tx, scope, collectionID, recordID, outbox.EventRecordDeleted, expectedVersion); err != nil {
+		return fmt.Errorf("append record deletion event: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO record_tombstones (project_id, collection_id, record_id, record_version, data_json, deleted_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (project_id, collection_id, record_id) DO UPDATE SET
 			record_version = excluded.record_version, data_json = excluded.data_json, deleted_at = excluded.deleted_at`, scope.ProjectID(), collectionID, recordID, expectedVersion, string(deletedData), timestampParam(dialect, time.Now())); err != nil {
 		return fmt.Errorf("store deleted record authorization snapshot: %w", err)
-	}
-	if err := outbox.AppendRecordTx(ctx, tx, scope, collectionID, recordID, outbox.EventRecordDeleted, expectedVersion); err != nil {
-		return fmt.Errorf("append record deletion event: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit record deletion: %w", err)
