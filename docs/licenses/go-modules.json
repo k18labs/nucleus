@@ -5,6 +5,122 @@
     },
     "version": "v1.6.0"
   },
+  "github.com/aws/aws-sdk-go-v2": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "NOTICE.txt": "a6e830174d62dafad3a718384772ea1f4c0e27989f050932dc442a5e3ddad080"
+    },
+    "version": "v1.49.1"
+  },
+  "github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.7.30"
+  },
+  "github.com/aws/aws-sdk-go-v2/config": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.33.29"
+  },
+  "github.com/aws/aws-sdk-go-v2/credentials": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.21.10"
+  },
+  "github.com/aws/aws-sdk-go-v2/feature/ec2/imds": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.20.13"
+  },
+  "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v0.6.5"
+  },
+  "github.com/aws/aws-sdk-go-v2/internal/configsources": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.5.16"
+  },
+  "github.com/aws/aws-sdk-go-v2/internal/endpoints/v2": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v2.8.16"
+  },
+  "github.com/aws/aws-sdk-go-v2/internal/v4a": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.5.16"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.13.28"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/internal/checksum": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.11.17"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/internal/presigned-url": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.14.16"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/internal/s3shared": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.20.16"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/s3": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.118.0"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/signin": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.15.0"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/sso": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.40.0"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/ssooidc": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.45.0"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/sts": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.56.0"
+  },
+  "github.com/aws/smithy-go": {
+    "notices": {
+      "LICENSE": "09e8a9bcec8067104652c168685ab0931e7868f9c8284b66f5ae6edae5f1130b",
+      "NOTICE": "d4290ed64c2edd0fce1d84e3f9dfb2881240fe534def76b8cd29ed6af683e287"
+    },
+    "version": "v1.29.0"
+  },
   "github.com/coder/websocket": {
     "notices": {
       "LICENSE.txt": "cc0975a5f6305145bdd7b41ce9479632fdac3870e6ac4281f28017f18c767c4e"

@@ -17,6 +17,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/k18labs/nucleus/internal/persistence/postgres"
+	"github.com/k18labs/nucleus/internal/storage/s3"
 )
 
 // Default returns the validated standalone configuration.
@@ -128,9 +129,45 @@ func (d DatabaseConfig) Validate() error {
 	}
 }
 
+const (
+	StorageLocal = "local"
+	StorageS3    = "s3"
+)
+
 type StorageConfig struct {
-	Driver string `toml:"driver"`
-	Path   string `toml:"path"`
+	Driver string     `toml:"driver"`
+	Path   string     `toml:"path,omitempty"`
+	S3     *s3.Config `toml:"s3,omitempty"`
+}
+
+// S3Config combines transport settings with the service's one object limit.
+func (s StorageConfig) S3Config(maxObjectBytes int64) s3.Config {
+	var cfg s3.Config
+	if s.S3 != nil {
+		cfg = *s.S3
+	}
+	cfg.MaxObjectBytes = maxObjectBytes
+	return cfg
+}
+
+func (s StorageConfig) validate(maxObjectBytes int64) error {
+	switch s.Driver {
+	case StorageLocal:
+		if s.S3 != nil {
+			return fmt.Errorf("validate config: storage.s3 requires the s3 driver")
+		}
+		return requirePath("storage.path", s.Path)
+	case StorageS3:
+		if s.Path != "" {
+			return fmt.Errorf("validate config: storage.path requires the local driver")
+		}
+		if err := s.S3Config(maxObjectBytes).Validate(); err != nil {
+			return fmt.Errorf("validate config: storage.s3: %w", err)
+		}
+		return nil
+	default:
+		return fmt.Errorf("validate config: storage.driver must be local or s3")
+	}
 }
 
 type FunctionsConfig struct {
@@ -192,6 +229,9 @@ func load(r io.Reader, base string) (Config, error) {
 	if err := cfg.Database.applyDriverDefaults(metadata); err != nil {
 		return Config{}, err
 	}
+	if err := cfg.Storage.applyDriverDefaults(metadata); err != nil {
+		return Config{}, err
+	}
 	if base != "" {
 		cfg = cfg.ResolvePaths(base)
 	}
@@ -222,6 +262,33 @@ func (d *DatabaseConfig) applyDriverDefaults(metadata toml.MetaData) error {
 			if metadata.IsDefined("database", key) {
 				return fmt.Errorf("validate config: database.%s requires the postgres driver", key)
 			}
+		}
+	}
+	return nil
+}
+
+func (s *StorageConfig) applyDriverDefaults(metadata toml.MetaData) error {
+	switch s.Driver {
+	case StorageLocal:
+		if metadata.IsDefined("storage", "s3") {
+			return fmt.Errorf("validate config: storage.s3 requires the s3 driver")
+		}
+	case StorageS3:
+		if metadata.IsDefined("storage", "path") {
+			return fmt.Errorf("validate config: storage.path requires the local driver")
+		}
+		s.Path = ""
+		if s.S3 == nil {
+			s.S3 = &s3.Config{}
+		}
+		if !metadata.IsDefined("storage", "s3", "part_size") {
+			s.S3.PartSize = s3.DefaultPartSize
+		}
+		if !metadata.IsDefined("storage", "s3", "concurrency") {
+			s.S3.Concurrency = s3.DefaultConcurrency
+		}
+		if !metadata.IsDefined("storage", "s3", "request_timeout") {
+			s.S3.RequestTimeout = s3.DefaultRequestTimeout
 		}
 	}
 	return nil
@@ -264,7 +331,7 @@ func defaultConfig() Config {
 			PublicURL:  "http://localhost:8080",
 		},
 		Database:  DatabaseConfig{Driver: DatabaseSQLite, Path: "./data/nucleus.db"},
-		Storage:   StorageConfig{Driver: "local", Path: "./data/objects"},
+		Storage:   StorageConfig{Driver: StorageLocal, Path: "./data/objects"},
 		Functions: FunctionsConfig{Enabled: false},
 		Security:  SecurityConfig{KeyFile: "./keys/master.key"},
 		Limits: LimitsConfig{
@@ -305,10 +372,7 @@ func (cfg Config) validate() error {
 	if err := cfg.Database.Validate(); err != nil {
 		return err
 	}
-	if cfg.Storage.Driver != "local" {
-		return fmt.Errorf("validate config: unsupported storage.driver %q", cfg.Storage.Driver)
-	}
-	if err := requirePath("storage.path", cfg.Storage.Path); err != nil {
+	if err := cfg.Storage.validate(cfg.Limits.StorageMaxObjectBytes); err != nil {
 		return err
 	}
 	if cfg.Functions.Enabled {

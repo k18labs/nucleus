@@ -160,8 +160,12 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	if cfg.Limits.RequestBytes <= 0 {
 		return nil, fmt.Errorf("request byte limit must be positive")
 	}
-	if cfg.Storage.Driver != "local" {
-		return nil, fmt.Errorf("start nucleus: storage.driver must be local")
+	switch cfg.Storage.Driver {
+	case config.StorageS3:
+		return nil, errors.New("start nucleus: S3 object storage is unavailable in this build. Set storage.driver to local")
+	case config.StorageLocal:
+	default:
+		return nil, errors.New("start nucleus: storage.driver must be local or s3")
 	}
 	if cfg.Database.Driver == config.DatabasePostgres && cfg.Database.MaxOpenConns < 2 {
 		return nil, fmt.Errorf("start nucleus: database.max_open_conns must be at least 2 with PostgreSQL and local storage")
