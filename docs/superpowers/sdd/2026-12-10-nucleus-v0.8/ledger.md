@@ -45,3 +45,4 @@
 - Task 5: complete (commits `5b15f63`..`e29c726`).
 - Task 6: implemented SQLite embedded queues and the separate PostgreSQL worker lifecycle. The stock CLI reports that no trusted handlers ship in this build. Two subprocesses with trusted test handlers completed jobs alongside a live server. Independent review pending.
 - Task 6 observations for Task 4 follow-up: renewal coverage uses different worker and repository clocks. Check whether Claim can return a lease that expired while acquiring the database write lock. See the Task 6 report.
+- Task 6 fix round 1: the SQLite server now waits for scheduler initialization and worker pool startup before binding listeners. Injected epoch failures return from Start and release resources. Scoped re-review pending.

@@ -61,31 +61,41 @@ func NewWorker(repo Repository, service *Service, registry *Registry, cfg Worker
 // ShutdownGrace. Handlers that ignore cancellation may outlive this method; no
 // lease transition is attempted for such abandoned work.
 func (w *Worker) Run(ctx context.Context) error {
-	if ctx == nil {
-		return ErrInvalid
+	wait, err := w.Start(ctx)
+	if err != nil {
+		return err
 	}
-	runCtx, cancel := context.WithCancel(ctx)
+	wait()
+	return nil
+}
+
+// Start launches the bounded pool. The returned function waits for context
+// cancellation and then allows active handlers their configured grace period.
+func (w *Worker) Start(ctx context.Context) (wait func(), err error) {
+	if ctx == nil {
+		return nil, ErrInvalid
+	}
 	var loops sync.WaitGroup
 	for i := 0; i < w.cfg.Workers; i++ {
 		loops.Add(1)
-		go func() { defer loops.Done(); w.claimLoop(runCtx) }()
+		go func() { defer loops.Done(); w.claimLoop(ctx) }()
 	}
 	loops.Add(1)
-	go func() { defer loops.Done(); w.recoveryLoop(runCtx) }()
-	<-ctx.Done()
-	cancel()
-	done := make(chan struct{})
-	go func() { loops.Wait(); close(done) }()
-	if w.cfg.ShutdownGrace == 0 {
-		return nil
-	}
-	timer := time.NewTimer(w.cfg.ShutdownGrace)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
-	}
-	return nil
+	go func() { defer loops.Done(); w.recoveryLoop(ctx) }()
+	return func() {
+		<-ctx.Done()
+		if w.cfg.ShutdownGrace == 0 {
+			return
+		}
+		done := make(chan struct{})
+		go func() { loops.Wait(); close(done) }()
+		timer := time.NewTimer(w.cfg.ShutdownGrace)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+		}
+	}, nil
 }
 
 func (w *Worker) claimLoop(ctx context.Context) {

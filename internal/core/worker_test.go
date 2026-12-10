@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -109,7 +111,7 @@ func TestEmbeddedQueueStartsOnlyForSQLiteHandlers(t *testing.T) {
 				})
 				return
 			}
-			if app.queueDone != nil {
+			if app.queues != nil {
 				t.Fatal("unexpected embedded queue runtime")
 			}
 			var unused bool
@@ -117,6 +119,74 @@ func TestEmbeddedQueueStartsOnlyForSQLiteHandlers(t *testing.T) {
 				t.Fatalf("scheduler epoch changed: %t %v", unused, err)
 			}
 		})
+	}
+}
+
+func TestEmbeddedQueueInitializationPrecedesListenersAndReadiness(t *testing.T) {
+	cfg := testConfig(t)
+	ctx := t.Context()
+	registry := workerTestHandlers(t, func(context.Context, identity.ProjectScope, json.RawMessage) (json.RawMessage, error) {
+		return nil, nil
+	})
+	db, err := OpenDatabase(ctx, cfg.Database, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.ExecContext(ctx, "CREATE TRIGGER fail_epoch BEFORE UPDATE ON queue_scheduler_epoch BEGIN SELECT RAISE(ABORT,'injected failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	cfg.Server.Listen = occupied.Addr().String()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	startApp := func() (*App, error) { return start(ctx, cfg, logger, gateway.NewCredentialLimiter(time.Now), registry) }
+	if app, err := startApp(); err == nil || !strings.Contains(err.Error(), "initialize embedded queues") {
+		if app != nil {
+			_ = app.Close()
+		}
+		t.Fatalf("expected queue initialization error before occupied listener, got %v", err)
+	}
+	if strings.Contains(logs.String(), "outcome=ready") {
+		t.Fatal("server advertised ready after epoch failure")
+	}
+	if _, err := db.pool.ExecContext(ctx, "DROP TRIGGER fail_epoch"); err != nil {
+		t.Fatal(err)
+	}
+	// With the epoch repaired, startup should now reach the occupied listener.
+	if app, err := startApp(); err == nil || !strings.Contains(err.Error(), "listen") {
+		if app != nil {
+			_ = app.Close()
+		}
+		t.Fatalf("server did not release locks after epoch failure: %v", err)
+	}
+	var recorded bool
+	if err := db.pool.QueryRowContext(ctx, "SELECT startup_cutoff IS NOT NULL FROM queue_scheduler_epoch WHERE slot=1").Scan(&recorded); err != nil || !recorded {
+		t.Fatalf("listener bound before epoch initialization: %v", err)
+	}
+	// A successful retry also proves the initialized runtime and both instance
+	// locks were released on the listener failure path.
+	if _, err := db.pool.ExecContext(ctx, "UPDATE queue_scheduler_epoch SET startup_cutoff=NULL"); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Server.Listen = "127.0.0.1:0"
+	app, err := startApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	if !app.acceptingRequests() {
+		t.Fatal("queue-enabled server returned unready")
+	}
+	if err := db.pool.QueryRowContext(ctx, "SELECT startup_cutoff IS NOT NULL FROM queue_scheduler_epoch WHERE slot=1").Scan(&recorded); err != nil || !recorded {
+		t.Fatalf("published readiness before queue startup: %v", err)
 	}
 }
 

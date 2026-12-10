@@ -30,3 +30,32 @@ go vet ./cmd/nucleus ./internal/config ./internal/core ./internal/queues
 
 - The Task 4 renewal test drives the worker with the wall clock while the fixture repository clock stays fixed. Use a shared advancing clock and prove that the job survives its initial lease deadline.
 - The claim path computes its lease deadline before acquiring the write transaction. Investigate whether a delayed SQLite writer can receive an already expired lease, and check PostgreSQL for the same timing condition. This requires a contention regression before declaring a defect.
+
+## Fix round 1
+
+SQLite startup now waits until the scheduler has persisted its epoch, completed its first bounded poll, and launched the configured worker pool. These steps precede listener binding and readiness. A subsequent listener failure cancels and joins the embedded runtime before releasing storage and database ownership.
+
+`TestEmbeddedQueueInitializationPrecedesListenersAndReadiness` injects a SQLite trigger that rejects the epoch update and reserves the HTTP port. Before the fix, Start reported a listener error. With the fix, it first reports the epoch failure and produces no ready log. Removing the trigger allows the next attempt to reach the occupied listener. A final successful restart verifies cleanup and checks the persisted epoch at readiness.
+
+Checks used the required PostgreSQL 16.16 fixture and SQLite.
+
+```text
+go test -count=3 -run '^TestEmbeddedQueue' ./internal/core
+ok      github.com/k18labs/nucleus/internal/core    2.930s
+
+go test -count=1 ./internal/core ./internal/config ./internal/queues
+ok      github.com/k18labs/nucleus/internal/core    91.382s
+ok      github.com/k18labs/nucleus/internal/config   0.155s
+ok      github.com/k18labs/nucleus/internal/queues  40.010s
+
+go test -count=1 -run '^TestWorkerCLI' ./cmd/nucleus
+ok      github.com/k18labs/nucleus/cmd/nucleus      1.900s
+
+go test -count=1 -race -run 'Test(Worker|EmbeddedQueue|PostgresTwoWorkerProcessesAlongsideServer|Scheduler|PostgresScheduler)' ./internal/core ./internal/queues ./cmd/nucleus
+ok      github.com/k18labs/nucleus/internal/core    9.727s
+ok      github.com/k18labs/nucleus/internal/queues  27.525s
+ok      github.com/k18labs/nucleus/cmd/nucleus      1.934s
+
+go vet ./cmd/nucleus ./internal/config ./internal/core ./internal/queues
+(exit 0, no output)
+```

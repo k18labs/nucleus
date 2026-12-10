@@ -30,6 +30,12 @@ func NewScheduler(service *Service, poll time.Duration, batch int) (*Scheduler, 
 // Run uses the startup cutoff shared by the continuous group of live schedulers.
 // Runtime registries are assembled before startup. An empty runtime stays idle.
 func (s *Scheduler) Run(ctx context.Context) error {
+	return s.RunReady(ctx, nil)
+}
+
+// RunReady calls ready once, after the scheduler owns its epoch and its first
+// bounded poll succeeds. A PostgreSQL standby keeps waiting for leadership.
+func (s *Scheduler) RunReady(ctx context.Context, ready func() error) error {
 	if ctx == nil {
 		return ErrInvalid
 	}
@@ -44,6 +50,12 @@ func (s *Scheduler) Run(ctx context.Context) error {
 		for ctx.Err() == nil {
 			if err := s.tick(ctx, w, cutoff, s.service.clock()); err != nil {
 				return err
+			}
+			if ready != nil {
+				if err := ready(); err != nil {
+					return err
+				}
+				ready = nil
 			}
 			if !waitForSchedulePoll(ctx, s.poll) {
 				break
@@ -84,8 +96,12 @@ func (r *repository) runScheduler(ctx context.Context, scope WorkerScope, poll t
 	}
 	if r.db.Dialect() == dbx.SQLite {
 		// Standalone serve owns the database for its lifetime.
-		if _, err := r.db.ExecContext(ctx, "UPDATE queue_scheduler_epoch SET startup_cutoff=? WHERE slot=1", stamp(start)); err != nil {
+		result, err := r.db.ExecContext(ctx, "UPDATE queue_scheduler_epoch SET startup_cutoff=? WHERE slot=1", stamp(start))
+		if err != nil {
 			return databaseError(ctx, err)
+		}
+		if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+			return ErrPersistence
 		}
 		return run(scheduleWriter{r.db}, start)
 	}

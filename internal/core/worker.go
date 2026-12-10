@@ -51,11 +51,58 @@ func newQueueRuntime(db *dbx.DB, cfg config.QueuesConfig, registry *queues.Regis
 func (r *queueRuntime) run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	workerDone := make(chan error, 1)
-	go func() { workerDone <- r.worker.Run(ctx) }()
+	wait, err := r.worker.Start(ctx)
+	if err != nil {
+		return err
+	}
 	schedulerErr := r.scheduler.Run(ctx)
 	cancel()
-	return errors.Join(schedulerErr, <-workerDone)
+	wait()
+	return schedulerErr
+}
+
+type embeddedQueues struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	err    error // published when done closes
+}
+
+func (q *embeddedQueues) stop() error {
+	q.cancel()
+	<-q.done
+	return q.err
+}
+
+// Prepare the scheduler and launch the pool while startup still owns all
+// resources. After successful initialization, App.Close owns cancellation.
+func (r *queueRuntime) startEmbedded(startup context.Context) (*embeddedQueues, error) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(startup))
+	q := &embeddedQueues{cancel: cancel, done: make(chan struct{})}
+	ready := make(chan struct{})
+	go func() {
+		var wait func()
+		q.err = r.scheduler.RunReady(ctx, func() error {
+			var err error
+			wait, err = r.worker.Start(ctx)
+			if err == nil {
+				close(ready)
+			}
+			return err
+		})
+		cancel()
+		if wait != nil {
+			wait()
+		}
+		close(q.done)
+	}()
+	select {
+	case <-startup.Done():
+		return nil, errors.Join(startup.Err(), q.stop())
+	case <-q.done:
+		return nil, errors.Join(errors.New("embedded queue runtime stopped during startup"), q.err)
+	case <-ready:
+		return q, nil
+	}
 }
 
 // RunWorker serves the trusted handlers compiled into this build. PostgreSQL

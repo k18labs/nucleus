@@ -132,9 +132,7 @@ type App struct {
 	wsHandler    *wsadapter.Handler
 	hubCancel    context.CancelFunc
 	hubDone      chan struct{}
-	queueCancel  context.CancelFunc
-	queueDone    chan struct{}
-	queueErr     error // published before queueDone closes
+	queues       *embeddedQueues
 	server       *http.Server
 	grpcServer   *grpc.Server
 	grpcListener net.Listener
@@ -292,13 +290,6 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		ReservationTTL:       cfg.Limits.StorageReservationTTL,
 	}
 	repositoryDB := db.Repositories()
-	var embedded *queueRuntime
-	if cfg.Database.Driver == config.DatabaseSQLite && !handlers.Empty() {
-		embedded, err = newQueueRuntime(repositoryDB, cfg.Queues, handlers)
-		if err != nil {
-			return nil, err
-		}
-	}
 	policies := policy.NewSQLiteRepository(repositoryDB)
 	files, err := storage.NewService(storage.NewSQLiteRepository(repositoryDB, limits), blobs, policies, audit.NewRepository(repositoryDB), limits, publicOrigin)
 	if err != nil {
@@ -343,6 +334,22 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	administration := admin.NewService(repositoryDB, authService)
 	api := rest.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, administration, publicOrigin, files)
 	api.SetRealtimeTickets(tickets)
+	var embedded *embeddedQueues
+	if cfg.Database.Driver == config.DatabaseSQLite && !handlers.Empty() {
+		runtime, err := newQueueRuntime(repositoryDB, cfg.Queues, handlers)
+		if err != nil {
+			return nil, err
+		}
+		embedded, err = runtime.startEmbedded(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("initialize embedded queues: %w", err)
+		}
+		defer func() {
+			if cleanupDB {
+				_ = embedded.stop()
+			}
+		}()
+	}
 	listener, err := listen(cfg.Server.Listen, tlsConfig)
 	if err != nil {
 		return nil, err
@@ -363,6 +370,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	}
 	grpcServer := grpcapi.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, grpcTLS, logger, administration, publicOrigin, files)
 	app := &App{
+		queues:       embedded,
 		storageLock:  storageLock,
 		blobs:        blobs,
 		storage:      files,
@@ -418,25 +426,30 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		close(app.hubDone)
 	}()
 	<-hubStarted
-	if cause := context.Cause(ctx); pgLock != nil && cause != nil {
+	if cause := context.Cause(ctx); cause != nil {
 		hubCancel()
 		<-app.hubDone
 		return nil, cause
+	}
+	if embedded != nil {
+		select {
+		case <-embedded.done:
+			hubCancel()
+			<-app.hubDone
+			return nil, errors.Join(errors.New("embedded queue runtime stopped during startup"), embedded.err)
+		default:
+		}
 	}
 	app.ready.Store(true)
 	cleanupBlobs = false
 	cleanupDB = false
 	cleanupLock = false
 	if embedded != nil {
-		queueCtx, stopQueues := context.WithCancel(context.Background())
-		app.queueCancel = stopQueues
-		app.queueDone = make(chan struct{})
 		go func() {
-			app.queueErr = embedded.run(queueCtx)
-			close(app.queueDone)
-			if app.queueErr != nil {
+			<-embedded.done
+			if embedded.err != nil {
 				app.ready.Store(false)
-				logger.Error("embedded queue runtime stopped", "error", app.queueErr)
+				logger.Error("embedded queue runtime stopped", "error", embedded.err)
 				_ = app.Close()
 			}
 		}()
@@ -533,8 +546,8 @@ func (a *App) Close() error {
 		a.ready.Store(false)
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
-		if a.queueCancel != nil {
-			a.queueCancel()
+		if a.queues != nil {
+			a.queues.cancel()
 		}
 		if a.hubCancel != nil {
 			a.hubCancel()
@@ -568,8 +581,9 @@ func (a *App) Close() error {
 			<-grpcStopped
 		}
 		listenerErr := errors.Join(closeListener(a.listener), closeListener(a.grpcListener))
-		if a.queueDone != nil {
-			<-a.queueDone
+		var queueErr error
+		if a.queues != nil {
+			queueErr = a.queues.stop()
 		}
 		// A forced HTTP close cancels requests but can return while a handler
 		// is finishing compensation. Wait until those handlers release their readers.
@@ -579,7 +593,7 @@ func (a *App) Close() error {
 		dbErr := a.db.Close()
 		a.httpHandlers.Unlock()
 		lockErr := a.lock.Close()
-		a.closeErr = errors.Join(realtimeErr, a.queueErr, shutdownErr, listenerErr, blobErr, postgresLockErr, dbErr, lockErr)
+		a.closeErr = errors.Join(realtimeErr, queueErr, shutdownErr, listenerErr, blobErr, postgresLockErr, dbErr, lockErr)
 		a.logger.Info("nucleus stopped", "operation", "shutdown", "outcome", outcome(a.closeErr))
 	})
 	return a.closeErr
