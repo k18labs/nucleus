@@ -401,6 +401,38 @@ func (s *Service) RefreshProject(ctx context.Context, projectID, rawToken string
 	return s.refresh(ctx, rawToken, identity.PrincipalUser, projectID)
 }
 
+const refreshCredentialSource = ` FROM session_refresh_tokens r JOIN sessions s
+	ON r.session_id = s.id AND r.family_id = s.family_id WHERE r.token_hash = ?`
+
+const accessCredentialSource = ` FROM sessions s WHERE s.access_hash = ?`
+
+type sessionCredentialScope struct {
+	principalType identity.PrincipalType
+	projectID     sql.NullString
+}
+
+// Read only scope metadata to distinguish an unknown credential from one
+// issued for a different scope without reading the other session's state.
+func readCredentialScope(ctx context.Context, tx *dbx.Tx, source string, hash []byte) (sessionCredentialScope, error) {
+	var scope sessionCredentialScope
+	err := tx.QueryRowContext(ctx, "SELECT s.principal_type, s.project_id"+source, hash).Scan(&scope.principalType, &scope.projectID)
+	return scope, err
+}
+
+func sessionScopePredicate(dialect dbx.Dialect) string {
+	return " AND s.project_id " + nullableProjectMatch(dialect, false) + " AND s.principal_type = ?"
+}
+
+func (s *Service) rejectUnknownRefresh(ctx context.Context, tx *dbx.Tx) error {
+	if err := s.appendRefreshAudit(ctx, tx, "", nil, "failure", "unknown"); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit invalid refresh audit: %w", err)
+	}
+	return ErrInvalidCredentials
+}
+
 func (s *Service) refresh(ctx context.Context, rawToken string, expectedType identity.PrincipalType, expectedProject string) (Credentials, error) {
 	if s == nil || s.db == nil {
 		return Credentials{}, fmt.Errorf("refresh session: auth service is unavailable")
@@ -423,32 +455,33 @@ func (s *Service) refresh(ctx context.Context, rawToken string, expectedType ide
 	if err := serializeSessionWrite(ctx, tx, `UPDATE session_refresh_tokens SET consumed_at = consumed_at WHERE 0`); err != nil {
 		return Credentials{}, fmt.Errorf("serialize session refresh: %w", err)
 	}
-	var sessionID, familyID, principalID, principalType string
+	scope, err := readCredentialScope(ctx, tx, refreshCredentialSource, oldHash[:])
+	if errors.Is(err, sql.ErrNoRows) {
+		return Credentials{}, s.rejectUnknownRefresh(ctx, tx)
+	}
+	if err != nil {
+		return Credentials{}, fmt.Errorf("read refresh scope: %w", err)
+	}
+	projectID, principalType := scope.projectID, scope.principalType
+	if expectedType == identity.PrincipalOperator && (principalType != identity.PrincipalOperator || projectID.Valid) {
+		return Credentials{}, ErrInvalidCredentials
+	}
+	if expectedType == identity.PrincipalUser && (principalType != identity.PrincipalUser || !projectID.Valid || projectID.String != expectedProject) {
+		return Credentials{}, ErrProjectAccessDenied
+	}
+
+	var sessionID, familyID, principalID string
 	expires := dbx.Timestamp{Layout: authTimeLayout}
-	var projectID sql.NullString
 	var consumedAt, revokedAt sql.NullString
 	var currentRefreshHash []byte
 	err = tx.QueryRowContext(ctx, `SELECT r.session_id, s.family_id, r.expires_at, r.consumed_at,
-		s.principal_id, s.principal_type, s.project_id, s.refresh_hash, s.revoked_at
-		FROM session_refresh_tokens r JOIN sessions s ON r.session_id = s.id
-		WHERE r.token_hash = ? AND r.family_id = s.family_id`, oldHash[:]).Scan(&sessionID, &familyID, &expires, &consumedAt, &principalID, &principalType, &projectID, &currentRefreshHash, &revokedAt)
+		s.principal_id, s.refresh_hash, s.revoked_at`+refreshCredentialSource+sessionScopePredicate(tx.Dialect()),
+		oldHash[:], projectID, principalType).Scan(&sessionID, &familyID, &expires, &consumedAt, &principalID, &currentRefreshHash, &revokedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		if auditErr := s.appendRefreshAudit(ctx, tx, "", nil, "failure", "unknown"); auditErr != nil {
-			return Credentials{}, auditErr
-		}
-		if err := tx.Commit(); err != nil {
-			return Credentials{}, fmt.Errorf("commit invalid refresh audit: %w", err)
-		}
-		return Credentials{}, ErrInvalidCredentials
+		return Credentials{}, s.rejectUnknownRefresh(ctx, tx)
 	}
 	if err != nil {
 		return Credentials{}, fmt.Errorf("read refresh token: %w", err)
-	}
-	if expectedType == identity.PrincipalOperator && (principalType != string(identity.PrincipalOperator) || projectID.Valid) {
-		return Credentials{}, ErrInvalidCredentials
-	}
-	if expectedType == identity.PrincipalUser && (principalType != string(identity.PrincipalUser) || !projectID.Valid || projectID.String != expectedProject) {
-		return Credentials{}, ErrProjectAccessDenied
 	}
 	if consumedAt.Valid || string(currentRefreshHash) != string(oldHash[:]) {
 		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE family_id = ? AND project_id `+nullableProjectMatch(tx.Dialect(), false)+` AND principal_type = ? AND principal_id = ? AND revoked_at IS NULL`, authTimeParam(tx.Dialect(), s.now().UTC()), familyID, projectID, principalType, principalID); err != nil {
@@ -473,7 +506,7 @@ func (s *Service) refresh(ctx context.Context, rawToken string, expectedType ide
 		}
 		return Credentials{}, ErrInvalidCredentials
 	}
-	principal, err := identity.NewPrincipal(principalID, identity.PrincipalType(principalType))
+	principal, err := identity.NewPrincipal(principalID, principalType)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("read session principal: %w", err)
 	}
@@ -501,7 +534,11 @@ func (s *Service) refresh(ctx context.Context, rawToken string, expectedType ide
 	rotated.FamilyID = familyID
 	accessHash := rotated.accessHash
 	refreshHash := rotated.refreshHash
-	result, err := tx.ExecContext(ctx, `UPDATE session_refresh_tokens SET consumed_at = ? WHERE token_hash = ? AND session_id = ? AND consumed_at IS NULL`, authTimeParam(tx.Dialect(), now), oldHash[:], sessionID)
+	result, err := tx.ExecContext(ctx, `UPDATE session_refresh_tokens SET consumed_at = ?
+		WHERE token_hash = ? AND session_id = ? AND consumed_at IS NULL
+		AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = session_refresh_tokens.session_id
+			AND s.family_id = session_refresh_tokens.family_id`+sessionScopePredicate(tx.Dialect())+`)`,
+		authTimeParam(tx.Dialect(), now), oldHash[:], sessionID, projectID, principalType)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("mark refresh token consumed: %w", err)
 	}
@@ -509,7 +546,7 @@ func (s *Service) refresh(ctx context.Context, rawToken string, expectedType ide
 	if err != nil || updated != 1 {
 		return Credentials{}, fmt.Errorf("mark refresh token consumed: expected one row, updated %d: %w", updated, err)
 	}
-	result, err = tx.ExecContext(ctx, `UPDATE sessions SET password_verified_at = NULL, access_hash = ?, refresh_hash = ?, access_expires_at = ?, expires_at = ? WHERE id = ? AND project_id `+nullableProjectMatch(tx.Dialect(), false)+` AND revoked_at IS NULL`, accessHash[:], refreshHash[:], authTimeParam(tx.Dialect(), rotated.AccessExpiresAt), authTimeParam(tx.Dialect(), rotated.ExpiresAt), sessionID, projectID)
+	result, err = tx.ExecContext(ctx, `UPDATE sessions SET password_verified_at = NULL, access_hash = ?, refresh_hash = ?, access_expires_at = ?, expires_at = ? WHERE id = ? AND project_id `+nullableProjectMatch(tx.Dialect(), false)+` AND principal_type = ? AND revoked_at IS NULL`, accessHash[:], refreshHash[:], authTimeParam(tx.Dialect(), rotated.AccessExpiresAt), authTimeParam(tx.Dialect(), rotated.ExpiresAt), sessionID, projectID, principalType)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("rotate session credentials: %w", err)
 	}
@@ -559,31 +596,29 @@ func (s *Service) revoke(ctx context.Context, rawToken, expectedProject string, 
 			return err
 		}
 	}
-	var sessionID, principalID, principalType string
-	var projectID sql.NullString
-	query := `SELECT id,principal_id,principal_type,project_id FROM sessions WHERE access_hash=? AND revoked_at IS NULL`
+	source := accessCredentialSource
 	if browser {
 		// Serialize with rotation before looking up the refresh family.
 		if err := serializeSessionWrite(ctx, tx, `UPDATE session_refresh_tokens SET consumed_at=consumed_at WHERE 0`); err != nil {
 			return fmt.Errorf("serialize browser logout: %w", err)
 		}
-		query = `SELECT s.id,s.principal_id,s.principal_type,s.project_id FROM sessions s
-   JOIN session_refresh_tokens r ON r.session_id=s.id AND r.family_id=s.family_id
-   WHERE r.token_hash=? AND s.revoked_at IS NULL`
+		source = refreshCredentialSource
 	}
-	if err := tx.QueryRowContext(ctx, query, hash[:]).Scan(&sessionID, &principalID, &principalType, &projectID); err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("read session for revocation: %w", err)
-		}
-		if browser {
-			return nil
-		}
-		return ErrInvalidCredentials
+	source += " AND s.revoked_at IS NULL"
+	scope, err := readCredentialScope(ctx, tx, source, hash[:])
+	if err != nil {
+		return revocationLookupError(err, browser)
 	}
-	if nullableString(projectID) != expectedProject || (principalType == string(identity.PrincipalOperator)) != (expectedProject == "") {
+	projectID, principalType := scope.projectID, scope.principalType
+	if nullableString(projectID) != expectedProject || (principalType == identity.PrincipalOperator) != (expectedProject == "") {
 		return ErrProjectAccessDenied
 	}
-	principal, err := identity.NewPrincipal(principalID, identity.PrincipalType(principalType))
+	var sessionID, principalID string
+	if err := tx.QueryRowContext(ctx, "SELECT s.id, s.principal_id"+source+sessionScopePredicate(tx.Dialect()),
+		hash[:], projectID, principalType).Scan(&sessionID, &principalID); err != nil {
+		return revocationLookupError(err, browser)
+	}
+	principal, err := identity.NewPrincipal(principalID, principalType)
 	if err != nil {
 		return fmt.Errorf("read session principal: %w", err)
 	}
@@ -591,7 +626,7 @@ func (s *Service) revoke(ctx context.Context, rawToken, expectedProject string, 
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE id = ? AND project_id `+nullableProjectMatch(tx.Dialect(), false)+` AND revoked_at IS NULL`, authTimeParam(tx.Dialect(), s.now().UTC()), sessionID, projectID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE id = ? AND project_id `+nullableProjectMatch(tx.Dialect(), false)+` AND principal_type = ? AND revoked_at IS NULL`, authTimeParam(tx.Dialect(), s.now().UTC()), sessionID, projectID, principalType); err != nil {
 		return fmt.Errorf("revoke session: %w", err)
 	}
 	if projectID.Valid {
@@ -611,6 +646,16 @@ func (s *Service) revoke(ctx context.Context, rawToken, expectedProject string, 
 		return fmt.Errorf("commit session revocation: %w", err)
 	}
 	return nil
+}
+
+func revocationLookupError(err error, browser bool) error {
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read session for revocation: %w", err)
+	}
+	if browser {
+		return nil
+	}
+	return ErrInvalidCredentials
 }
 
 // DisableOperator disables one platform operator and revokes every session.

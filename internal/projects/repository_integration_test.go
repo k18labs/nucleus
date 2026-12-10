@@ -35,6 +35,10 @@ func TestRepositoryProjectCreationAndRecovery(t *testing.T) {
 		if _, err := repo.Create(ctx, "Reserved", "starter"); !errors.Is(err, projects.ErrSlugExists) {
 			t.Fatalf("reserved slug = %v, want ErrSlugExists", err)
 		}
+		if _, err := repo.Create(ctx, "Invalid\x00project", "invalid-project"); !errors.Is(err, projects.ErrInvalidProject) {
+			t.Fatalf("NUL in project name returned %v; want ErrInvalidProject", err)
+		}
+
 		all := []string{first.ID, second.ID}
 		slices.Sort(all)
 		ids, err := repo.ListIDs(ctx, "", 1)

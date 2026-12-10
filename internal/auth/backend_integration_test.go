@@ -179,3 +179,66 @@ func TestAuthBackendEnrollmentAndConcurrentRefresh(t *testing.T) {
 		}
 	})
 }
+
+func TestAuthBackendWrongProjectDoesNotReadSessionState(t *testing.T) {
+	engines.Run(t, func(t *testing.T, pool *sql.DB, dialect dbx.Dialect) {
+		ctx := t.Context()
+		db := dbx.New(pool, dialect)
+		const project = "00000000-0000-4000-8000-000000000001"
+		const other = "00000000-0000-4000-8000-000000000002"
+		if _, err := db.ExecContext(ctx, "INSERT INTO projects(id,slug,name,status,created_at) VALUES (?, 'first', 'First', 'active', ?), (?, 'other', 'Other', 'active', ?)", project, formatAuthTime(time.Now()), other, formatAuthTime(time.Now())); err != nil {
+			t.Fatal(err)
+		}
+		login := newBackendAuth(t, db)
+		const email = "isolated@example.test"
+		challenge, err := login.RegisterUser(ctx, project, email, backendPassword)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := login.VerifyEmail(ctx, project, challenge.Token); err != nil {
+			t.Fatal(err)
+		}
+		credentials, err := login.AuthenticateUser(ctx, project, email, backendPassword)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// A mismatched credential may reveal only its scope. Make reads of
+		// project principal details fail without changing the hash or scope.
+		if _, err := db.ExecContext(ctx, "ALTER TABLE sessions RENAME TO fixture_sessions"); err != nil {
+			t.Fatal(err)
+		}
+		projectPrincipal := "CASE WHEN project_id IS NOT NULL THEN json_extract(principal_id, '$') ELSE principal_id END"
+		if dialect == dbx.Postgres {
+			projectPrincipal = "CAST(CASE WHEN project_id IS NOT NULL THEN 'blocked' ELSE principal_id::text END AS uuid)"
+		}
+		if _, err := db.ExecContext(ctx, "CREATE VIEW sessions AS SELECT id,family_id,principal_type,project_id,access_hash,refresh_hash,access_expires_at,expires_at,revoked_at,"+projectPrincipal+" AS principal_id FROM fixture_sessions"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := login.RefreshProject(ctx, other, credentials.RefreshToken); !errors.Is(err, ErrProjectAccessDenied) {
+			t.Errorf("cross-project refresh = %v; want ErrProjectAccessDenied", err)
+		}
+		if _, err := login.RefreshOperator(ctx, credentials.RefreshToken); !errors.Is(err, ErrInvalidCredentials) {
+			t.Errorf("project refresh on platform = %v; want ErrInvalidCredentials", err)
+		}
+		if err := login.LogoutAccess(ctx, other, credentials.AccessToken); !errors.Is(err, ErrProjectAccessDenied) {
+			t.Errorf("cross-project access logout = %v; want ErrProjectAccessDenied", err)
+		}
+		if err := login.LogoutBrowser(ctx, other, credentials.RefreshToken); !errors.Is(err, ErrProjectAccessDenied) {
+			t.Errorf("cross-project browser logout = %v; want ErrProjectAccessDenied", err)
+		}
+		unknown, _, err := newOpaqueCredential()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := login.RefreshProject(ctx, other, unknown); !errors.Is(err, ErrInvalidCredentials) {
+			t.Errorf("unknown refresh = %v; want ErrInvalidCredentials", err)
+		}
+		if err := login.LogoutAccess(ctx, other, unknown); !errors.Is(err, ErrInvalidCredentials) {
+			t.Errorf("unknown access logout = %v; want ErrInvalidCredentials", err)
+		}
+		if err := login.LogoutBrowser(ctx, other, unknown); err != nil {
+			t.Errorf("unknown browser logout = %v; want success", err)
+		}
+	})
+}

@@ -439,15 +439,10 @@ func (r *sqlRepository) deleteRecord(ctx context.Context, scope identity.Project
 	if deleted == 0 {
 		return missingRecordMutation(ctx, tx, scope, collectionID, recordID)
 	}
-	query := `INSERT OR REPLACE INTO record_tombstones (project_id, collection_id, record_id, record_version, data_json, deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?)`
-	if dialect == dbx.Postgres {
-		query = `INSERT INTO record_tombstones (project_id, collection_id, record_id, record_version, data_json, deleted_at)
-			VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT (project_id, collection_id, record_id) DO UPDATE SET
-				record_version = excluded.record_version, data_json = excluded.data_json, deleted_at = excluded.deleted_at`
-	}
-	if _, err := tx.ExecContext(ctx, query, scope.ProjectID(), collectionID, recordID, expectedVersion, string(deletedData), timestampParam(dialect, time.Now())); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO record_tombstones (project_id, collection_id, record_id, record_version, data_json, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (project_id, collection_id, record_id) DO UPDATE SET
+			record_version = excluded.record_version, data_json = excluded.data_json, deleted_at = excluded.deleted_at`, scope.ProjectID(), collectionID, recordID, expectedVersion, string(deletedData), timestampParam(dialect, time.Now())); err != nil {
 		return fmt.Errorf("store deleted record authorization snapshot: %w", err)
 	}
 	if err := outbox.AppendRecordTx(ctx, tx, scope, collectionID, recordID, outbox.EventRecordDeleted, expectedVersion); err != nil {

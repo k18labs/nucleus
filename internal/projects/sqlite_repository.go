@@ -145,6 +145,9 @@ func scanProject(row scanner) (Project, string, error) {
 }
 
 func validateName(name string) error {
+	if strings.ContainsRune(name, 0) {
+		return fmt.Errorf("project name must not contain NUL characters")
+	}
 	if name == "" || strings.TrimSpace(name) != name || utf8.RuneCountInString(name) > 100 || !utf8.ValidString(name) {
 		return fmt.Errorf("project name must be valid UTF-8, non-empty, trimmed, and at most 100 Unicode code points")
 	}
