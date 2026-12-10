@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/k18labs/nucleus/internal/config/s3config"
 	"github.com/k18labs/nucleus/internal/persistence/postgres"
-	"github.com/k18labs/nucleus/internal/storage/s3"
 )
 
 // Default returns the validated standalone configuration.
@@ -135,14 +135,14 @@ const (
 )
 
 type StorageConfig struct {
-	Driver string     `toml:"driver"`
-	Path   string     `toml:"path,omitempty"`
-	S3     *s3.Config `toml:"s3,omitempty"`
+	Driver string           `toml:"driver"`
+	Path   string           `toml:"path,omitempty"`
+	S3     *s3config.Config `toml:"s3,omitempty"`
 }
 
 // S3Config combines transport settings with the service's one object limit.
-func (s StorageConfig) S3Config(maxObjectBytes int64) s3.Config {
-	var cfg s3.Config
+func (s StorageConfig) S3Config(maxObjectBytes int64) s3config.Config {
+	var cfg s3config.Config
 	if s.S3 != nil {
 		cfg = *s.S3
 	}
@@ -279,16 +279,16 @@ func (s *StorageConfig) applyDriverDefaults(metadata toml.MetaData) error {
 		}
 		s.Path = ""
 		if s.S3 == nil {
-			s.S3 = &s3.Config{}
+			s.S3 = &s3config.Config{}
 		}
 		if !metadata.IsDefined("storage", "s3", "part_size") {
-			s.S3.PartSize = s3.DefaultPartSize
+			s.S3.PartSize = s3config.DefaultPartSize
 		}
 		if !metadata.IsDefined("storage", "s3", "concurrency") {
-			s.S3.Concurrency = s3.DefaultConcurrency
+			s.S3.Concurrency = s3config.DefaultConcurrency
 		}
 		if !metadata.IsDefined("storage", "s3", "request_timeout") {
-			s.S3.RequestTimeout = s3.DefaultRequestTimeout
+			s.S3.RequestTimeout = s3config.DefaultRequestTimeout
 		}
 	}
 	return nil

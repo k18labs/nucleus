@@ -2,27 +2,28 @@ package s3
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/google/uuid"
+
+	"github.com/k18labs/nucleus/internal/storage"
 )
 
 // TestRustFSFixtureHealth exercises the real fixture without needing the
 // object adapter or S3 credentials.
 func TestRustFSFixtureHealth(t *testing.T) {
-	endpoint := os.Getenv("S3_TEST_ENDPOINT")
-	if endpoint == "" {
-		t.Skip("S3_TEST_ENDPOINT is unset; start the RustFS integration fixture")
-	}
-	base, err := url.Parse(endpoint)
-	if err != nil || base.Scheme != "http" || base.User != nil || base.RawQuery != "" ||
-		base.Fragment != "" || (base.Path != "" && base.Path != "/") ||
-		!net.ParseIP(base.Hostname()).IsLoopback() {
-		t.Fatal("S3_TEST_ENDPOINT must be a loopback HTTP origin without credentials")
-	}
+	base := rustFSFixtureEndpoint(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, base.JoinPath("health").String(), nil)
@@ -37,5 +38,129 @@ func TestRustFSFixtureHealth(t *testing.T) {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("RustFS health status = %d; want 200", response.StatusCode)
+	}
+}
+
+func rustFSFixtureEndpoint(t *testing.T) *url.URL {
+	t.Helper()
+	endpoint := os.Getenv("S3_TEST_ENDPOINT")
+	if endpoint == "" {
+		t.Skip("S3_TEST_ENDPOINT is unset; start the RustFS integration fixture")
+	}
+	base, err := url.Parse(endpoint)
+	if err != nil || base.Scheme != "http" || base.User != nil || base.RawQuery != "" ||
+		base.Fragment != "" || (base.Path != "" && base.Path != "/") ||
+		!net.ParseIP(base.Hostname()).IsLoopback() {
+		t.Fatal("S3_TEST_ENDPOINT must be a loopback HTTP origin without credentials")
+	}
+	return base
+}
+
+func TestRustFSStageObjectsAndProjectPrefixes(t *testing.T) {
+	endpoint := rustFSFixtureEndpoint(t)
+	access, secret := os.Getenv("S3_TEST_ACCESS_KEY"), os.Getenv("S3_TEST_SECRET_KEY")
+	if access == "" || secret == "" {
+		t.Fatal("configured RustFS object tests require disposable S3_TEST_ACCESS_KEY and S3_TEST_SECRET_KEY")
+	}
+	isolateAWS(t)
+	t.Setenv("AWS_ACCESS_KEY_ID", access)
+	t.Setenv("AWS_SECRET_ACCESS_KEY", secret)
+	cfg := testConfig()
+	cfg.Endpoint, cfg.PathStyle, cfg.AllowInsecureLoopback = endpoint.String(), true, true
+	cfg.Region = "us-east-1"
+	cfg.Bucket = "nucleus-stage-" + uuid.NewString()
+	a, err := New(t.Context(), cfg, nil)
+	if err != nil {
+		t.Fatal("could not configure the RustFS object fixture")
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	client := a.client.(*awss3.Client)
+	bucket := aws.String(cfg.Bucket)
+	if _, err := client.CreateBucket(ctx, &awss3.CreateBucketInput{Bucket: bucket}); err != nil {
+		t.Fatal("could not create the disposable RustFS bucket")
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if uploads, err := client.ListMultipartUploads(ctx, &awss3.ListMultipartUploadsInput{Bucket: bucket}); err == nil {
+			for _, upload := range uploads.Uploads {
+				_, _ = client.AbortMultipartUpload(ctx, &awss3.AbortMultipartUploadInput{Bucket: bucket, Key: upload.Key, UploadId: upload.UploadId})
+			}
+		}
+		if objects, err := client.ListObjectsV2(ctx, &awss3.ListObjectsV2Input{Bucket: bucket}); err == nil {
+			for _, object := range objects.Contents {
+				_, _ = client.DeleteObject(ctx, &awss3.DeleteObjectInput{Bucket: bucket, Key: object.Key})
+			}
+		}
+		if _, err := client.DeleteBucket(ctx, &awss3.DeleteBucketInput{Bucket: bucket}); err != nil {
+			t.Error("could not clean up the disposable RustFS bucket")
+		}
+	})
+
+	id := uuid.NewString()
+	for _, project := range []string{"project-a", "project-b"} {
+		key := storage.BlobKey{ProjectID: project, ID: id}
+		for _, body := range []string{"small " + project, strings.Repeat(project, int(cfg.PartSize)/len(project)+1)} {
+			staged, err := a.Stage(ctx, key, strings.NewReader(body), int64(len(body)))
+			if err != nil || staged == nil {
+				t.Fatalf("could not stage object for %s", project)
+			}
+			if staged.Size() != int64(len(body)) || staged.Digest() != sha256.Sum256([]byte(body)) {
+				t.Fatalf("staged size or digest differs for %s", project)
+			}
+		}
+	}
+	failedKey := storage.BlobKey{ProjectID: "project-a", ID: id}
+	oversized := &generatedStageSource{remaining: cfg.PartSize + 2}
+	if result, err := a.Stage(ctx, failedKey, oversized, cfg.PartSize+1); result != nil || !errors.Is(err, storage.ErrObjectTooLarge) {
+		t.Fatal("RustFS multipart stage did not enforce the byte ceiling")
+	}
+	canceled, stop := context.WithCancel(ctx)
+	defer stop()
+	cancelSource := &generatedStageSource{remaining: 3 * cfg.PartSize}
+	cancelAfterMultipartStart := readerFunc(func(p []byte) (int, error) {
+		n, err := cancelSource.Read(p)
+		if cancelSource.read.Load() > cfg.PartSize+1 {
+			// The SDK has initiated multipart before it reads past the
+			// threshold. Cancel while that upload still requires an abort.
+			stop()
+		}
+		return n, err
+	})
+	if result, err := a.Stage(canceled, failedKey, cancelAfterMultipartStart, 3*cfg.PartSize); result != nil || !errors.Is(err, context.Canceled) {
+		t.Fatal("RustFS multipart stage did not return caller cancellation")
+	}
+
+	for _, project := range []string{"project-a", "project-b"} {
+		prefix := cfg.Prefix + "/projects/" + project + "/staging/" + id + "/"
+		objects, err := client.ListObjectsV2(ctx, &awss3.ListObjectsV2Input{Bucket: bucket, Prefix: aws.String(prefix)})
+		if err != nil || len(objects.Contents) != 2 {
+			t.Fatalf("expected two retained stages under the RustFS prefix for %s", project)
+		}
+		want := map[[sha256.Size]byte]bool{
+			sha256.Sum256([]byte("small " + project)):                                        true,
+			sha256.Sum256([]byte(strings.Repeat(project, int(cfg.PartSize)/len(project)+1))): true,
+		}
+		for _, object := range objects.Contents {
+			reply, err := client.GetObject(ctx, &awss3.GetObjectInput{Bucket: bucket, Key: object.Key})
+			if err != nil {
+				t.Fatalf("could not read the RustFS stage for %s", project)
+			}
+			digest := sha256.New()
+			_, readErr := io.Copy(digest, reply.Body)
+			closeErr := reply.Body.Close()
+			token := strings.TrimPrefix(aws.ToString(object.Key), prefix)
+			hashed := [sha256.Size]byte(digest.Sum(nil))
+			if readErr != nil || closeErr != nil || !want[hashed] || reply.Metadata["nucleus-stage-token"] != token {
+				t.Fatalf("stored bytes or ownership metadata differs for %s", project)
+			}
+			delete(want, hashed)
+		}
+	}
+	uploads, err := client.ListMultipartUploads(ctx, &awss3.ListMultipartUploadsInput{Bucket: bucket})
+	if err != nil || len(uploads.Uploads) != 0 {
+		t.Fatal("failed stage left an incomplete RustFS multipart upload")
 	}
 }
