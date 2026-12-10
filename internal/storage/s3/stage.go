@@ -6,6 +6,7 @@ import (
 	"errors"
 	"hash"
 	"io"
+	"net/http"
 	"os"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -84,19 +85,33 @@ func (a *Adapter) Stage(ctx context.Context, key storage.BlobKey, src io.Reader,
 	if client.abortFailed {
 		err = errors.Join(err, errStageAbort)
 	}
-	if client.started && !stagePreconditionFailed(uploadErr) {
-		// A provider may publish a staging object and lose the reply. This
-		// attempt's key is safe to remove even when the outcome is unknown.
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.cfg.RequestTimeout)
-		defer cancel()
-		if _, deleteErr := a.client.DeleteObject(cleanup, &awss3.DeleteObjectInput{
-			Bucket: aws.String(a.cfg.Bucket),
-			Key:    aws.String(token.objectKey),
-		}); deleteErr != nil {
-			err = errors.Join(err, errStageCleanup)
-		}
+	if client.publishAttempted && !stageWriteConflict(uploadErr) {
+		err = errors.Join(err, a.cleanupStagedObject(ctx, token))
 	}
 	return nil, err
+}
+
+func (a *Adapter) cleanupStagedObject(ctx context.Context, token *stageToken) error {
+	// A provider may publish an object and lose the reply. Confirm who
+	// published this key before deletion, even after caller cancellation.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.cfg.RequestTimeout)
+	defer cancel()
+	bucket, key := aws.String(a.cfg.Bucket), aws.String(token.objectKey)
+	head, err := a.client.HeadObject(ctx, &awss3.HeadObjectInput{Bucket: bucket, Key: key})
+	if status := stageHTTPStatus(err); status == http.StatusNotFound {
+		return nil
+	}
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) && (apiErr.ErrorCode() == "NotFound" || apiErr.ErrorCode() == "NoSuchKey") {
+		return nil
+	}
+	if err != nil || head == nil || head.Metadata[stageTokenMetadata] != token.attempt {
+		return errStageCleanup
+	}
+	if _, err := a.client.DeleteObject(ctx, &awss3.DeleteObjectInput{Bucket: bucket, Key: key}); err != nil {
+		return errStageCleanup
+	}
+	return nil
 }
 
 func stageUploadError(ctx context.Context, source *stageReader, err error) error {
@@ -109,19 +124,30 @@ func stageUploadError(ctx context.Context, source *stageReader, err error) error
 	return safeStageError(err)
 }
 
-func stagePreconditionFailed(err error) bool {
+func stageHTTPStatus(err error) int {
+	var response interface{ HTTPStatusCode() int }
+	if errors.As(err, &response) {
+		return response.HTTPStatusCode()
+	}
+	return 0
+}
+
+func stageWriteConflict(err error) bool {
 	if errors.Is(err, storage.ErrConflict) {
 		return true
 	}
+	if status := stageHTTPStatus(err); status == http.StatusConflict || status == http.StatusPreconditionFailed {
+		return true
+	}
 	var apiErr smithy.APIError
-	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "PreconditionFailed"
+	return errors.As(err, &apiErr) && (apiErr.ErrorCode() == "PreconditionFailed" || apiErr.ErrorCode() == "ConditionalRequestConflict")
 }
 
 func safeStageError(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case stagePreconditionFailed(err):
+	case stageWriteConflict(err):
 		return storage.ErrConflict
 	case errors.Is(err, context.Canceled):
 		return context.Canceled
@@ -134,25 +160,30 @@ func safeStageError(err error) error {
 	}
 }
 
-// The SDK aborts multipart uploads with its own bounded context. Track when
-// it starts a write and whether abort needs to be reported to the caller.
+// The SDK aborts multipart uploads with its own bounded context. Track calls
+// that could have published a complete object and report a failed abort.
 type stagingTransfer struct {
 	S3API
-	started     bool
-	abortFailed bool
+	publishAttempted bool
+	abortFailed      bool
 }
 
 func (c *stagingTransfer) PutObject(ctx context.Context, in *awss3.PutObjectInput, opts ...func(*awss3.Options)) (*awss3.PutObjectOutput, error) {
-	c.started = true
+	c.publishAttempted = true
 	return c.S3API.PutObject(ctx, in, append(opts, stageSingleAttempt)...)
 }
 
 func (c *stagingTransfer) CreateMultipartUpload(ctx context.Context, in *awss3.CreateMultipartUploadInput, opts ...func(*awss3.Options)) (*awss3.CreateMultipartUploadOutput, error) {
-	c.started = true
-	return c.S3API.CreateMultipartUpload(ctx, in, append(opts, stageSingleAttempt)...)
+	out, err := c.S3API.CreateMultipartUpload(ctx, in, append(opts, stageSingleAttempt)...)
+	if err == nil && (out == nil || aws.ToString(out.UploadId) == "") {
+		// The transfer manager assumes a successful initiation has an ID.
+		return nil, errStageUpload
+	}
+	return out, err
 }
 
 func (c *stagingTransfer) CompleteMultipartUpload(ctx context.Context, in *awss3.CompleteMultipartUploadInput, opts ...func(*awss3.Options)) (*awss3.CompleteMultipartUploadOutput, error) {
+	c.publishAttempted = true
 	out, err := c.S3API.CompleteMultipartUpload(ctx, in, append(opts, stageSingleAttempt)...)
 	// The pinned transfer manager logs completion errors with the standard
 	// logger. Strip provider response text before handing it an error.

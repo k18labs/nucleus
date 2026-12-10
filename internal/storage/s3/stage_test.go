@@ -27,9 +27,17 @@ type stageS3 struct {
 	put      func(context.Context, *awss3.PutObjectInput) (*awss3.PutObjectOutput, error)
 	part     func(context.Context, *awss3.UploadPartInput) (*awss3.UploadPartOutput, error)
 	complete func(context.Context, *awss3.CompleteMultipartUploadInput) (*awss3.CompleteMultipartUploadOutput, error)
+	head     func(*awss3.HeadObjectInput) (*awss3.HeadObjectOutput, error)
 	created  *awss3.CreateMultipartUploadInput
 	aborted  []*awss3.AbortMultipartUploadInput
 	deleted  []*awss3.DeleteObjectInput
+}
+
+func (s *stageS3) HeadObject(ctx context.Context, input *awss3.HeadObjectInput, _ ...func(*awss3.Options)) (*awss3.HeadObjectOutput, error) {
+	if err := checkCleanupContext(ctx); err != nil {
+		return nil, err
+	}
+	return s.head(input)
 }
 
 func (s *stageS3) PutObject(ctx context.Context, input *awss3.PutObjectInput, _ ...func(*awss3.Options)) (*awss3.PutObjectOutput, error) {
@@ -185,6 +193,12 @@ func TestStageScopesStagingOwnershipAndCleansAmbiguousPut(t *testing.T) {
 			return &awss3.PutObjectOutput{}, nil
 		}
 	}}
+	fake.head = func(input *awss3.HeadObjectInput) (*awss3.HeadObjectOutput, error) {
+		if len(puts) != 2 || aws.ToString(input.Key) != aws.ToString(puts[1].Key) {
+			t.Fatal("staging HEAD did not target the ambiguous attempt")
+		}
+		return &awss3.HeadObjectOutput{Metadata: puts[1].Metadata}, nil
+	}
 	cfg := testConfig()
 	a := newStageTest(t, cfg, fake)
 	for i, project := range []string{"project-a", "project-b", "project-a"} {
@@ -219,34 +233,48 @@ func TestStageScopesStagingOwnershipAndCleansAmbiguousPut(t *testing.T) {
 	}
 }
 
-func TestStageAbortsAndDeletesAfterMultipartCancellation(t *testing.T) {
-	cfg := testConfig()
-	cfg.MaxObjectBytes = 8 * cfg.PartSize
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	fake := &stageS3{part: func(ctx context.Context, _ *awss3.UploadPartInput) (*awss3.UploadPartOutput, error) {
-		cancel()
-		return nil, ctx.Err()
-	}}
-	a := newStageTest(t, cfg, fake)
-	src := &generatedStageSource{remaining: cfg.MaxObjectBytes}
-	result, err := a.Stage(ctx, storage.BlobKey{ProjectID: "project-a", ID: uuid.NewString()}, src, cfg.MaxObjectBytes)
-	if result != nil || !errors.Is(err, context.Canceled) || src.read.Load() >= cfg.MaxObjectBytes {
-		t.Fatalf("canceled stage = %v, %v, after %d bytes", result, err, src.read.Load())
-	}
-	if fake.created == nil || len(fake.aborted) != 1 || len(fake.deleted) != 1 ||
-		*fake.aborted[0].Key != *fake.created.Key || *fake.aborted[0].UploadId != "upload-fixture" ||
-		*fake.deleted[0].Key != *fake.created.Key {
-		t.Fatalf("expected bounded abort and cleanup of one multipart attempt, got %d aborts and %d deletes", len(fake.aborted), len(fake.deleted))
+func TestStageAbortsUnpublishedMultipart(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		want error
+	}{
+		{name: "client cancellation", want: context.Canceled},
+		{name: "failed upload part", want: errStageUpload},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.MaxObjectBytes = 8 * cfg.PartSize
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fake := &stageS3{part: func(ctx context.Context, _ *awss3.UploadPartInput) (*awss3.UploadPartOutput, error) {
+				if test.want == context.Canceled {
+					cancel()
+					return nil, ctx.Err()
+				}
+				return nil, errors.New("private part error")
+			}}
+			a := newStageTest(t, cfg, fake)
+			src := &generatedStageSource{remaining: cfg.MaxObjectBytes}
+			result, err := a.Stage(ctx, storage.BlobKey{ProjectID: "project-a", ID: uuid.NewString()}, src, cfg.MaxObjectBytes)
+			if result != nil || err != test.want || src.read.Load() >= cfg.MaxObjectBytes {
+				t.Fatalf("failed stage = %v, %v, after %d bytes", result, err, src.read.Load())
+			}
+			if fake.created == nil || len(fake.aborted) != 1 || len(fake.deleted) != 0 ||
+				*fake.aborted[0].Key != *fake.created.Key || *fake.aborted[0].UploadId != "upload-fixture" {
+				t.Fatalf("expected bounded abort with no published object to delete, got %d aborts and %d deletes", len(fake.aborted), len(fake.deleted))
+			}
+		})
 	}
 }
 
 func TestStageDoesNotRetryAmbiguousConditionalPut(t *testing.T) {
 	var putCount, deleteCount atomic.Int32
+	var owner atomic.Value
 	const marker = "private-retry-marker"
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPut:
+			owner.Store(r.Header.Get("X-Amz-Meta-Nucleus-Stage-Token"))
 			if putCount.Add(1) == 1 {
 				// Model a stored object with an ambiguous response. A second
 				// conditional PUT would report a collision with our own object.
@@ -256,6 +284,9 @@ func TestStageDoesNotRetryAmbiguousConditionalPut(t *testing.T) {
 				w.WriteHeader(http.StatusPreconditionFailed)
 				_, _ = io.WriteString(w, "<Error><Code>PreconditionFailed</Code></Error>")
 			}
+		case http.MethodHead:
+			w.Header().Set("X-Amz-Meta-Nucleus-Stage-Token", owner.Load().(string))
+			w.WriteHeader(http.StatusOK)
 		case http.MethodDelete:
 			deleteCount.Add(1)
 			w.WriteHeader(http.StatusNoContent)
@@ -273,26 +304,125 @@ func TestStageDoesNotRetryAmbiguousConditionalPut(t *testing.T) {
 	}
 }
 
-func TestStagePreservesObjectOnBodylessConditionalFailure(t *testing.T) {
-	var deletes atomic.Int32
-	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
-			deletes.Add(1)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		w.WriteHeader(http.StatusPreconditionFailed)
-	}))
-	defer endpoint.Close()
-	a := localSDK(t, endpoint.URL)
-	key := storage.BlobKey{ProjectID: "project-a", ID: uuid.NewString()}
-	result, err := a.Stage(t.Context(), key, strings.NewReader("data"), 4)
-	if result != nil || !errors.Is(err, storage.ErrConflict) || deletes.Load() != 0 {
-		t.Fatalf("conditional PUT = %v, %v, with %d deletes", result, err, deletes.Load())
+func TestStagePreservesObjectOnConditionalFailure(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		code int
+		xml  string
+	}{
+		{"bodyless precondition failure", http.StatusPreconditionFailed, ""},
+		{"conditional request conflict", http.StatusConflict, "<Error><Code>ConditionalRequestConflict</Code></Error>"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var writes, checks atomic.Int32
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPut {
+					writes.Add(1)
+					w.WriteHeader(test.code)
+					_, _ = io.WriteString(w, test.xml)
+					return
+				}
+				checks.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer endpoint.Close()
+			a := localSDK(t, endpoint.URL)
+			key := storage.BlobKey{ProjectID: "project-a", ID: uuid.NewString()}
+			result, err := a.Stage(t.Context(), key, strings.NewReader("data"), 4)
+			if result != nil || !errors.Is(err, storage.ErrConflict) || writes.Load() != 1 || checks.Load() != 0 {
+				t.Fatalf("conditional PUT = %v, %v, with %d PUTs and %d cleanup requests", result, err, writes.Load(), checks.Load())
+			}
+		})
 	}
 }
 
-func TestStageRedactsMultipartCompletionErrorAndCleansUp(t *testing.T) {
+func TestStageRequiresOwnershipForAmbiguousPublicationCleanup(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		headStatus      int
+		meta            string
+		wantCleanupFail bool
+	}{
+		{name: "absent", headStatus: http.StatusNotFound},
+		{name: "missing owner", headStatus: http.StatusOK, wantCleanupFail: true},
+		{name: "different owner", headStatus: http.StatusOK, meta: "foreign-token", wantCleanupFail: true},
+		{name: "head denied", headStatus: http.StatusForbidden, wantCleanupFail: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var heads, deletes atomic.Int32
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodPut:
+					w.WriteHeader(http.StatusInternalServerError)
+				case http.MethodHead:
+					heads.Add(1)
+					if test.meta != "" {
+						w.Header().Set("X-Amz-Meta-Nucleus-Stage-Token", test.meta)
+					}
+					w.WriteHeader(test.headStatus)
+				case http.MethodDelete:
+					deletes.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+				}
+			}))
+			defer endpoint.Close()
+			a := localSDK(t, endpoint.URL)
+			key := storage.BlobKey{ProjectID: "project-a", ID: uuid.NewString()}
+			result, err := a.Stage(t.Context(), key, strings.NewReader("data"), 4)
+			if result != nil || !errors.Is(err, errStageUpload) || errors.Is(err, errStageCleanup) != test.wantCleanupFail ||
+				heads.Load() != 1 || deletes.Load() != 0 {
+				t.Fatalf("ambiguous PUT with HEAD %d = %v, %v, with %d HEADs and %d deletes",
+					test.headStatus, result, err, heads.Load(), deletes.Load())
+			}
+		})
+	}
+}
+
+func TestStageRejectsIncompleteMultipartInitiationResponse(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		xml  string
+	}{
+		{"absent upload ID", "<InitiateMultipartUploadResult/>"},
+		{"empty upload ID", "<InitiateMultipartUploadResult><UploadId></UploadId></InitiateMultipartUploadResult>"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var requests atomic.Int32
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Method == http.MethodPost && r.URL.Query().Has("uploads") {
+					w.Header().Set("Content-Type", "application/xml")
+					_, _ = io.WriteString(w, test.xml)
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+			}))
+			defer endpoint.Close()
+			a := localSDK(t, endpoint.URL)
+			key := storage.BlobKey{ProjectID: "project-a", ID: uuid.NewString()}
+			size := a.cfg.PartSize + 1
+			result, err := a.Stage(t.Context(), key, &generatedStageSource{remaining: size}, size)
+			if result != nil || err != errStageUpload || requests.Load() != 1 {
+				t.Fatalf("incomplete initiation = %v, %v, after %d requests; want fixed error and only initiation request", result, err, requests.Load())
+			}
+		})
+	}
+}
+
+type nilMultipartResult struct{ S3API }
+
+func (nilMultipartResult) CreateMultipartUpload(context.Context, *awss3.CreateMultipartUploadInput, ...func(*awss3.Options)) (*awss3.CreateMultipartUploadOutput, error) {
+	return nil, nil
+}
+
+func TestStagingTransferRejectsNilMultipartResult(t *testing.T) {
+	client := &stagingTransfer{S3API: nilMultipartResult{}}
+	if out, err := client.CreateMultipartUpload(t.Context(), &awss3.CreateMultipartUploadInput{}); out != nil || err != errStageUpload {
+		t.Fatalf("create result = %v, %v; want fixed staging error", out, err)
+	}
+}
+
+func TestStageRedactsMultipartCompletionErrorAndChecksOwnership(t *testing.T) {
 	const marker = "private-completion-failure"
 	var logs bytes.Buffer
 	logger := log.Default()
@@ -300,24 +430,54 @@ func TestStageRedactsMultipartCompletionErrorAndCleansUp(t *testing.T) {
 	logger.SetOutput(&logs)
 	t.Cleanup(func() { logger.SetOutput(output) })
 
-	cfg := testConfig()
-	fake := &stageS3{
-		part: func(context.Context, *awss3.UploadPartInput) (*awss3.UploadPartOutput, error) {
-			return &awss3.UploadPartOutput{ETag: aws.String("part-etag")}, nil
-		},
-		complete: func(context.Context, *awss3.CompleteMultipartUploadInput) (*awss3.CompleteMultipartUploadOutput, error) {
-			return nil, errors.New(marker)
-		},
-	}
-	a := newStageTest(t, cfg, fake)
-	size := cfg.PartSize + 1
-	key := storage.BlobKey{ProjectID: "project-a", ID: uuid.NewString()}
-	result, err := a.Stage(t.Context(), key, &generatedStageSource{remaining: size}, size)
-	if result != nil || !errors.Is(err, errStageUpload) || strings.Contains(err.Error(), marker) ||
-		!strings.Contains(logs.String(), errStageUpload.Error()) || strings.Contains(logs.String(), marker) ||
-		len(fake.aborted) != 1 || len(fake.deleted) != 1 {
-		t.Fatalf("multipart completion = %v, %v, with %d aborts and %d deletes; safe log = %t",
-			result, err, len(fake.aborted), len(fake.deleted), !strings.Contains(logs.String(), marker))
+	for _, test := range []struct {
+		name        string
+		useOwnToken bool
+		otherToken  string
+		wantDeletes int
+	}{
+		{name: "owned stage", useOwnToken: true, wantDeletes: 1},
+		{name: "different owner", otherToken: "foreign-token"},
+		{name: "missing owner"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logs.Reset()
+			cfg := testConfig()
+			fake := &stageS3{
+				part: func(context.Context, *awss3.UploadPartInput) (*awss3.UploadPartOutput, error) {
+					return &awss3.UploadPartOutput{ETag: aws.String("part-etag")}, nil
+				},
+				complete: func(context.Context, *awss3.CompleteMultipartUploadInput) (*awss3.CompleteMultipartUploadOutput, error) {
+					return nil, errors.New(marker)
+				},
+			}
+			headCalls := 0
+			fake.head = func(input *awss3.HeadObjectInput) (*awss3.HeadObjectOutput, error) {
+				headCalls++
+				if aws.ToString(input.Key) != aws.ToString(fake.created.Key) {
+					t.Fatal("staging HEAD did not target the ambiguous multipart completion")
+				}
+				out := &awss3.HeadObjectOutput{}
+				switch {
+				case test.useOwnToken:
+					out.Metadata = fake.created.Metadata
+				case test.otherToken != "":
+					out.Metadata = map[string]string{stageTokenMetadata: test.otherToken}
+				}
+				return out, nil
+			}
+			a := newStageTest(t, cfg, fake)
+			size := cfg.PartSize + 1
+			key := storage.BlobKey{ProjectID: "project-a", ID: uuid.NewString()}
+			result, err := a.Stage(t.Context(), key, &generatedStageSource{remaining: size}, size)
+			if result != nil || !errors.Is(err, errStageUpload) || strings.Contains(err.Error(), marker) ||
+				errors.Is(err, errStageCleanup) == test.useOwnToken ||
+				!strings.Contains(logs.String(), errStageUpload.Error()) || strings.Contains(logs.String(), marker) ||
+				headCalls != 1 || len(fake.aborted) != 1 || len(fake.deleted) != test.wantDeletes {
+				t.Fatalf("multipart completion = %v, %v, with %d HEADs, %d aborts and %d deletes; safe log = %t",
+					result, err, headCalls, len(fake.aborted), len(fake.deleted), !strings.Contains(logs.String(), marker))
+			}
+		})
 	}
 }
 

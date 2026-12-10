@@ -56,6 +56,20 @@ func rustFSFixtureEndpoint(t *testing.T) *url.URL {
 	return base
 }
 
+type lostStageReply struct {
+	S3API
+	wrote bool
+}
+
+func (c *lostStageReply) PutObject(ctx context.Context, input *awss3.PutObjectInput, opts ...func(*awss3.Options)) (*awss3.PutObjectOutput, error) {
+	out, err := c.S3API.PutObject(ctx, input, opts...)
+	if err != nil {
+		return out, err
+	}
+	c.wrote = true
+	return nil, errors.New("simulated lost reply from the RustFS stage")
+}
+
 func TestRustFSStageObjectsAndProjectPrefixes(t *testing.T) {
 	endpoint := rustFSFixtureEndpoint(t)
 	access, secret := os.Getenv("S3_TEST_ACCESS_KEY"), os.Getenv("S3_TEST_SECRET_KEY")
@@ -131,6 +145,17 @@ func TestRustFSStageObjectsAndProjectPrefixes(t *testing.T) {
 	})
 	if result, err := a.Stage(canceled, failedKey, cancelAfterMultipartStart, 3*cfg.PartSize); result != nil || !errors.Is(err, context.Canceled) {
 		t.Fatal("RustFS multipart stage did not return caller cancellation")
+	}
+
+	ambiguous := &lostStageReply{S3API: client}
+	ambiguousAdapter, err := New(ctx, cfg, ambiguous)
+	if err != nil {
+		t.Fatal("could not configure the RustFS lost-reply fixture")
+	}
+	t.Cleanup(func() { _ = ambiguousAdapter.Close() })
+	if result, err := ambiguousAdapter.Stage(ctx, failedKey, strings.NewReader("lost reply"), 10); !ambiguous.wrote ||
+		result != nil || !errors.Is(err, errStageUpload) || errors.Is(err, errStageCleanup) {
+		t.Fatal("RustFS lost-reply stage did not clean its own published object")
 	}
 
 	for _, project := range []string{"project-a", "project-b"} {
