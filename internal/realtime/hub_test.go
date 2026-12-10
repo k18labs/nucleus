@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/k18labs/nucleus/internal/admin"
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/database"
@@ -2361,7 +2364,9 @@ func TestHubPruneProcessesMoreThanOneBatchAndReportsMetrics(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- h.hub.Run(ctx) }()
-	deadline := time.Now().Add(3 * time.Second)
+	// Deleting the first SQLite batch can take several seconds under the
+	// race detector when other test packages are running.
+	deadline := time.Now().Add(15 * time.Second)
 	for h.hub.Stats().RetentionRowsPruned < outbox.MaxPruneBatch+1 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -2410,6 +2415,45 @@ func TestHubRetentionFailureIsReturnedAndCounted(t *testing.T) {
 	}
 	if got := h.hub.Stats().RetentionFailures; got != 1 {
 		t.Fatalf("retention failure metric=%d; want 1", got)
+	}
+}
+
+type realtimeLogLines chan string
+
+func (lines realtimeLogLines) Write(p []byte) (int, error) {
+	select {
+	case lines <- string(p):
+	default:
+	}
+	return len(p), nil
+}
+
+func TestHubRetentionLogRedactsPostgresServerErrors(t *testing.T) {
+	h := newHubHarness(t, DefaultConfig())
+	h.hub.cfg.PollInterval = 20 * time.Millisecond
+	const privateMarker = "private-retention-server-marker"
+	h.hub.events = failingPruneOutbox{Repository: h.events, err: fmt.Errorf("prune: %w", &pgconn.PgError{
+		Code: "P0001", Message: privateMarker, Detail: privateMarker,
+	})}
+	lines := make(realtimeLogLines, 8)
+	h.hub.logger = slog.New(slog.NewTextHandler(lines, nil))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- h.hub.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	for {
+		select {
+		case line := <-lines:
+			if !strings.Contains(line, "realtime outbox retention cleanup failed") {
+				continue
+			}
+			if strings.Contains(line, privateMarker) || !strings.Contains(line, "PostgreSQL operation failed") {
+				t.Fatal("retention log did not replace PostgreSQL server error details")
+			}
+			return
+		case <-ctx.Done():
+			t.Fatal("realtime retention failure was not logged")
+		}
 	}
 }
 

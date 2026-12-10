@@ -354,6 +354,146 @@ func TestPostgresAppStopsWhenLocalStorageLockConnectionIsLost(t *testing.T) {
 	defer restarted.Close()
 }
 
+func TestPostgresLockCloseLetsInFlightHeartbeatFinish(t *testing.T) {
+	cfg := postgresAppConfig(t, 2)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	pool, err := postgres.Open(ctx, cfg.Database.PostgresConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	conn, err := pool.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var schemaOID uint32
+	if err := conn.QueryRowContext(ctx, `SELECT oid FROM pg_catalog.pg_namespace WHERE nspname=pg_catalog.current_schema()`).Scan(&schemaOID); err != nil {
+		t.Fatal(err)
+	}
+	namespace := int32(schemaOID)
+	if _, err := conn.ExecContext(ctx, "SELECT pg_catalog.pg_advisory_lock($1,$2)", localStorageLockClass, namespace); err != nil {
+		t.Fatal(err)
+	}
+	lockCtx, stop := context.WithCancelCause(context.Background())
+	lock := &postgresLocalLock{conn: conn, namespace: namespace, ctx: lockCtx, cancel: stop, done: make(chan struct{})}
+	entered := make(chan context.Context, 1)
+	finish := make(chan struct{})
+	go lock.monitor(func(probeCtx context.Context) error {
+		entered <- probeCtx
+		<-finish
+		return conn.PingContext(probeCtx)
+	})
+	var probeCtx context.Context
+	select {
+	case probeCtx = <-entered:
+	case <-ctx.Done():
+		close(finish)
+		_ = lock.Close()
+		t.Fatal("lock monitor did not start a heartbeat")
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- lock.Close() }()
+	select {
+	case <-lockCtx.Done():
+	case <-ctx.Done():
+		close(finish)
+		t.Fatal("shutdown did not stop the lock monitor")
+	}
+	if err := probeCtx.Err(); err != nil {
+		t.Errorf("clean shutdown canceled its in-flight heartbeat: %v", err)
+	}
+	select {
+	case err := <-closed:
+		close(finish)
+		t.Fatalf("shutdown returned before the in-flight heartbeat finished: %v", err)
+	default:
+	}
+	close(finish)
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("shutdown could not unlock its pinned connection: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("shutdown did not unlock after the in-flight heartbeat finished")
+	}
+}
+
+func TestPostgresStartupCancelsWhenLocalLockIsLostDuringMigration(t *testing.T) {
+	cfg := postgresAppConfig(t, 2)
+	control, err := postgres.Open(t.Context(), cfg.Database.PostgresConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	if err := postgres.Migrate(t.Context(), control); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := control.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback()
+	if _, err := holder.ExecContext(t.Context(), "LOCK TABLE schema_migrations IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	var holderPID int
+	if err := holder.QueryRowContext(t.Context(), "SELECT pg_catalog.pg_backend_pid()").Scan(&holderPID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	type result struct {
+		app *App
+		err error
+	}
+	started := make(chan result, 1)
+	go func() {
+		app, err := Start(ctx, cfg, discardLogger())
+		started <- result{app: app, err: err}
+	}()
+	var lockPID int
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for lockPID == 0 {
+		if err := control.QueryRowContext(ctx, `SELECT COALESCE((SELECT pid FROM pg_catalog.pg_locks
+			WHERE locktype='advisory' AND granted AND objsubid=2 AND classid::bigint=$1
+			  AND objid=(SELECT oid FROM pg_catalog.pg_namespace WHERE nspname=pg_catalog.current_schema())
+			  AND EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity WHERE $2=ANY(pg_catalog.pg_blocking_pids(pid)))),0)`,
+			int64(localStorageLockClass), holderPID).Scan(&lockPID); err != nil {
+			t.Fatal(err)
+		}
+		if lockPID == 0 {
+			select {
+			case <-poll.C:
+			case <-ctx.Done():
+				t.Fatal("startup did not acquire the local storage lock and block on migrations")
+			}
+		}
+	}
+	var terminated bool
+	if err := control.QueryRowContext(ctx, "SELECT pg_catalog.pg_terminate_backend($1)", lockPID).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("could not terminate the fixture's startup lock session: %v", err)
+	}
+	select {
+	case got := <-started:
+		if got.app != nil {
+			_ = got.app.Close()
+			t.Fatal("startup published an application after its local storage lock was lost")
+		}
+		if got.err == nil || !strings.Contains(got.err.Error(), "local storage lock connection lost") {
+			t.Fatalf("startup returned %v after local storage lock loss", got.err)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("startup kept waiting on migration after losing its storage lock")
+	}
+	if _, err := os.Stat(cfg.Storage.Path); !os.IsNotExist(err) {
+		t.Fatalf("startup advanced to storage recovery after lock loss: %v", err)
+	}
+}
+
 func postgresAppConfig(t *testing.T, maxOpen int) config.Config {
 	t.Helper()
 	dsn := testdb.PostgresDSN(t)

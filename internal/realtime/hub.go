@@ -14,6 +14,7 @@ import (
 	"github.com/k18labs/nucleus/internal/database"
 	"github.com/k18labs/nucleus/internal/identity"
 	"github.com/k18labs/nucleus/internal/outbox"
+	"github.com/k18labs/nucleus/internal/persistence/postgres"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/projects"
 )
@@ -537,7 +538,7 @@ func (h *Hub) Run(ctx context.Context) error {
 			return ctx.Err()
 		case <-poll.C:
 			if err := h.poll(ctx); err != nil {
-				h.logger.Error("realtime poll failed", "error", err)
+				h.logger.Error("realtime poll failed", "error", postgres.RedactServerError(err))
 			}
 		case <-cleanup.C:
 			h.tickets.Cleanup(time.Now())
@@ -575,7 +576,7 @@ func (h *Hub) Run(ctx context.Context) error {
 		case err := <-retentionDone:
 			retentionRunning = false
 			if err != nil && !errors.Is(err, context.Canceled) {
-				h.logger.Error("realtime outbox retention cleanup failed", "error", err)
+				h.logger.Error("realtime outbox retention cleanup failed", "error", postgres.RedactServerError(err))
 			}
 		}
 	}

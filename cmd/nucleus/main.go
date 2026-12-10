@@ -21,6 +21,7 @@ import (
 	"github.com/k18labs/nucleus/internal/config"
 	"github.com/k18labs/nucleus/internal/core"
 	"github.com/k18labs/nucleus/internal/persistence/dbx"
+	"github.com/k18labs/nucleus/internal/persistence/postgres"
 	"github.com/k18labs/nucleus/internal/projects"
 )
 
@@ -322,11 +323,8 @@ func databaseCommandError(command, engine string, err error) error {
 	if err == nil {
 		return nil
 	}
-	// PostgreSQL error details can carry server-provided values. The driver
-	// already redacts connection errors and catalog status errors are safe.
-	var pgErr *pgconn.PgError
-	if engine == config.DatabasePostgres && errors.As(err, &pgErr) {
-		return fmt.Errorf("%s (database=%s): PostgreSQL operation failed", command, engine)
+	if engine == config.DatabasePostgres {
+		err = postgres.RedactServerError(err)
 	}
 	return fmt.Errorf("%s (database=%s): %w", command, engine, err)
 }

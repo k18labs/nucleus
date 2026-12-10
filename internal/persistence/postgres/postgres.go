@@ -85,6 +85,16 @@ func safeConnectError(err error) error {
 	}
 }
 
+// RedactServerError removes PostgreSQL server messages at output boundaries.
+// Leave other errors intact, including safe diagnostics from the adapter.
+func RedactServerError(err error) error {
+	var serverErr *pgconn.PgError
+	if errors.As(err, &serverErr) {
+		return errors.New("PostgreSQL operation failed")
+	}
+	return err
+}
+
 func parseConfig(cfg Config) (*pgx.ConnConfig, error) {
 	if cfg.MaxOpenConns < 1 || cfg.MaxOpenConns > 128 {
 		return nil, errors.New("PostgreSQL maximum open connections must be between 1 and 128")

@@ -113,6 +113,35 @@ func TestPostgresCLIReportsConnectionFailureWithoutSecrets(t *testing.T) {
 	}
 }
 
+func TestPostgresCLIRedactsMalformedCatalogValues(t *testing.T) {
+	dsn := testdb.PostgresDSN(t)
+	pool, err := postgres.Open(t.Context(), postgres.Config{DSN: dsn, MaxOpenConns: 1, ConnMaxLifetime: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	const privateMarker = "private-catalog-version-marker"
+	if _, err := pool.ExecContext(t.Context(), "CREATE TABLE schema_migrations(version text, checksum bytea)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.ExecContext(t.Context(), "INSERT INTO schema_migrations VALUES ($1, decode(repeat('ff',32),'hex'))", privateMarker); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "nucleus.toml")
+	writePostgresCLIConfig(t, path, dsn)
+	for _, command := range []string{"doctor", "migrate"} {
+		var stdout, stderr bytes.Buffer
+		code := Run(t.Context(), []string{command, "--config", path}, nil, &stdout, &stderr)
+		output := stdout.String() + stderr.String()
+		if strings.Contains(output, privateMarker) {
+			t.Errorf("%s exposed the malformed catalog value", command)
+		}
+		if code != 1 || !strings.Contains(output, "invalid PostgreSQL migration catalog") {
+			t.Errorf("%s exited %d without the fixed catalog diagnostic", command, code)
+		}
+	}
+}
+
 func TestPostgresCLIInitAndOperatorEnrollment(t *testing.T) {
 	dsn := testdb.PostgresDSN(t)
 	root := t.TempDir()

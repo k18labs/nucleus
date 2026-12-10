@@ -137,7 +137,10 @@ func checkedMigrations(ctx context.Context, db interface {
 		var version int
 		var checksum []byte
 		if err := rows.Scan(&version, &checksum); err != nil {
-			return 0, fmt.Errorf("scan PostgreSQL migration catalog: %w", err)
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			return 0, fmt.Errorf("invalid PostgreSQL migration catalog")
 		}
 		if version < 20 || version-20 >= len(migrations) {
 			return 0, fmt.Errorf("applied PostgreSQL migration %d is missing from this binary", version)

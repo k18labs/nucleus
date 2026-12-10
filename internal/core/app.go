@@ -30,6 +30,7 @@ import (
 	"github.com/k18labs/nucleus/internal/gateway/rest"
 	wsadapter "github.com/k18labs/nucleus/internal/gateway/websocket"
 	"github.com/k18labs/nucleus/internal/outbox"
+	"github.com/k18labs/nucleus/internal/persistence/postgres"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/projects"
 	"github.com/k18labs/nucleus/internal/realtime"
@@ -149,7 +150,7 @@ func Start(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, e
 	return start(ctx, cfg, logger, gateway.NewCredentialLimiter(time.Now))
 }
 
-func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter *gateway.CredentialLimiter) (*App, error) {
+func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter *gateway.CredentialLimiter) (_ *App, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -204,14 +205,27 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		if err != nil {
 			return nil, err
 		}
+		startupCtx, cancelStartup := context.WithCancelCause(ctx)
+		stopStartupOnLockLoss := context.AfterFunc(pgLock.ctx, func() { cancelStartup(context.Cause(pgLock.ctx)) })
+		ctx = startupCtx
 		defer func() {
+			stopStartupOnLockLoss()
+			cancelStartup(nil)
 			if cleanupDB {
 				_ = pgLock.Close()
+				if errors.Is(context.Cause(pgLock.ctx), errPostgresLocalLockLost) {
+					err = errPostgresLocalLockLost
+				}
 			}
 		}()
 	}
 	if err := db.Migrate(ctx); err != nil {
 		return nil, err
+	}
+	if pgLock != nil {
+		if err := pgLock.verify(ctx); err != nil {
+			return nil, err
+		}
 	}
 
 	if strings.TrimSpace(cfg.Storage.Path) == "" {
@@ -294,6 +308,12 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		_ = listener.Close()
 		return nil, err
 	}
+	defer func() {
+		if cleanupDB {
+			_ = listener.Close()
+			_ = grpcListener.Close()
+		}
+	}()
 	if tlsConfig != nil {
 		listener = tls.NewListener(listener, tlsConfig)
 	}
@@ -319,12 +339,12 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	mux.Handle("/v1/realtime", wsHandler)
 	mux.Handle("/v1/", api)
 	mux.HandleFunc("/health/live", healthHandler(func() bool { return true }))
-	mux.HandleFunc("/health/ready", healthHandler(app.ready.Load))
+	mux.HandleFunc("/health/ready", healthHandler(app.acceptingRequests))
 	app.server = &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			app.httpHandlers.RLock()
 			defer app.httpHandlers.RUnlock()
-			if !app.ready.Load() && r.URL.Path != "/health/live" {
+			if !app.acceptingRequests() && r.URL.Path != "/health/live" {
 				http.Error(w, "shutting down", http.StatusServiceUnavailable)
 				return
 			}
@@ -335,6 +355,11 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		WriteTimeout:      gateway.HandlerTimeout,
 		IdleTimeout:       30 * time.Second,
 	}
+	if pgLock != nil {
+		if err := pgLock.verify(ctx); err != nil {
+			return nil, err
+		}
+	}
 	hubCtx, hubCancel := context.WithCancel(context.Background())
 	app.hubCancel = hubCancel
 	app.hubDone = make(chan struct{})
@@ -344,26 +369,37 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		err := realtimeHub.Run(hubCtx)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			app.ready.Store(false)
-			logger.Error("realtime dispatcher stopped", "error", err)
+			logger.Error("realtime dispatcher stopped", "error", postgres.RedactServerError(err))
 		}
 		close(app.hubDone)
 	}()
 	<-hubStarted
+	if cause := context.Cause(ctx); pgLock != nil && cause != nil {
+		hubCancel()
+		<-app.hubDone
+		return nil, cause
+	}
 	app.ready.Store(true)
 	cleanupBlobs = false
 	cleanupDB = false
 	cleanupLock = false
 	if pgLock != nil {
-		go func() {
-			if err := pgLock.watch(hubCtx); err != nil {
+		context.AfterFunc(pgLock.ctx, func() {
+			if err := context.Cause(pgLock.ctx); errors.Is(err, errPostgresLocalLockLost) {
 				app.ready.Store(false)
 				logger.Error("local storage ownership lost", "error", err)
 				_ = app.Close()
 			}
-		}()
+		})
 	}
-	logger.Info("nucleus started", "operation", "start", "outcome", "ready", "listen", listener.Addr().String(), "grpc_listen", grpcListener.Addr().String(), "database_driver", cfg.Database.Driver)
+	if app.acceptingRequests() {
+		logger.Info("nucleus started", "operation", "start", "outcome", "ready", "listen", listener.Addr().String(), "grpc_listen", grpcListener.Addr().String(), "database_driver", cfg.Database.Driver)
+	}
 	return app, nil
+}
+
+func (a *App) acceptingRequests() bool {
+	return a.ready.Load() && (a.postgresLock == nil || a.postgresLock.ctx.Err() == nil)
 }
 
 func listen(address string, security *tls.Config) (net.Listener, error) {

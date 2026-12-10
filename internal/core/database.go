@@ -82,7 +82,12 @@ const (
 type postgresLocalLock struct {
 	conn      *sql.Conn
 	namespace int32
+	ctx       context.Context
+	cancel    context.CancelCauseFunc
+	done      chan struct{}
 }
+
+var errPostgresLocalLockLost = errors.New("PostgreSQL local storage lock connection lost")
 
 func lockPostgresLocalStorage(ctx context.Context, pool *sql.DB) (*postgresLocalLock, error) {
 	ctx, cancel := context.WithTimeout(ctx, postgresLockTimeout)
@@ -108,13 +113,18 @@ func lockPostgresLocalStorage(ctx context.Context, pool *sql.DB) (*postgresLocal
 		_ = conn.Close()
 		return nil, errors.New("PostgreSQL application schema is already in use by a nucleus server with local storage")
 	}
-	return &postgresLocalLock{conn: conn, namespace: namespace}, nil
+	ownershipCtx, cancelOwnership := context.WithCancelCause(context.Background())
+	lock := &postgresLocalLock{conn: conn, namespace: namespace, ctx: ownershipCtx, cancel: cancelOwnership, done: make(chan struct{})}
+	go lock.monitor(conn.PingContext)
+	return lock, nil
 }
 
 func (l *postgresLocalLock) Close() error {
 	if l == nil {
 		return nil
 	}
+	l.cancel(nil)
+	<-l.done
 	ctx, cancel := context.WithTimeout(context.Background(), postgresLockTimeout)
 	defer cancel()
 	var unlocked bool
@@ -125,19 +135,47 @@ func (l *postgresLocalLock) Close() error {
 	return errors.Join(err, l.conn.Close())
 }
 
-func (l *postgresLocalLock) watch(ctx context.Context) error {
+func (l *postgresLocalLock) verify(ctx context.Context) error {
+	if cause := context.Cause(l.ctx); cause != nil {
+		return cause
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, postgresLockTimeout)
+	defer cancel()
+	var held bool
+	err := l.conn.QueryRowContext(checkCtx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks
+		WHERE locktype='advisory' AND pid=pg_catalog.pg_backend_pid() AND granted
+		  AND classid::bigint=$1 AND objid::bigint=$2 AND objsubid=2 AND mode='ExclusiveLock')`,
+		int64(localStorageLockClass), int64(uint32(l.namespace))).Scan(&held)
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	if err != nil || !held {
+		l.cancel(errPostgresLocalLockLost)
+		return errPostgresLocalLockLost
+	}
+	return context.Cause(l.ctx)
+}
+
+func (l *postgresLocalLock) monitor(ping func(context.Context) error) {
+	defer close(l.done)
 	ticker := time.NewTicker(postgresLockCheckInterval)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-ctx.Done():
-			return nil
+		case <-l.ctx.Done():
+			return
 		case <-ticker.C:
-			pingCtx, cancel := context.WithTimeout(ctx, postgresLockTimeout)
-			err := l.conn.PingContext(pingCtx)
+			if l.ctx.Err() != nil {
+				return
+			}
+			// Close waits for the bounded ping to finish before unlocking.
+			// Canceling the ping itself may make pgx discard the session.
+			pingCtx, cancel := context.WithTimeout(context.Background(), postgresLockTimeout)
+			err := ping(pingCtx)
 			cancel()
-			if err != nil && ctx.Err() == nil {
-				return errors.New("PostgreSQL local storage lock connection lost")
+			if err != nil {
+				l.cancel(errPostgresLocalLockLost)
+				return
 			}
 		}
 	}
