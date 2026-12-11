@@ -1,8 +1,8 @@
 # nucleus --- Technical Design Specification
 
-**K18Labs \| Version 1.0 design draft \| Apache-2.0**
+**K18Labs \| Version 1.0 design and acceptance baseline \| Apache-2.0**
 
-Status: proposed architecture, not implemented or security-certified. Go, SQLite/PostgreSQL, REST/gRPC/WebSocket and the eight service families are selected requirements. Other choices below are engineering defaults subject to review.
+Status: implementation is in progress against this design. SQLite/PostgreSQL, REST/gRPC/WebSocket and the eight service families are selected requirements; implementation and acceptance evidence are tracked in `docs/compatibility/roadmap-acceptance.md`. Engineering defaults remain subject to review. The repository is not security-certified or production-release accepted; the phase 0.9 and 1.0 gates remain open where that register says so.
 
 ## 1. Mission and scope
 
@@ -210,7 +210,7 @@ Use maintained Argon2id implementation with random per-password salts and encode
 
 Use opaque high-entropy access and refresh credentials stored as hashes, with proposed 15-minute access and 30-day refresh lifetime. Rotate refresh tokens transactionally; detect reuse and revoke token family. Revoke on password reset, disabled account or administrator action. Browser console uses Secure HttpOnly SameSite cookies with CSRF protection on mutations; SDK bearer credentials are held securely by clients. Do not persist long-lived tokens in browser localStorage by default.
 
-Later releases support OIDC authorization code + PKCE, verified issuer/audience/state/nonce, explicit account linking and WebAuthn using maintained libraries. Require step-up authentication for sensitive operator operations. MFA and passkeys are planned, not prerequisites for claiming an MVP exists. Production readiness requires an independently reviewed authentication flow and operator MFA.
+Later releases may support OIDC authorization code + PKCE, verified issuer/audience/state/nonce, explicit account linking and WebAuthn using maintained libraries. Require step-up authentication for sensitive operator operations. Operator MFA is a v1.0 release requirement; this repository implements TOTP with one-use recovery codes and an audited local reset, while passkeys remain unimplemented. The operator MFA implementation is present, but independent authentication-flow and MFA review remains a production release gate.
 
 ## 8. Authorization and policy
 
