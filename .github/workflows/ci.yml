@@ -50,7 +50,7 @@ jobs:
       - run: go mod verify
       - run: go build ./...
       - run: go vet ./...
-      - run: go test -count=1 ./...
+      - run: go test -count=1 -skip '^TestWorkerCgroupConfiguresAndRemovesLimit$' ./...
       - run: go test -race -count=1 ./...
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - run: python3 scripts/ci/go-licenses.py
@@ -102,6 +102,7 @@ jobs:
         run: git config --global core.autocrlf false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
@@ -309,7 +310,10 @@ jobs:
       - run: bash scripts/ci/generate.sh
       - name: Check tracked generated files and bundled licenses
         run: |
-          git diff --exit-code
+          if ! git diff --exit-code; then
+            git status --short
+            exit 1
+          fi
           test -z "$(git ls-files --others --exclude-standard)"
       - run: npm run check:licenses
       - run: npm run test:sdk

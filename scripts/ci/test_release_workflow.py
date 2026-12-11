@@ -151,7 +151,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
         windows = jobs["go-windows"]["steps"]
         formatter = next(step for step in windows if step.get("name") == "Check Go formatting")
         self.assertIn("git diff --name-only", formatter["run"])
+        checkout = next(step for step in windows if step.get("uses", "").startswith("actions/checkout@"))
+        self.assertEqual(checkout["with"]["fetch-depth"], 0)
         self.assertTrue(windows.index(windows[0]) < windows.index(formatter))
+
+        go_steps = jobs["go"]["steps"]
+        generic_tests = next(step.get("run", "") for step in go_steps
+                             if "go test -count=1" in step.get("run", ""))
+        self.assertIn("-skip '^TestWorkerCgroupConfiguresAndRemovesLimit$'", generic_tests)
+
+        generated_check = next(step["run"] for step in jobs["contracts-and-clients"]["steps"]
+                               if step.get("name") == "Check tracked generated files and bundled licenses")
+        self.assertIn("git status --short", generated_check)
 
         worker_steps = jobs["function-worker-linux-native"]["steps"]
         baseline = next(step for step in worker_steps
