@@ -198,6 +198,18 @@ func exerciseS3RuntimeRestart(t *testing.T, cfg config.Config) {
 	if readErr != nil || closeErr != nil || string(bytes) != string(readyBytes) {
 		t.Fatal("completed S3 bytes changed across startup recovery")
 	}
+	if readyObject.Size != int64(len(readyBytes)) || readyObject.Digest != readyDigest {
+		t.Fatalf("ready S3 object metadata size=%d digest=%x; want size=%d digest=%x", readyObject.Size, readyObject.Digest, len(readyBytes), readyDigest)
+	}
+	servedObject, authorizedBody, err := app.storage.GetObject(ctx, scope, bucketMetadata.ID, readyObject.ID)
+	if err != nil {
+		t.Fatal("authorized object read failed after PostgreSQL/S3 restart:", err)
+	}
+	servedBytes, readErr := io.ReadAll(authorizedBody)
+	closeErr = authorizedBody.Close()
+	if readErr != nil || closeErr != nil || servedObject.ID != readyObject.ID || servedObject.Size != int64(len(readyBytes)) || servedObject.Digest != readyDigest || string(servedBytes) != string(readyBytes) {
+		t.Fatalf("authorized object after PostgreSQL/S3 restart = %+v bytes=%q readErr=%v closeErr=%v", servedObject, servedBytes, readErr, closeErr)
+	}
 	var state string
 	query := "SELECT state FROM uploads WHERE project_id=? AND bucket_id=? AND id=?"
 	if cfg.Database.Driver == config.DatabasePostgres {
