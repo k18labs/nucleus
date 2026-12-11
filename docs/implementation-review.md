@@ -2,7 +2,7 @@
 
 ## Change scope
 
-This branch contains the staged Nucleus implementation through v0.8 in 186 commits, plus the local v0.9 and v1.0 worktree changes. Against `origin/main`, the current combined diff spans roughly 406 files and adds approximately 84,000 lines. It includes backend services and persistence, REST/gRPC contracts, the console, TypeScript and Go SDKs, migrations, container/release workflows, operator documentation, and acceptance evidence.
+This branch contains the staged Nucleus implementation through v0.8 in 186 commits, plus the local v0.9 and v1.0 worktree changes. Against `origin/main`, the current combined diff spans 407 files and adds approximately 84,299 lines. It includes backend services and persistence, REST/gRPC contracts, the console, TypeScript and Go SDKs, migrations, container/release workflows, operator documentation, and acceptance evidence.
 
 ## Local evidence
 
