@@ -361,17 +361,22 @@ func (s *Service) auditRead(ctx context.Context, scope identity.ProjectScope, id
 }
 
 func (s *Service) DeleteObject(ctx context.Context, scope identity.ProjectScope, bucket, id string) error {
-	o, err := s.object(ctx, scope, "object.delete", bucket, id)
-	if err != nil {
+	if _, err := s.object(ctx, scope, "object.delete", bucket, id); err != nil {
 		return err
 	}
 	m, err := metadata(ctx, "object.delete", "object")
 	if err != nil {
 		return err
 	}
-	if err = s.blobs.Remove(ctx, BlobKey{ProjectID: scope.ProjectID(), ID: o.BlobID}); err != nil {
-		return fmt.Errorf("remove object bytes: %w", err)
+	deleted, err := s.repo.DeleteObject(ctx, scope, bucket, id, m)
+	if err != nil {
+		return err
 	}
-	_, err = s.repo.DeleteObject(ctx, scope, bucket, id, m)
-	return err
+	if err := s.blobs.Remove(ctx, BlobKey{ProjectID: scope.ProjectID(), ID: deleted.BlobID}); err != nil {
+		return fmt.Errorf("remove deleted object bytes: %w", err)
+	}
+	if err := s.repo.CompleteDeleteRecovery(ctx, scope, deleted.BlobID); err != nil {
+		return fmt.Errorf("complete deleted object recovery: %w", err)
+	}
+	return nil
 }

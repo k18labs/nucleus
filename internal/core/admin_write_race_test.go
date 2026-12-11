@@ -18,6 +18,7 @@ import (
 	"github.com/k18labs/nucleus/internal/gateway/rest"
 	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/persistence/sqlite"
+	"github.com/k18labs/nucleus/internal/testauth"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -78,7 +79,7 @@ func TestTransportMutationsCheckSessionAfterWaitingForWriter(t *testing.T) {
 	}
 	defer conn.Close()
 	client := v1.NewAdminServiceClient(conn)
-	operator, err := reader.AuthenticateOperator(ctx, "operator@example.test", "a long test password")
+	operator, err := testauth.AuthenticateOperator(ctx, reader, "operator@example.test", "a long test password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +122,7 @@ func TestTransportMutationsCheckSessionAfterWaitingForWriter(t *testing.T) {
 	}
 	run := func(t *testing.T, op pendingMutation, network, change string) {
 		t.Helper()
-		creds, err := reader.AuthenticateOperator(ctx, "operator@example.test", "a long test password")
+		creds, err := testauth.AuthenticateOperator(ctx, reader, "operator@example.test", "a long test password")
 		if err != nil {
 			t.Fatal(err)
 		}

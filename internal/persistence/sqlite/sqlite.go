@@ -64,6 +64,7 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	query.Set("_busy_timeout", "5000")
 	query.Set("_foreign_keys", "on")
 	query.Set("_journal_mode", "WAL")
+	query.Set("_txlock", "immediate")
 	dsnURL.RawQuery = query.Encode()
 	db, err := sql.Open("sqlite", dsnURL.String())
 	if err != nil {
@@ -363,6 +364,44 @@ func CheckMigrations(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("database has pending migrations")
 	}
 	return nil
+}
+
+// PlanMigrations returns the embedded migrations not yet applied. It performs
+// read-only catalog queries and validates every applied checksum and version.
+func PlanMigrations(ctx context.Context, db *sql.DB) ([]string, error) {
+	if db == nil {
+		return nil, fmt.Errorf("plan sqlite migrations: database is nil")
+	}
+	migrations, err := loadMigrations(migrationFiles)
+	if err != nil {
+		return nil, err
+	}
+	var exists bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations')`).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("inspect sqlite migration catalog: %w", err)
+	}
+	applied := map[int][]byte{}
+	if !exists {
+		pending := make([]string, len(migrations))
+		for i, migration := range migrations {
+			pending[i] = migration.name
+		}
+		return pending, nil
+	}
+	applied, err = readApplied(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateApplied(migrations, applied); err != nil {
+		return nil, err
+	}
+	pending := make([]string, 0, len(migrations)-len(applied))
+	for _, migration := range migrations {
+		if _, ok := applied[migration.version]; !ok {
+			pending = append(pending, migration.name)
+		}
+	}
+	return pending, nil
 }
 
 func validateApplied(migrations []migration, applied map[int][]byte) error {

@@ -1,20 +1,29 @@
 package core
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/k18labs/nucleus/internal/backup"
+	"github.com/k18labs/nucleus/internal/config"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"github.com/k18labs/nucleus/internal/storage"
+	"github.com/k18labs/nucleus/internal/storage/local"
 )
 
 type readCounter struct{ reads int }
@@ -249,6 +258,172 @@ func TestRESTStorageCompletedBytesSurviveRestartAndOrphanIsRecovered(t *testing.
 	entries, err := os.ReadDir(filepath.Join(f.storagePath, "staging"))
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("staging entries after restart: %v, %v", entries, err)
+	}
+}
+
+func TestBackupRestoreStartsRecoveredServerAndServesAuthorizedObject(t *testing.T) {
+	f := newRESTFixture(t)
+	enableStorageForREST(f)
+	f.login()
+	bucket := f.call("POST", projectPath+"/buckets", `{"name":"recovery"}`, nil, 201, "")
+	bucketID := bucket["id"].(string)
+	payload := []byte("bytes served after a verified restore")
+	upload := httptest.NewRequest("POST", projectPath+"/buckets/"+bucketID+"/uploads", strings.NewReader(string(payload)))
+	upload.Header.Set("Authorization", "Bearer "+f.token)
+	upload.Header.Set("X-Upload-Size", fmt.Sprint(len(payload)))
+	uploadResponse := httptest.NewRecorder()
+	f.app.server.Handler.ServeHTTP(uploadResponse, upload)
+	if uploadResponse.Code != http.StatusCreated {
+		t.Fatalf("upload status=%d body=%s", uploadResponse.Code, uploadResponse.Body.String())
+	}
+	var uploaded map[string]any
+	if err := json.Unmarshal(uploadResponse.Body.Bytes(), &uploaded); err != nil {
+		t.Fatal(err)
+	}
+	objectID := uploaded["id"].(string)
+	// Create a second object whose physical removal fails after its metadata
+	// deletion commits, then back up the still-pending recovery journal.
+	secondUpload := httptest.NewRequest("POST", projectPath+"/buckets/"+bucketID+"/uploads", strings.NewReader("pending delete"))
+	secondUpload.Header.Set("Authorization", "Bearer "+f.token)
+	secondUpload.Header.Set("X-Upload-Size", fmt.Sprint(len("pending delete")))
+	secondResponse := httptest.NewRecorder()
+	f.app.server.Handler.ServeHTTP(secondResponse, secondUpload)
+	if secondResponse.Code != http.StatusCreated {
+		t.Fatalf("second upload status=%d body=%s", secondResponse.Code, secondResponse.Body.String())
+	}
+	var secondObject map[string]any
+	if err := json.Unmarshal(secondResponse.Body.Bytes(), &secondObject); err != nil {
+		t.Fatal(err)
+	}
+	var blobID string
+	if err := f.app.db.QueryRowContext(t.Context(), `SELECT blob_id FROM objects WHERE project_id='alpha' AND id=?`, secondObject["id"]).Scan(&blobID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.db.ExecContext(t.Context(), `DELETE FROM objects WHERE project_id='alpha' AND id=?`, secondObject["id"]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.db.ExecContext(t.Context(), `INSERT INTO storage_delete_recovery(project_id,blob_id,created_at) VALUES('alpha',?,?)`, blobID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.Close(); err != nil {
+		t.Fatal("stop source before backup:", err)
+	}
+
+	backupPath := filepath.Join(t.TempDir(), "bundle")
+	sourceDB, err := sqlite.Open(t.Context(), f.cfg.Database.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceBlobs, err := local.New(f.cfg.Storage.Path)
+	if err != nil {
+		_ = sourceDB.Close()
+		t.Fatal(err)
+	}
+	if err := backup.CreateSQLite(t.Context(), sourceDB, sourceBlobs, backupPath); err != nil {
+		_ = sourceBlobs.Close()
+		_ = sourceDB.Close()
+		t.Fatal("create bundle:", err)
+	}
+	if err := errors.Join(sourceBlobs.Close(), sourceDB.Close()); err != nil {
+		t.Fatal("close backup inputs:", err)
+	}
+	restoredPath := filepath.Join(t.TempDir(), "restored")
+	if err := backup.RestoreSQLite(t.Context(), backupPath, restoredPath); err != nil {
+		t.Fatal("restore bundle:", err)
+	}
+	listen, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listenAddress := listen.Addr().String()
+	if err := listen.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := f.cfg
+	cfg.Database.Driver = config.DatabaseSQLite
+	cfg.Database.Path = filepath.Join(restoredPath, backup.DatabaseName)
+	cfg.Storage.Driver = config.StorageLocal
+	cfg.Storage.Path = filepath.Join(restoredPath, "storage")
+	cfg.Server.Listen = listenAddress
+	cfg.Server.GRPCListen = "127.0.0.1:0"
+	recovered, err := Start(t.Context(), cfg, discardLogger())
+	if err != nil {
+		t.Fatal("start recovered service:", err)
+	}
+	var pendingDeletes int
+	if err := recovered.db.QueryRowContext(t.Context(), `SELECT count(*) FROM storage_delete_recovery WHERE project_id='alpha'`).Scan(&pendingDeletes); err != nil || pendingDeletes != 0 {
+		t.Fatalf("restored deletion journal entries=%d err=%v; want startup recovery to acknowledge absent blob", pendingDeletes, err)
+	}
+	serveCtx, cancel := context.WithCancel(t.Context())
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- recovered.Serve(serveCtx) }()
+	t.Cleanup(func() {
+		cancel()
+		_ = recovered.Close()
+	})
+
+	client := &http.Client{
+		Transport: &http.Transport{DisableKeepAlives: true},
+		Timeout:   3 * time.Second,
+	}
+	baseURL := "http://" + recovered.Addr().String()
+	var health *http.Response
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		health, err = client.Get(baseURL + "/health/ready")
+		if err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal("recovered listener did not start:", err)
+	}
+	_ = health.Body.Close()
+	if health.StatusCode != http.StatusOK {
+		t.Fatalf("recovered readiness status=%d", health.StatusCode)
+	}
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+projectPath+"/buckets/"+bucketID+"/objects/"+objectID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+f.token)
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal("authorized read from recovered service:", err)
+	}
+	readBytes, readErr := io.ReadAll(response.Body)
+	closeErr := response.Body.Close()
+	if err := errors.Join(readErr, closeErr); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK || !bytes.Equal(readBytes, payload) {
+		t.Fatalf("authorized restored object status=%d body=%q", response.StatusCode, readBytes)
+	}
+	foreignRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/v1/projects/beta/buckets/"+bucketID+"/objects/"+objectID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignRequest.Header.Set("Authorization", "Bearer "+f.token)
+	foreignResponse, err := client.Do(foreignRequest)
+	if err != nil {
+		t.Fatal("cross-project read from recovered service:", err)
+	}
+	foreignBody, foreignReadErr := io.ReadAll(foreignResponse.Body)
+	foreignCloseErr := foreignResponse.Body.Close()
+	if err := errors.Join(foreignReadErr, foreignCloseErr); err != nil {
+		t.Fatal(err)
+	}
+	if foreignResponse.StatusCode != http.StatusNotFound {
+		t.Fatalf("cross-project restored object status=%d body=%q, want concealed 404", foreignResponse.StatusCode, foreignBody)
+	}
+	cancel()
+	select {
+	case serveErr := <-serveDone:
+		if serveErr != nil {
+			t.Fatal("recovered server shutdown:", serveErr)
+		}
+	case <-time.After(7 * time.Second):
+		t.Fatal("recovered server did not stop within the bounded shutdown window")
 	}
 }
 

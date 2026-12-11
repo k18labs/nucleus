@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/k18labs/nucleus/internal/persistence/postgres"
 	"github.com/k18labs/nucleus/internal/persistence/sqlite"
 	"github.com/k18labs/nucleus/internal/persistence/testdb"
+	"github.com/k18labs/nucleus/internal/secrets"
 )
 
 func TestDatabaseLockConflictsAcrossProcessesAndReleases(t *testing.T) {
@@ -110,6 +112,19 @@ func TestStartRejectsNonLoopbackWithoutCreatingDatabase(t *testing.T) {
 	}
 }
 
+func TestStartRejectsMissingKeyringBeforeDatabaseMutation(t *testing.T) {
+	cfg := testConfig(t)
+	if err := os.Remove(cfg.Security.KeyFile); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Start(context.Background(), cfg, discardLogger()); err == nil {
+		t.Fatal("Start() succeeded without the installation keyring")
+	}
+	if _, err := os.Stat(cfg.Database.Path); !os.IsNotExist(err) {
+		t.Fatalf("database was created before keyring validation: %v", err)
+	}
+}
+
 func TestAppServesOnlyHealthAndCancellationReleasesResources(t *testing.T) {
 	cfg := testConfig(t)
 	app, err := Start(context.Background(), cfg, discardLogger())
@@ -161,6 +176,34 @@ func TestAppServesOnlyHealthAndCancellationReleasesResources(t *testing.T) {
 	}
 	if err := restarted.Close(); err != nil {
 		t.Fatalf("restarted.Close() error = %v", err)
+	}
+}
+
+func TestShutdownReadinessAndRequestAdmission(t *testing.T) {
+	cfg := testConfig(t)
+	app, err := Start(t.Context(), cfg, discardLogger())
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if err := app.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	for _, tc := range []struct {
+		path       string
+		wantStatus int
+	}{
+		{path: "/health/ready", wantStatus: http.StatusServiceUnavailable},
+		{path: "/health/live", wantStatus: http.StatusOK},
+		{path: "/v1/auth/session", wantStatus: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			response := httptest.NewRecorder()
+			app.server.Handler.ServeHTTP(response, request)
+			if response.Code != tc.wantStatus {
+				t.Fatalf("handler status = %d, want %d", response.Code, tc.wantStatus)
+			}
+		})
 	}
 }
 
@@ -612,6 +655,10 @@ func postgresAppConfig(t *testing.T, maxOpen int) config.Config {
 	cfg.Server.Listen = "127.0.0.1:0"
 	cfg.Server.GRPCListen = "127.0.0.1:0"
 	cfg.Storage.Path = filepath.Join(t.TempDir(), "objects")
+	cfg.Security.KeyFile = filepath.Join(t.TempDir(), "keys", "master.key")
+	if _, err := secrets.EnsureKeyring(cfg.Security.KeyFile, nil); err != nil {
+		t.Fatal(err)
+	}
 	return cfg
 }
 
@@ -622,6 +669,10 @@ func testConfig(t *testing.T) config.Config {
 	cfg.Server.GRPCListen = "127.0.0.1:0"
 	cfg.Database.Path = filepath.Join(t.TempDir(), "data", "nucleus.db")
 	cfg.Storage.Path = filepath.Join(t.TempDir(), "objects")
+	cfg.Security.KeyFile = filepath.Join(t.TempDir(), "keys", "master.key")
+	if _, err := secrets.EnsureKeyring(cfg.Security.KeyFile, nil); err != nil {
+		t.Fatal(err)
+	}
 	return cfg
 }
 

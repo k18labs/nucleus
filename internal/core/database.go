@@ -17,6 +17,7 @@ import (
 type Database struct {
 	pool *sql.DB
 	db   *dbx.DB
+	cfg  config.DatabaseConfig
 }
 
 // OpenDatabase opens the configured backend without applying migrations.
@@ -40,12 +41,17 @@ func OpenDatabase(ctx context.Context, cfg config.DatabaseConfig, readOnly bool)
 	if err != nil {
 		return nil, err
 	}
-	return &Database{pool: pool, db: dbx.New(pool, dialect)}, nil
+	return &Database{pool: pool, db: dbx.New(pool, dialect), cfg: cfg}, nil
 }
 
 func (d *Database) Repositories() *dbx.DB { return d.db }
 
-func (d *Database) Close() error { return d.pool.Close() }
+func (d *Database) Close() error {
+	if d == nil {
+		return nil
+	}
+	return errors.Join(d.db.CloseStatements(), d.pool.Close())
+}
 
 func (d *Database) Migrate(ctx context.Context) error {
 	if d.db.Dialect() == dbx.Postgres {
@@ -59,6 +65,43 @@ func (d *Database) CheckMigrations(ctx context.Context) error {
 		return postgres.CheckMigrations(ctx, d.pool)
 	}
 	return sqlite.CheckMigrations(ctx, d.pool)
+}
+
+// PlanMigrations inspects the applied catalog without applying changes.
+func (d *Database) PlanMigrations(ctx context.Context) ([]string, error) {
+	if d == nil || d.pool == nil {
+		return nil, errors.New("plan migrations: database is unavailable")
+	}
+	if d.db.Dialect() == dbx.Postgres {
+		return postgres.PlanMigrations(ctx, d.pool)
+	}
+	return sqlite.PlanMigrations(ctx, d.pool)
+}
+
+// WithInstallationLock runs fn while excluding a serving nucleus instance.
+// Offline maintenance commands use this before changing installation keys.
+func (d *Database) WithInstallationLock(ctx context.Context, fn func() error) (err error) {
+	if d == nil || fn == nil {
+		return errors.New("installation lock requires a database and callback")
+	}
+	if d.cfg.Driver == config.DatabaseSQLite {
+		lock, err := LockSQLiteDatabase(d.cfg)
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, lock.Close()) }()
+		return fn()
+	}
+	lock, err := lockPostgresLocalStorage(ctx, d.pool)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, lock.Close()) }()
+	if err := lock.verify(ctx); err != nil {
+		return err
+	}
+	callErr := fn()
+	return errors.Join(callErr, lock.verify(ctx))
 }
 
 // LockSQLiteDatabase preserves the cross-process lock for writable SQLite

@@ -3,6 +3,7 @@ import { createNodeClient, MemoryTokenProvider } from "@k18labs/nucleus/node";
 import {
   LosslessNumber,
   type CollectionSchemaInput,
+  type ErrorCode,
   type Filter,
   type ProjectClient,
   type RealtimeCursor,
@@ -34,8 +35,16 @@ const client = createNodeClient({
 });
 const database: ProjectClient = client;
 type BrowserProjectClient = ReturnType<typeof createBrowserClient>;
+type BrowserHasSecretManagement = BrowserProjectClient extends { listSecrets: (...args: never[]) => unknown } ? true : false;
+const browserHasSecretManagement: BrowserHasSecretManagement = false;
+type BrowserHasSecretRevocation = BrowserProjectClient extends { revokeSecret: (...args: never[]) => unknown } ? true : false;
+const browserHasSecretRevocation: BrowserHasSecretRevocation = false;
 type BrowserHasRealtime = BrowserProjectClient extends { connectRealtime: (...args: never[]) => unknown } ? true : false;
 const browserHasRealtime: BrowserHasRealtime = true;
+type BrowserHasFunctionManagement = BrowserProjectClient extends { createFunction: (...args: never[]) => unknown } ? true : false;
+const browserHasFunctionManagement: BrowserHasFunctionManagement = false;
+type BrowserHasFunctionListing = BrowserProjectClient extends { listFunctionRevisions: (...args: never[]) => unknown } ? true : false;
+const browserHasFunctionListing: BrowserHasFunctionListing = false;
 type ResyncSequence = Extract<RealtimeMessage, { type: "resync_required" }>["sequence"];
 const losslessResyncSequence: ResyncSequence = new LosslessNumber("1");
 async function example() {
@@ -43,6 +52,9 @@ async function example() {
   await database.updateRecord("c", "r", row.version, { price: row.data.price });
   await database.createCollection("records", schema);
   await database.listRecords("c", { filter });
+  for await (const secret of client.secrets({ limit: 20 })) {
+    void secret.id;
+  }
   const realtime = await client.connectRealtime({ maxBufferedEvents: 16 });
   const cursor: RealtimeCursor = { projectId: "p", collectionId: "c", eventId: "" };
   realtime.subscribe({ subscriptionId: "s", collectionId: "c", cursor });
@@ -50,6 +62,8 @@ async function example() {
   realtime.ping();
   realtime.close();
   void browserHasRealtime;
+  void browserHasFunctionManagement;
+  void browserHasFunctionListing;
   void losslessResyncSequence;
 }
 const proto: Pick<ProtoRecord, "version" | "dataJson"> = {
@@ -57,11 +71,19 @@ const proto: Pick<ProtoRecord, "version" | "dataJson"> = {
   dataJson: new Uint8Array(),
 };
 const operationId: keyof GetRecord = "responses";
+const knownErrorCode: ErrorCode = "PERMISSION_DENIED";
+const futureErrorCode: ErrorCode = "FUTURE_SERVER_ERROR";
 if (
   typeof createBrowserClient !== "function" ||
   typeof example !== "function" ||
   !operationId ||
+  !knownErrorCode ||
+  !futureErrorCode ||
   !proto.version ||
+  browserHasSecretManagement ||
+  browserHasSecretRevocation ||
+  browserHasFunctionManagement ||
+  browserHasFunctionListing ||
   protobufPackage !== "nucleus.v1" ||
   new LosslessNumber("1.2500").toString() !== "1.2500"
 )

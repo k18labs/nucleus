@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -47,6 +48,48 @@ func TestOpenConfiguresFileBackedSQLite(t *testing.T) {
 		}
 	}
 	assertPragmaText(t, ctx, db, "journal_mode", "wal")
+
+	// Writable transactions must acquire SQLite's single-writer reservation at
+	// BEGIN, before taking a read snapshot that would later need a lock upgrade.
+	// This makes concurrent writers wait under busy_timeout instead of failing
+	// with SQLITE_BUSY_SNAPSHOT after both read the same old snapshot.
+	writes := dbx.New(db, dbx.SQLite)
+	first, err := writes.BeginWriteTx(ctx)
+	if err != nil {
+		t.Fatalf("BeginWriteTx(first): %v", err)
+	}
+	defer first.Rollback()
+	secondReady := make(chan *dbx.Tx, 1)
+	secondErr := make(chan error, 1)
+	go func() {
+		tx, err := writes.BeginWriteTx(ctx)
+		if err != nil {
+			secondErr <- err
+			return
+		}
+		secondReady <- tx
+	}()
+	select {
+	case tx := <-secondReady:
+		_ = tx.Rollback()
+		t.Fatal("second SQLite write transaction bypassed the active writer lock")
+	case err := <-secondErr:
+		t.Fatalf("second BeginWriteTx failed instead of waiting: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if err := first.Rollback(); err != nil {
+		t.Fatalf("rollback first writer: %v", err)
+	}
+	select {
+	case tx := <-secondReady:
+		if err := tx.Rollback(); err != nil {
+			t.Fatalf("rollback queued writer: %v", err)
+		}
+	case err := <-secondErr:
+		t.Fatalf("queued BeginWriteTx after unlock: %v", err)
+	case <-time.After(time.Second):
+		t.Fatal("second SQLite writer did not proceed after release")
+	}
 
 	if runtime.GOOS != "windows" {
 		if info, err := os.Stat(filepath.Dir(dbPath)); err != nil {
@@ -199,8 +242,8 @@ func TestMigrateAppliesCoreSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 23 {
-		t.Fatalf("migration count = %d, want 23", count)
+	if count != 31 {
+		t.Fatalf("migration count = %d, want 31", count)
 	}
 	for _, table := range []string{"outbox_sequence", "outbox", "record_tombstones", "outbox_legacy_delete_cutover", "outbox_replay_checkpoints", "outbox_replay_checkpoint_context"} {
 		var present int
@@ -210,6 +253,21 @@ func TestMigrateAppliesCoreSchemaAndIsIdempotent(t *testing.T) {
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO projects (id, slug, name, status, created_at) VALUES (?, ?, ?, ?, ?)`, "id", "core", "Core", "active", "2026-12-08T00:00:00Z"); err != nil {
 		t.Fatalf("core projects schema unavailable: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO secrets(project_id,id,name,active_version,created_at,updated_at) VALUES('id','secret','token',1,'2026-12-10T00:00:00Z','2026-12-10T00:00:00Z')`); err != nil {
+		t.Fatalf("secrets schema unavailable: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO secret_versions(project_id,secret_id,version,format_version,nonce,ciphertext,created_at) VALUES('id','secret',1,1,zeroblob(12),zeroblob(16),'2026-12-10T00:00:00Z')`); err != nil {
+		t.Fatalf("secret versions schema unavailable: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO secret_key_wrappings(project_id,secret_id,version,key_id,nonce,wrapped_key,created_at) VALUES('id','secret',1,'key-1',zeroblob(12),zeroblob(48),'2026-12-10T00:00:00Z')`); err != nil {
+		t.Fatalf("secret wrapping schema unavailable: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE secret_versions SET ciphertext=zeroblob(16) WHERE project_id='id' AND secret_id='secret' AND version=1`); err == nil {
+		t.Fatal("immutable secret version update was accepted")
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE secret_key_wrappings SET wrapped_key=zeroblob(48) WHERE project_id='id' AND secret_id='secret' AND version=1`); err == nil {
+		t.Fatal("immutable secret wrapping update was accepted")
 	}
 	hash := sha256.Sum256([]byte("single-use-secret"))
 	if _, err := db.ExecContext(ctx, `INSERT INTO bootstrap_tokens (token_hash, created_at, expires_at, consumed_at) VALUES (?, ?, ?, NULL)`, hash[:], "2026-12-08T00:00:00Z", "2026-12-08T00:10:00Z"); err != nil {
@@ -245,6 +303,32 @@ func TestMigrateAppliesCoreSchemaAndIsIdempotent(t *testing.T) {
 		if columns[forbidden] {
 			t.Errorf("bootstrap_tokens must not contain %q", forbidden)
 		}
+	}
+}
+
+func TestSecretsMigrationUpgradesOnlyCanonicalBuiltInRoles(t *testing.T) {
+	ctx := t.Context()
+	db := openDatabase(t)
+	if err := migrate(ctx, db, migrationFSThrough(t, 23)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects (id,slug,name,status,created_at) VALUES ('role-project','role-project','Role','active','2026-12-10T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO roles(project_id,id,name,permissions_json,version) VALUES
+		('role-project','owner','owner','["audit.read","bucket.create","bucket.read","collection.create","collection.read","membership.manage","object.create","object.delete","object.read","policy.manage","record.delete","record.read","record.write","user.manage"]',1),
+		('role-project','custom','custom','["custom.permission"]',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(ctx, db, migrationFiles); err != nil {
+		t.Fatal(err)
+	}
+	var ownerPermissions, customPermissions string
+	if err := db.QueryRowContext(ctx, `SELECT permissions_json FROM roles WHERE project_id='role-project' AND name='owner'`).Scan(&ownerPermissions); err != nil || !strings.Contains(ownerPermissions, `"secret.manage"`) || !strings.Contains(ownerPermissions, `"function.manage"`) {
+		t.Fatalf("legacy owner permissions not upgraded: %q, %v", ownerPermissions, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT permissions_json FROM roles WHERE project_id='role-project' AND name='custom'`).Scan(&customPermissions); err != nil || customPermissions != `["custom.permission"]` {
+		t.Fatalf("custom permissions changed: %q, %v", customPermissions, err)
 	}
 }
 
@@ -731,12 +815,12 @@ func TestDatabaseMigrationEnforcesProjectCompositeKeys(t *testing.T) {
 	reject(insertReference, "b", "shared", "target", "shared", "target-b")
 	reject(insertReference, "b", "target-a", "target", "only-b", "target-b")
 	exec(insertReference, "b", "shared", "target", "only-b", "target-b")
-	// Older collections can predate schema-change auditing. Project deletion
-	// still cascades through their same-project references.
-	exec("DELETE FROM projects WHERE id = ?", "b")
+	// Project deletion is intentionally fail-closed even without references;
+	// only a future supported lifecycle may perform the cascade.
+	reject("DELETE FROM projects WHERE id = ?", "b")
 	var remaining, foreign int
-	if err := db.QueryRow("SELECT count(*) FROM records WHERE project_id='b'").Scan(&remaining); err != nil || remaining != 0 {
-		t.Errorf("deleted project records %d: %v", remaining, err)
+	if err := db.QueryRow("SELECT count(*) FROM records WHERE project_id='b'").Scan(&remaining); err != nil || remaining != 2 {
+		t.Errorf("project records after rejected deletion %d: %v", remaining, err)
 	}
 	if err := db.QueryRow("SELECT count(*) FROM records WHERE project_id='a'").Scan(&foreign); err != nil || foreign != 2 {
 		t.Errorf("other project records %d: %v", foreign, err)
@@ -954,6 +1038,50 @@ func TestMigrateFailsWhenEarlierKnownVersionIsMissing(t *testing.T) {
 	}
 	if err := migrate(ctx, db, migrationFS); err == nil {
 		t.Fatal("migrate() succeeded, want missing earlier migration error")
+	}
+}
+
+func TestPlanMigrationsReadOnlyAndFailsOnCatalogDrift(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "plan.db")
+	db, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	migrations, err := loadMigrations(migrationFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := PlanMigrations(ctx, db)
+	if err != nil || len(pending) != len(migrations) {
+		t.Fatalf("plan on empty database returned %d migrations, error %v", len(pending), err)
+	}
+	var exists int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='schema_migrations'`).Scan(&exists); err != nil || exists != 0 {
+		t.Fatalf("plan created migration catalog: exists=%d err=%v", exists, err)
+	}
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	readOnly, err := OpenReadOnly(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendingReadOnly, err := PlanMigrations(ctx, readOnly)
+	if err != nil || len(pendingReadOnly) != 0 {
+		readOnly.Close()
+		t.Fatalf("read-only plan pending=%v err=%v", pendingReadOnly, err)
+	}
+	if err := readOnly.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE schema_migrations SET checksum=? WHERE version=1", make([]byte, sha256.Size)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PlanMigrations(ctx, db); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("plan accepted modified checksum: %v", err)
 	}
 }
 

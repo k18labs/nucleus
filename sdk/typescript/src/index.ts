@@ -11,3 +11,5 @@ export type {
   UploadProgress,
 } from "./storage.js";
 export type { components, paths, operations } from "./generated/openapi.js";
+export type { SecretMetadata, SecretPage } from "./secrets.js";
+export type { FunctionMetadata, FunctionPage, FunctionManifest, FunctionRevision, FunctionRevisionPage } from "./functions.js";

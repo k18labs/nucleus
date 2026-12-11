@@ -74,6 +74,7 @@ func newWorkerScope() WorkerScope { return WorkerScope{trusted: true} }
 
 type Repository interface {
 	scheduleRepository
+	QueueStats(context.Context, time.Time) (QueueStats, error)
 	RegisterQueue(context.Context, identity.ProjectScope, Queue, time.Time) (Queue, error)
 	Enqueue(context.Context, identity.ProjectScope, EnqueueRequest, time.Time, audit.Metadata) (Job, error)
 	GetJob(context.Context, identity.ProjectScope, string, string) (Job, error)
@@ -86,6 +87,14 @@ type Repository interface {
 	AcknowledgeCancellation(context.Context, WorkerScope, Lease, time.Time) error
 	ListExpired(context.Context, WorkerScope, time.Time, int) ([]Lease, error)
 	RecoverExpired(context.Context, WorkerScope, Lease, time.Time, time.Time) error
+}
+
+// QueueStats is an aggregate process view. It deliberately contains no project,
+// queue, handler, or job identifiers and is suitable for operator metrics.
+type QueueStats struct {
+	Pending       int64
+	Leased        int64
+	OldestPending time.Duration
 }
 
 type repository struct {

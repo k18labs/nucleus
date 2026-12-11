@@ -3,6 +3,7 @@ package storage
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -75,6 +76,55 @@ func TestListRecoverableUploadsPagesNoncompletedStates(t *testing.T) {
 		}
 		if len(want) > 0 {
 			t.Fatal(want)
+		}
+	})
+}
+
+func TestObjectDeleteRecoveryIsProjectScopedAndPaged(t *testing.T) {
+	runStorageRepositoryTest(t, testLimits(), func(t *testing.T, _ *sql.DB, repo *sqliteRepository, a, b identity.ProjectScope) {
+		bucketA := createBucket(t, repo, a, "files")
+		bucketB := createBucket(t, repo, b, "files")
+		var deleted []string
+		for range 3 {
+			upload := reserve(t, repo, a, bucketA.ID, 0)
+			object := complete(t, repo, a, upload)
+			if _, err := repo.DeleteObject(t.Context(), a, bucketA.ID, object.ID, testAudit); err != nil {
+				t.Fatal(err)
+			}
+			deleted = append(deleted, object.BlobID)
+		}
+		otherUpload := reserve(t, repo, b, bucketB.ID, 0)
+		otherObject := complete(t, repo, b, otherUpload)
+		if _, err := repo.DeleteObject(t.Context(), b, bucketB.ID, otherObject.ID, testAudit); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.ListDeleteRecovery(t.Context(), b, "", 0); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("invalid batch limit: %v", err)
+		}
+		after := ""
+		slices.Sort(deleted)
+		for i, want := range deleted {
+			page, err := repo.ListDeleteRecovery(t.Context(), a, after, 1)
+			if err != nil || len(page) != 1 || page[0] != want {
+				t.Fatalf("recovery page %d = %v, %v; want %v", i, page, err, want)
+			}
+			after = page[0]
+		}
+		if err := repo.CompleteDeleteRecovery(t.Context(), a, otherObject.BlobID); err != nil {
+			t.Fatalf("foreign journal acknowledgement should be an idempotent no-op: %v", err)
+		}
+		for _, id := range deleted {
+			if err := repo.CompleteDeleteRecovery(t.Context(), a, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		remaining, err := repo.ListDeleteRecovery(t.Context(), a, "", MaxListLimit)
+		if err != nil || len(remaining) != 0 {
+			t.Fatalf("project A pending journal = %v, %v", remaining, err)
+		}
+		remaining, err = repo.ListDeleteRecovery(t.Context(), b, "", MaxListLimit)
+		if err != nil || len(remaining) != 1 || remaining[0] != otherObject.BlobID {
+			t.Fatalf("project B journal = %v, %v", remaining, err)
 		}
 	})
 }

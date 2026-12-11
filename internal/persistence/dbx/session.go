@@ -5,13 +5,15 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"time"
 )
 
 // Session runs scheduler transactions on the connection that owns its
 // PostgreSQL advisory lock. database/sql cannot replace a lost sql.Conn.
 type Session struct {
 	queryMethods
-	conn *sql.Conn
+	conn                *sql.Conn
+	transactionObserver *transactionObserver
 }
 
 func (s *Session) BeginWriteTx(ctx context.Context) (*Tx, error) {
@@ -19,7 +21,7 @@ func (s *Session) BeginWriteTx(ctx context.Context) (*Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Tx{queryMethods: queryMethods{source: tx, dialect: Postgres}, tx: tx}, nil
+	return &Tx{queryMethods: queryMethods{source: tx, dialect: Postgres}, tx: tx, observer: s.transactionObserver, started: time.Now()}, nil
 }
 
 // WithDedicatedSession reserves one PostgreSQL pool slot until fn returns.
@@ -35,5 +37,5 @@ func (db *DB) WithDedicatedSession(ctx context.Context, fn func(*Session) error)
 	}
 	defer conn.Close()
 	defer conn.Raw(func(any) error { return driver.ErrBadConn })
-	return fn(&Session{queryMethods: queryMethods{source: conn, dialect: Postgres}, conn: conn})
+	return fn(&Session{queryMethods: queryMethods{source: conn, dialect: Postgres}, conn: conn, transactionObserver: db.transactionObserver.Load()})
 }

@@ -212,6 +212,32 @@ func TestAuthorizeRecordEventReturnsOnlyCurrentDecision(t *testing.T) {
 	}
 }
 
+func TestAuthorizeRealtimeRecordEventCombinesRecordAndResyncDecision(t *testing.T) {
+	ctx := context.Background()
+	db, repo, scope, _ := setupRepository(t)
+	scope = grantScope(t, scope, "record.read")
+	svc := NewService(repo, policy.NewSQLiteRepository(dbx.New(db, dbx.SQLite)))
+	c := createTestCollection(t, repo, scope, "realtime-combined", map[string]Field{"visibility": {Type: FieldTypeString, Required: true}})
+	addRule(t, db, scope, "record", "record.read", "", "allow", always)
+	record, err := repo.CreateRecord(ctx, scope, c.ID, map[string]json.RawMessage{"visibility": json.RawMessage(`"public"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed, err := svc.AuthorizeRealtimeRecordEvent(ctx, scope, c.ID, record.ID, "record.created", nil)
+	if err != nil || !allowed {
+		t.Fatalf("combined event/resync authorization = %v, %v; want allowed", allowed, err)
+	}
+	addRule(t, db, scope, "record", "record.read", record.ID, "deny", always)
+	allowed, err = svc.AuthorizeRealtimeRecordEvent(ctx, scope, c.ID, record.ID, "record.updated", nil)
+	if err != nil || allowed {
+		t.Fatalf("record-specific denial = %v, %v; want hidden event without revocation", allowed, err)
+	}
+	addRule(t, db, scope, "record", "record.read", "", "deny", always)
+	if _, err := svc.AuthorizeRealtimeRecordEvent(ctx, scope, c.ID, record.ID, "record.updated", nil); !errors.Is(err, ErrDenied) {
+		t.Fatalf("collection-wide denial error = %v, want ErrDenied", err)
+	}
+}
+
 func TestAuthorizeCollectionResyncAcceptsRecordScopedGrantButKeepsCollectionDeny(t *testing.T) {
 	ctx := context.Background()
 	db, repo, scope, _ := setupRepository(t)

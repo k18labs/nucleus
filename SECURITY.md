@@ -35,7 +35,7 @@ The current development snapshot enforces the following standalone boundaries.
 | Project bearer logout | The user owns the live access session in its original project, including after loss of their last role |
 | Project browser logout | A valid Origin and session-bound CSRF proof with the project refresh family |
 | Current project identity | Live access session and current membership in the selected project |
-| Platform administration | Active operator session and explicit platform permission |
+| Platform administration | Active operator session with current password and TOTP/recovery proof, plus explicit platform permission |
 | Project administration | Live membership and the action permission for the selected project |
 | Project discovery | Active identity and explicit memberships |
 | All collection and record methods | Live access session, membership, explicit action permission and applicable policy allow |
@@ -65,9 +65,10 @@ Windows and Linux coverage, but Windows power-loss durability is not verified.
 
 Login and refresh each admit five attempts per TCP peer IP per fixed minute,
 with up to 4,096 tracked peers per operation. REST and gRPC share each budget.
-Step-up and invitation completion use the login budget.
-Both guards run before credential processing or audit writes. After the limit,
-clients can retry in the next window. Admitted refreshes rotate credentials and
+Factor completion, enrollment, step-up, and recovery-code operations use a
+separate five-attempt factor budget; invitation completion uses the login
+budget. Each guard runs before credential processing or audit writes. After the
+limit, clients can retry in the next window. Admitted refreshes rotate credentials and
 replay revokes the session family. Only the actual peer address sets the budget. Deploying a proxy can put multiple clients in a single budget.
 Cleartext requires loopback. Both external listeners require a valid certificate
 and key and an HTTPS public URL. The default request limit is 1 MiB and dispatched
@@ -78,9 +79,24 @@ permits one active server per database; one local storage root also permits one
 server process. Collection and storage mutations commit their scoped audit event
 with metadata or roll both back. Audit rows have append-only application and SQL
 controls, subject to host administrator access. Registration stays disabled
-until a verification delivery adapter exists. Operator MFA, production
-backup/restore, audit retention and independent production security assessment
-remain outstanding. The console's upload cap is fixed at 64 MiB even when the
+until a verification delivery adapter exists. Operator MFA implementation is
+mandatory for operators: REST, browser and gRPC login use a restricted TOTP
+challenge, and factor proof is required for sensitive operator step-up.
+Enrollment returns ten one-time recovery codes; the console requires explicit
+acknowledgement before opening the session UI. Recovery-code login and atomic
+replacement after password plus factor proof are implemented. The local
+`operator add` command requires completed operator MFA login and a fresh
+MFA-aware step-up; factor prompts do not echo. A host-local reset command
+requires an interactive terminal and exact target confirmation, holds the
+installation lock, atomically revokes sessions, clears factor/challenge/recovery
+state, and appends a metadata-only audit event. Rate limits remain five
+factor-related attempts per TCP peer IP per fixed minute across REST and gRPC;
+proxy deployments may share a peer budget. MFA implementation and focused
+cross-engine/reset tests are present. Full release validation, protobuf
+generation checks, dependency advisory review and independent whole-branch
+authentication/security review remain open. Do not treat this branch as
+production-ready. Production backup/restore, audit retention and
+independent production security assessment remain outstanding. The console's upload cap is fixed at 64 MiB even when the
 operator configures a larger server limit. Recovery currently scans all
 non-completed upload rows at startup, so startup work grows with their history.
 The local object adapter has not been assessed for physical power-loss behavior
@@ -115,6 +131,35 @@ multi-replica HTTP serving is not supported. See the
 [realtime protocol](docs/api/realtime.md), [v0.5 compatibility guide](docs/compatibility/v0.5.md)
 and [measured performance results](docs/performance/v0.6-realtime.md).
 
+The development v0.9 secrets slice adds project-scoped write-only secret
+version creation and metadata listing. Secret values are encrypted with
+AES-GCM envelope encryption and the installation key is stored at
+`security.key_file`; protect and back it up separately from the database.
+There is no administrative plaintext retrieval endpoint. The offline
+`nucleus secrets rotate` command rewraps keys in resumable batches; stop every
+nucleus server first and retain protected key backups. Function metadata and
+bounded, immutable artifact revision management are available over REST and
+gRPC. They require `function.manage` and recent password verification. Artifact
+bytes remain in the database under explicit per-project bounds; list responses
+expose only digests and manifests. The server checks the Wasm header but does
+not fully decode, compile or instantiate untrusted modules. The restricted
+Linux worker compiles Core v1 modules with pinned wazero and rejects imported
+functions and memories before instantiation; this worker-side validation is
+not exposed as a metadata acceptance or public invocation guarantee. Function invocation,
+`function.invoke`, secret grants and worker access to plaintext secrets remain
+unavailable; isolated execution has not passed its required security review.
+The internal Linux worker prototype now applies Landlock/seccomp, verifies a
+sandbox handshake, closes inherited descriptors through a close-range exec
+trampoline, and limits each process to four worker subprocesses. These controls
+have been exercised on Linux amd64 in the available WSL2 kernel, but native
+arm64, malicious module, hard process-memory, and independent-review gates are
+still open. No invocation route is enabled, and the prototype does not change
+the function capability boundary described above.
+The routes and exact development limits are recorded in the
+[v0.9 compatibility guide](docs/compatibility/v0.9.md), [ADR 0016](docs/adr/0016-v0.9-secrets-and-function-isolation.md), and [ADR 0017](docs/adr/0017-v0.9-function-metadata.md).
+Follow the [secret key management guide](docs/operator/secret-key-management.md)
+for protected backups and offline rotation recovery.
+
 The fresh-install test uses ephemeral local passwords and real terminal enrollment. CI uses read-only repository permissions and checks runtime module license digests against the tracked inventory. Independent security assessment, restore drills and signed releases are pending.
 
 See the [scope and persistence decisions](docs/adr/0005-standalone-database-api.md)
@@ -132,11 +177,14 @@ expire together so a client can refresh an expired access credential. The server
 enforces access expiry on every protected request. Bearer and cookie credentials
 cannot be combined.
 
-Sensitive administrative writes require password verification on the current
-live access credential within five minutes. Each administrative mutation
-rechecks the session, password proof and current permission after taking the writer lock. Rotation clears the proof. A client
-receiving `STEP_UP_REQUIRED` can prompt for the password and submit it to the
-matching step-up route. Verify the intended mutation before resubmitting it.
+Sensitive user administrative writes require password verification on the
+current live access credential within five minutes. Operator writes require
+both that password proof and TOTP or an unused recovery code within five
+minutes. Each administrative mutation rechecks the session, applicable proof
+timestamps and current permission after taking the writer lock. Refresh clears
+both proof timestamps. A client receiving `STEP_UP_REQUIRED` can prompt for the
+required proof and submit it to the matching step-up route. Verify the intended
+mutation before resubmitting it.
 The console serves embedded same-origin assets with a restrictive CSP, no-referrer and nosniff. Its optional X-Nucleus-Session header binds protected requests to the session open in that tab. If the browser holds a revoked session, a fresh sign-in still requires its matching CSRF token and exact Origin. No credential persists in JavaScript storage.
 
 The only response containing an invitation credential is the authorized invite

@@ -7,11 +7,21 @@ test("browser login uses same-origin cookies for ticket, websocket upgrade and e
   await page.getByLabel("Email", { exact: true }).fill("operator@example.test");
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  const verifyHeading = page.getByRole("heading", { name: "Verify your identity", exact: true });
+  await expect(verifyHeading).toBeVisible();
+  if (await verifyHeading.count()) {
+    const code = JSON.parse(process.env.NUCLEUS_TEST_OPERATOR_RECOVERY || "[]")[0];
+    if (!code) throw new Error("Missing test recovery code");
+    await page.getByLabel("TOTP or recovery code", { exact: true }).fill(code);
+    await page.getByRole("button", { name: "Verify", exact: true }).click();
+  }
   await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Create project", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Project name").fill("RealtimeBrowser");
   await dialog.getByLabel("Project slug").fill("realtime-browser");
+  await dialog.getByLabel("Confirm your password").fill(password);
+  await dialog.getByLabel("Authenticator code or recovery code").fill(JSON.parse(process.env.NUCLEUS_TEST_OPERATOR_RECOVERY || "[]")[1]);
   await page.getByRole("button", { name: "Create project", exact: true }).last().click();
   await expect(page.locator("dd").filter({ hasText: /^RealtimeBrowser$/ })).toBeVisible();
 

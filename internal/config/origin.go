@@ -10,10 +10,15 @@ import (
 	"golang.org/x/net/idna"
 )
 
+const maxPublicURLBytes = 2 << 10
+
 // PublicOrigin returns the HTTP Origin serialization used by browsers. Reject
 // legacy numeric IPv4 spellings which the WHATWG parser interprets as aliases.
 func (s ServerConfig) PublicOrigin() (string, error) {
 	invalid := errors.New("validate config: server.public_url must be an HTTP(S) origin with a valid host and port")
+	if len(s.PublicURL) > maxPublicURLBytes {
+		return "", invalid
+	}
 	u, err := url.ParseRequestURI(s.PublicURL)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(s.PublicURL, "#") || (u.EscapedPath() != "" && u.EscapedPath() != "/") || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", invalid

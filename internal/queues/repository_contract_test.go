@@ -105,6 +105,45 @@ func (f *fixture) addJob(s identity.ProjectScope, q Queue) Job {
 	return j
 }
 
+func TestQueueStatsAggregateDepthAndDueAgeWithoutTenantLabels(t *testing.T) {
+	contract(t, func(f *fixture) {
+		otherScope := f.project()
+		otherQueue := f.queue(otherScope, "other", 1)
+		first := f.addJob(f.s, f.q)
+		second := f.addJob(otherScope, otherQueue)
+		if _, err := f.r.Enqueue(f.t.Context(), f.s, EnqueueRequest{QueueID: f.q.ID, Handler: "work", Payload: json.RawMessage(`{}`)}, f.now, event("job.enqueue")); err != nil {
+			f.t.Fatal(err)
+		}
+		later := f.now.Add(90 * time.Second)
+		stats, err := f.r.QueueStats(f.t.Context(), later)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		if stats.Pending != 3 || stats.Leased != 0 || stats.OldestPending != 90*time.Second {
+			f.t.Fatalf("pending queue stats = %+v; want depth 3 and age 90s", stats)
+		}
+		lease, ok, err := f.r.Claim(f.t.Context(), f.w, []string{"work"}, later, time.Minute)
+		if err != nil || !ok {
+			f.t.Fatalf("claim job: ok=%v err=%v", ok, err)
+		}
+		if lease.Job.ID != first.ID && lease.Job.ID != second.ID && lease.Job.ProjectID != f.s.ProjectID() {
+			f.t.Fatalf("claimed unexpected job %s", lease.Job.ID)
+		}
+		stats, err = f.r.QueueStats(f.t.Context(), later)
+		if err != nil || stats.Leased != 1 || stats.Pending != 2 {
+			f.t.Fatalf("leased queue stats = %+v, err=%v", stats, err)
+		}
+		future := later.Add(time.Hour)
+		if _, err := f.r.Enqueue(f.t.Context(), f.s, EnqueueRequest{QueueID: f.q.ID, Handler: "work", Payload: json.RawMessage(`{}`)}, future, event("job.enqueue")); err != nil {
+			f.t.Fatal(err)
+		}
+		stats, err = f.r.QueueStats(f.t.Context(), later)
+		if err != nil || stats.Pending != 2 || stats.Leased != 1 {
+			f.t.Fatalf("delayed job counted as due: stats=%+v err=%v", stats, err)
+		}
+	})
+}
+
 func (f *fixture) claim(now time.Time) Lease {
 	f.t.Helper()
 	f.clock.Store(now.UnixMicro())

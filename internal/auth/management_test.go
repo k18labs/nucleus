@@ -131,7 +131,7 @@ func TestConcurrentOperatorDisablesLeaveOneActiveManager(t *testing.T) {
 
 func authenticateTestPlatformAccount(t *testing.T, service *Service, email string) (Credentials, AuthenticatedPrincipal) {
 	t.Helper()
-	credentials, err := service.AuthenticateOperator(t.Context(), email, "a long passphrase for tests")
+	credentials, err := authenticateOperatorForTest(t, t.Context(), service, email, "a long passphrase for tests")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,23 +159,20 @@ func TestOperatorPasswordProofUsesTimeOfVerification(t *testing.T) {
 	}
 	verifiedAt := time.Now().UTC()
 	createdAt := verifiedAt.Add(6 * time.Minute)
-	var clockReads int
-	service.now = func() time.Time {
-		clockReads++
-		if clockReads == 1 {
-			return verifiedAt
-		}
-		return createdAt
-	}
+	service.now = func() time.Time { return verifiedAt }
 	credentials, session := authenticateTestPlatformAccount(t, service, "admin@example.test")
+	if err := service.StepUpOperator(ctx, session, "a long passphrase for tests", "test-proof", &stubOperatorMFA{active: true, valid: true}); err != nil {
+		t.Fatal(err)
+	}
+	service.now = func() time.Time { return createdAt }
 	if _, err := service.AddOperator(ctx, session, identity.PlatformRoleAuditor, "too-late@example.test", "a long passphrase for tests"); !errors.Is(err, ErrRecentPasswordRequired) {
-		t.Errorf("login work delayed session creation beyond proof lifetime: got %v", err)
+		t.Errorf("step-up proof older than five minutes was accepted: got %v", err)
 	}
 	var storedProof, storedCreation string
 	if err := db.QueryRowContext(ctx, "SELECT password_verified_at, created_at FROM sessions WHERE id = ?", credentials.SessionID).Scan(&storedProof, &storedCreation); err != nil {
 		t.Fatal(err)
 	}
-	if storedProof != formatAuthTime(verifiedAt) || storedCreation != formatAuthTime(createdAt) {
-		t.Fatalf("password proof %q and session creation %q did not preserve their respective times", storedProof, storedCreation)
+	if storedProof != formatAuthTime(verifiedAt) || storedCreation != formatAuthTime(verifiedAt) {
+		t.Fatalf("password proof %q and session creation %q did not preserve step-up verification time", storedProof, storedCreation)
 	}
 }

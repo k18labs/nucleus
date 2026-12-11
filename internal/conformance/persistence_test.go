@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"testing"
 	"time"
@@ -24,6 +25,9 @@ import (
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/projects"
 	"github.com/k18labs/nucleus/internal/realtime"
+	"github.com/k18labs/nucleus/internal/secrets"
+	"github.com/pquerna/otp"
+	"github.com/pquerna/otp/totp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -52,6 +56,10 @@ func runPersistenceContract(t *testing.T, engine string) {
 	}
 	cfg.Server.Listen, cfg.Server.GRPCListen = "127.0.0.1:0", "127.0.0.1:0"
 	cfg.Storage.Path = filepath.Join(root, "objects")
+	cfg.Security.KeyFile = filepath.Join(root, "keys", "master.key")
+	if _, err := secrets.EnsureKeyring(cfg.Security.KeyFile, nil); err != nil {
+		t.Fatal(err)
+	}
 	cfg.Limits.StorageMaxObjectBytes, cfg.Limits.StorageBucketQuotaBytes = 4, 4
 	app, err := core.Start(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
@@ -107,8 +115,34 @@ func runPersistenceContract(t *testing.T, engine string) {
 	accounts, administration := v1.NewAuthServiceClient(conn), v1.NewAdminServiceClient(conn)
 	basic := metadata.AppendToOutgoingContext(ctx, "authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(email+":"+password)))
 	credentials, err := accounts.OperatorLogin(basic, &emptypb.Empty{})
+	if err != nil || !credentials.GetMfaEnrollmentRequired() {
+		t.Fatal(err)
+	}
+	provisioning, err := accounts.BeginOperatorEnrollment(ctx, &v1.OperatorChallenge{ChallengeToken: credentials.GetLoginChallenge()})
 	if err != nil {
 		t.Fatal(err)
+	}
+	provisioningURI, err := url.Parse(provisioning.GetProvisioningUri())
+	if err != nil {
+		t.Fatal(err)
+	}
+	otpSecret := provisioningURI.Query().Get("secret")
+	enrollmentCode, err := totp.GenerateCodeCustom(otpSecret, time.Now().UTC(), totp.ValidateOpts{Period: 30, Skew: 1, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials, err = accounts.CompleteOperatorEnrollment(ctx, &v1.OperatorEnrollmentConfirmation{ChallengeToken: credentials.GetLoginChallenge(), Code: enrollmentCode})
+	if err != nil || len(credentials.GetRecoveryCodes()) != 10 {
+		t.Fatalf("operator enrollment completion: %v", err)
+	}
+	firstRecoveryCode := credentials.GetRecoveryCodes()[0]
+	loginChallenge, err := accounts.OperatorLogin(basic, &emptypb.Empty{})
+	if err != nil || !loginChallenge.GetMfaRequired() {
+		t.Fatalf("operator login challenge: %v", err)
+	}
+	credentials, err = accounts.CompleteOperatorLogin(ctx, &v1.OperatorLoginCompletion{ChallengeToken: loginChallenge.GetLoginChallenge(), Code: firstRecoveryCode})
+	if err != nil {
+		t.Fatalf("operator recovery-code login: %v", err)
 	}
 	rotated, err := accounts.OperatorRefresh(bearer(ctx, credentials.GetRefreshToken()), &emptypb.Empty{})
 	if err != nil || rotated.GetAccessToken() == credentials.GetAccessToken() {
@@ -120,8 +154,11 @@ func runPersistenceContract(t *testing.T, engine string) {
 	projectRequest := &v1.CreateProjectRequest{Name: "Conformance", Slug: "contract"}
 	_, err = administration.CreateProject(owner, projectRequest)
 	requireRPCStatus(t, err, codes.PermissionDenied)
-	stepUp := metadata.AppendToOutgoingContext(owner, "nucleus-password-bin", password)
-	if _, err := accounts.OperatorStepUp(stepUp, &emptypb.Empty{}); err != nil {
+	stepUpCode, err := totp.GenerateCodeCustom(otpSecret, time.Now().Add(30*time.Second).UTC(), totp.ValidateOpts{Period: 30, Skew: 1, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := accounts.OperatorStepUpWithMFA(owner, &v1.OperatorStepUpRequest{Password: password, Code: stepUpCode}); err != nil {
 		t.Fatal(err)
 	}
 	project, err := administration.CreateProject(owner, projectRequest)

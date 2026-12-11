@@ -1,11 +1,273 @@
 openapi: 3.1.0
 info:
   title: nucleus REST API
-  version: 0.6.0
-  description: Standalone project database, administration, and private object storage API. Cookie mutations require exact Origin and X-Nucleus-CSRF. JSON timestamps use UTC RFC3339. Error responses
+  version: 0.9.0-dev.0
+  description: Standalone project database, administration, private object storage, secret metadata, and bounded function revision API. Function invocation and plaintext secret retrieval are unavailable. Cookie mutations require exact Origin and X-Nucleus-CSRF. JSON timestamps use UTC RFC3339. Error responses
     include a server-generated request_id. Project registration requires verification delivery and is
     disabled in this milestone.
 paths:
+  /v1/projects/{project_id}/functions:
+    get:
+      operationId: listFunctions
+      summary: List project functions
+      description: Requires function.manage. Returns function metadata and the active revision ID; artifact bytes are never returned.
+      security:
+      - bearerAuth: []
+      - browserAccess: []
+        browserRefresh: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Function metadata.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FunctionPage'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      operationId: createFunction
+      summary: Create a function with its first immutable revision
+      description: Requires function.manage and recent password verification. Artifact is base64 encoded in JSON and capped at 700 KiB decoded. Metadata validation does not enable or execute the module. Invocation remains unavailable pending isolation review.
+      security:
+      - bearerAuth: []
+      - browserAccess: []
+        browserRefresh: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/BrowserOrigin'
+      - $ref: '#/components/parameters/BrowserCSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateFunction'}
+      responses:
+        '201':
+          description: Function metadata with initial active revision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Function'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429': {$ref: '#/components/responses/Limited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/projects/{project_id}/functions/{function_id}/revisions:
+    get:
+      operationId: listFunctionRevisions
+      summary: List immutable function revision metadata
+      description: Requires function.manage. Artifacts and executable bytes are never returned.
+      security:
+      - bearerAuth: []
+      - browserAccess: []
+        browserRefresh: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      - name: function_id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Revision metadata.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FunctionRevisionPage'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      operationId: addFunctionRevision
+      summary: Add a new immutable function revision
+      description: Requires function.manage and recent password verification. Artifact is base64 encoded and capped at 700 KiB decoded. A revision is not activated automatically.
+      security:
+      - bearerAuth: []
+      - browserAccess: []
+        browserRefresh: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      - name: function_id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - $ref: '#/components/parameters/BrowserOrigin'
+      - $ref: '#/components/parameters/BrowserCSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateFunctionRevision'}
+      responses:
+        '201':
+          description: New immutable revision metadata.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FunctionRevision'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/Limited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/projects/{project_id}/functions/{function_id}/activate:
+    post:
+      operationId: setActiveFunctionRevision
+      summary: Activate or roll back to an immutable function revision
+      description: Requires function.manage and recent password verification. This changes metadata atomically; it does not enable invocation.
+      security:
+      - bearerAuth: []
+      - browserAccess: []
+        browserRefresh: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      - name: function_id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - $ref: '#/components/parameters/BrowserOrigin'
+      - $ref: '#/components/parameters/BrowserCSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SetActiveFunctionRevision'}
+      responses:
+        '200':
+          description: Updated function metadata.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Function'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/projects/{project_id}/secrets:
+    get:
+      operationId: listSecrets
+      summary: List project secret metadata
+      description: Returns secret names, IDs, versions, and timestamps only. Encrypted values and plaintext are never returned. Requires secret.manage.
+      security:
+      - bearerAuth: []
+      - browserAccess: []
+        browserRefresh: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Secret metadata page.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecretPage'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    post:
+      operationId: createSecret
+      summary: Create a project secret
+      description: Requires secret.manage and recent password verification. The request value is encrypted before persistence and is not returned or logged.
+      security:
+      - bearerAuth: []
+      - browserAccess: []
+        browserRefresh: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/BrowserOrigin'
+      - $ref: '#/components/parameters/BrowserCSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSecret'
+      responses:
+        '201':
+          description: Secret metadata. The value is omitted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecretMetadata'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/projects/{project_id}/secrets/{secret_id}/versions:
+    put:
+      operationId: createSecretVersion
+      summary: Add an immutable secret value version
+      description: Requires secret.manage and recent password verification. The new value is encrypted before persistence and is not returned or logged.
+      security:
+      - bearerAuth: []
+      - browserAccess: []
+        browserRefresh: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      - name: secret_id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - $ref: '#/components/parameters/BrowserOrigin'
+      - $ref: '#/components/parameters/BrowserCSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SecretValue'
+      responses:
+        '200':
+          description: Updated secret metadata. The value is omitted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecretMetadata'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/projects/{project_id}/secrets/{secret_id}:
+    delete:
+      operationId: revokeSecret
+      summary: Revoke a project secret
+      description: Requires secret.manage and recent password verification. Revocation hides metadata and prevents future value versions; encrypted historical versions remain stored for retention and audit.
+      security:
+      - bearerAuth: []
+      - browserAccess: []
+        browserRefresh: []
+      parameters:
+      - $ref: '#/components/parameters/Project'
+      - name: secret_id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - $ref: '#/components/parameters/BrowserOrigin'
+      - $ref: '#/components/parameters/BrowserCSRF'
+      responses:
+        '204':
+          description: Secret revoked.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /v1/projects/{project_id}/realtime/tickets:
     post:
       operationId: createRealtimeTicket
@@ -69,6 +331,23 @@ paths:
             text/plain:
               schema:
                 type: string
+  /metrics:
+    get:
+      operationId: getOperatorMetrics
+      summary: Read aggregate Prometheus metrics
+      description: Requires an authenticated platform operator. Labels are bounded and omit project IDs, identities, paths, payloads, and credentials.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Prometheus text exposition format 0.0.4.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/AdminDenied'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /v1/projects/{project_id}/auth/login:
     post:
       operationId: login
@@ -769,7 +1048,7 @@ paths:
           "content":
             "application/json":
               "schema":
-                "$ref": "#/components/schemas/Credentials"
+                "$ref": "#/components/schemas/OperatorLoginResult"
         "400":
           "$ref": "#/components/responses/BadRequest"
         "401":
@@ -805,6 +1084,330 @@ paths:
             "application/json":
               "schema":
                 "$ref": "#/components/schemas/Credentials"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/Stale"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+  "/v1/auth/operator/login/complete":
+    "post":
+      "operationId": "completeOperatorLogin"
+      "security": []
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/OperatorLoginCompletion"
+      "responses":
+        "200":
+          "description": "Success."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Credentials"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/Stale"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+  "/v1/auth/operator/enrollment/begin":
+    "post":
+      "operationId": "beginOperatorEnrollment"
+      "security": []
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/OperatorChallenge"
+      "responses":
+        "200":
+          "description": "Success."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/OperatorProvisioning"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/Stale"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+  "/v1/auth/operator/enrollment/confirm":
+    "post":
+      "operationId": "confirmOperatorEnrollment"
+      "security": []
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/OperatorEnrollmentConfirmation"
+      "responses":
+        "200":
+          "description": "Success."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/OperatorEnrollmentResult"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/Stale"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+  "/v1/auth/operator/recovery-codes/regenerate":
+    "post":
+      "operationId": "regenerateOperatorRecoveryCodes"
+      "security": [{"bearerAuth": []}]
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/OperatorStepUpWithMFA"
+      "responses":
+        "200":
+          "description": "Success."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/OperatorRecoveryCodes"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/Stale"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+  "/v1/auth/browser/operator/session":
+    "post":
+      "operationId": "browserOperatorLogin"
+      "security": [{"browserLogin": []}, {"browserAccess": [], "browserRefresh": []}]
+      "description": "Supply a pre-authentication login cookie, or a stale session cookie pair, and its matching CSRF header. A current renewable session must sign out first."
+      "parameters": [{"name": "Origin", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/Login"
+      "responses":
+        "200":
+          "description": "Success."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/BrowserOperatorLoginResult"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/Stale"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+  "/v1/auth/browser/operator/enrollment/begin":
+    "post":
+      "operationId": "browserBeginOperatorEnrollment"
+      "security": [{"browserLogin": []}, {"browserAccess": [], "browserRefresh": []}]
+      "description": "Supply a pre-authentication login cookie, or a stale session cookie pair, and its matching CSRF header. A current renewable session must sign out first."
+      "parameters": [{"name": "Origin", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/OperatorEmptyRequest"
+      "responses":
+        "200":
+          "description": "Success."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/OperatorProvisioning"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/Stale"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+  "/v1/auth/browser/operator/session/complete":
+    "post":
+      "operationId": "browserCompleteOperatorLogin"
+      "security": [{"browserLogin": []}, {"browserAccess": [], "browserRefresh": []}]
+      "description": "Supply a pre-authentication login cookie, or a stale session cookie pair, and its matching CSRF header. A current renewable session must sign out first."
+      "parameters": [{"name": "Origin", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/OperatorMFACode"
+      "responses":
+        "200":
+          "description": "Success."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/BrowserSession"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/Stale"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+  "/v1/auth/browser/operator/enrollment/confirm":
+    "post":
+      "operationId": "browserConfirmOperatorEnrollment"
+      "security": [{"browserLogin": []}, {"browserAccess": [], "browserRefresh": []}]
+      "description": "Supply a pre-authentication login cookie, or a stale session cookie pair, and its matching CSRF header. A current renewable session must sign out first."
+      "parameters": [{"name": "Origin", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/OperatorMFACode"
+      "responses":
+        "200":
+          "description": "Success."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/BrowserEnrollmentResult"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Denied"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/Stale"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "429":
+          "$ref": "#/components/responses/Limited"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+  "/v1/auth/browser/operator/recovery-codes/regenerate":
+    "post":
+      "operationId": "regenerateBrowserOperatorRecoveryCodes"
+      "security": [{"browserAccess": [], "browserRefresh": []}]
+      "parameters": [{"$ref": "#/components/parameters/BrowserSessionID"}, {"name": "Origin", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/OperatorStepUpWithMFA"
+      "responses":
+        "200":
+          "description": "Success."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/OperatorRecoveryCodes"
         "400":
           "$ref": "#/components/responses/BadRequest"
         "401":
@@ -887,7 +1490,7 @@ paths:
         "content":
           "application/json":
             "schema":
-              "$ref": "#/components/schemas/PasswordProof"
+              "$ref": "#/components/schemas/OperatorPasswordProof"
       "responses":
         "204":
           "description": "Success."
@@ -919,7 +1522,7 @@ paths:
         "content":
           "application/json":
             "schema":
-              "$ref": "#/components/schemas/PasswordProof"
+              "$ref": "#/components/schemas/OperatorPasswordProof"
       "responses":
         "204":
           "description": "Success."
@@ -952,43 +1555,6 @@ paths:
             "application/json":
               "schema":
                 "$ref": "#/components/schemas/SessionCSRF"
-        "400":
-          "$ref": "#/components/responses/BadRequest"
-        "401":
-          "$ref": "#/components/responses/Unauthenticated"
-        "403":
-          "$ref": "#/components/responses/Denied"
-        "404":
-          "$ref": "#/components/responses/NotFound"
-        "409":
-          "$ref": "#/components/responses/Conflict"
-        "412":
-          "$ref": "#/components/responses/Stale"
-        "413":
-          "$ref": "#/components/responses/TooLarge"
-        "429":
-          "$ref": "#/components/responses/Limited"
-        "503":
-          "$ref": "#/components/responses/Unavailable"
-  "/v1/auth/browser/operator/session":
-    "post":
-      "operationId": "browserOperatorLogin"
-      "security": [{"browserLogin": []}, {"browserAccess": [], "browserRefresh": []}]
-      "description": "Supply a pre-authentication login cookie, or a stale session cookie pair, and its matching CSRF header. A current renewable session must sign out first."
-      "parameters": [{"name": "Origin", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}, {"name": "X-Nucleus-CSRF", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "Required when using browser cookies."}]
-      "requestBody":
-        "required": true
-        "content":
-          "application/json":
-            "schema":
-              "$ref": "#/components/schemas/Login"
-      "responses":
-        "200":
-          "description": "Success."
-          "content":
-            "application/json":
-              "schema":
-                "$ref": "#/components/schemas/BrowserSession"
         "400":
           "$ref": "#/components/responses/BadRequest"
         "401":
@@ -1073,7 +1639,7 @@ paths:
         "content":
           "application/json":
             "schema":
-              "$ref": "#/components/schemas/PasswordProof"
+              "$ref": "#/components/schemas/OperatorPasswordProof"
       "responses":
         "204":
           "description": "Success."
@@ -1887,6 +2453,109 @@ components:
           schema:
             $ref: '#/components/schemas/RequestError'
   schemas:
+    Function:
+      type: object
+      additionalProperties: false
+      required: [id, project_id, name, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        project_id: {type: string, minLength: 1}
+        name: {type: string, minLength: 1, maxLength: 64}
+        active_revision_id: {type: string, format: uuid}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    FunctionPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Function'}
+    FunctionManifest:
+      type: object
+      additionalProperties: false
+      required: [abi_version, entrypoint, capabilities]
+      properties:
+        abi_version: {type: integer, const: 1}
+        entrypoint: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,63}$'}
+        capabilities:
+          type: array
+          maxItems: 0
+          items: {type: string}
+    FunctionRevision:
+      type: object
+      additionalProperties: false
+      required: [id, function_id, version, artifact_digest, manifest, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        function_id: {type: string, format: uuid}
+        version: {type: integer, minimum: 1}
+        artifact_digest: {type: string, pattern: '^[a-f0-9]{64}$'}
+        manifest: {$ref: '#/components/schemas/FunctionManifest'}
+        created_at: {type: string, format: date-time}
+    FunctionRevisionPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/FunctionRevision'}
+    CreateFunction:
+      type: object
+      additionalProperties: false
+      required: [name, artifact, manifest]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 64, pattern: '^[A-Za-z][A-Za-z0-9_-]{0,63}$'}
+        artifact: {type: string, format: byte, maxLength: 955736, description: Base64 encoded WebAssembly module, at most 700 KiB decoded.}
+        manifest: {$ref: '#/components/schemas/FunctionManifest'}
+    CreateFunctionRevision:
+      type: object
+      additionalProperties: false
+      required: [artifact, manifest]
+      properties:
+        artifact: {type: string, format: byte, maxLength: 955736, description: Base64 encoded WebAssembly module, at most 700 KiB decoded.}
+        manifest: {$ref: '#/components/schemas/FunctionManifest'}
+    SetActiveFunctionRevision:
+      type: object
+      additionalProperties: false
+      required: [revision_id]
+      properties:
+        revision_id: {type: string, format: uuid}
+    SecretMetadata:
+      type: object
+      additionalProperties: false
+      required: [id, project_id, name, active_version, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        project_id: {type: string, minLength: 1}
+        name: {type: string, minLength: 1, maxLength: 128}
+        active_version: {type: integer, minimum: 1}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    SecretPage:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/SecretMetadata'}
+        next_cursor: {type: [string, 'null'], maxLength: 4096}
+    CreateSecret:
+      type: object
+      additionalProperties: false
+      required: [name, value]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 128}
+        value: {type: string, maxLength: 1048576, writeOnly: true}
+    SecretValue:
+      type: object
+      additionalProperties: false
+      required: [value]
+      properties:
+        value: {type: string, maxLength: 1048576, writeOnly: true}
     RealtimeTicket:
       type: object
       additionalProperties: false
@@ -1912,14 +2581,7 @@ components:
       properties:
         code:
           type: string
-          enum:
-          - INVALID_ARGUMENT
-          - UNAUTHENTICATED
-          - PERMISSION_DENIED
-          - NOT_FOUND
-          - ABORTED
-          - RESOURCE_EXHAUSTED
-          - UNAVAILABLE
+          description: Stable machine-readable error code. Current values include INVALID_ARGUMENT, UNAUTHENTICATED, MFA_REQUIRED, MFA_CHALLENGE_INVALID, PERMISSION_DENIED, STEP_UP_REQUIRED, NOT_FOUND, ABORTED, RESOURCE_EXHAUSTED, and UNAVAILABLE. Clients must tolerate unknown future codes.
         message:
           type: string
         request_id:
@@ -1935,15 +2597,7 @@ components:
       properties:
         code:
           type: string
-          enum:
-          - INVALID_ARGUMENT
-          - UNAUTHENTICATED
-          - PERMISSION_DENIED
-          - STEP_UP_REQUIRED
-          - NOT_FOUND
-          - ABORTED
-          - RESOURCE_EXHAUSTED
-          - UNAVAILABLE
+          description: Stable machine-readable error code. Current values include INVALID_ARGUMENT, UNAUTHENTICATED, MFA_REQUIRED, MFA_CHALLENGE_INVALID, PERMISSION_DENIED, STEP_UP_REQUIRED, NOT_FOUND, ABORTED, RESOURCE_EXHAUSTED, and UNAVAILABLE. Clients must tolerate unknown future codes.
         message:
           type: string
         request_id:
@@ -2465,6 +3119,191 @@ components:
         "password":
           "type": "string"
           "minLength": 1
+    "OperatorPasswordProof":
+      "type": "object"
+      "additionalProperties": false
+      "required": []
+      "properties":
+        "password":
+          "type": "string"
+          "minLength": 1
+        "code":
+          "type": "string"
+          "minLength": 6
+          "maxLength": 128
+    "OperatorLoginChallenge":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["challenge_token", "challenge_expires_at", "enrollment_required"]
+      "properties":
+        "challenge_token":
+          "type": "string"
+          "minLength": 43
+          "maxLength": 43
+          "writeOnly": true
+        "challenge_expires_at":
+          "type": "string"
+          "format": "date-time"
+        "enrollment_required":
+          "type": "boolean"
+    "BrowserOperatorChallenge":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["challenge_expires_at", "enrollment_required"]
+      "properties":
+        "challenge_expires_at":
+          "type": "string"
+          "format": "date-time"
+        "enrollment_required":
+          "type": "boolean"
+    "OperatorLoginResult":
+      "oneOf": [{"$ref": "#/components/schemas/Credentials"}, {"$ref": "#/components/schemas/OperatorLoginChallenge"}]
+    "BrowserOperatorLoginResult":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["challenge_expires_at", "enrollment_required"]
+      "properties":
+        "challenge_expires_at":
+          "type": "string"
+          "format": "date-time"
+        "enrollment_required":
+          "type": "boolean"
+    "OperatorLoginCompletion":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["challenge_token", "code"]
+      "properties":
+        "challenge_token":
+          "type": "string"
+          "minLength": 43
+          "maxLength": 43
+          "writeOnly": true
+        "code":
+          "type": "string"
+          "minLength": 6
+          "maxLength": 128
+          "writeOnly": true
+    "OperatorChallenge":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["challenge_token"]
+      "properties":
+        "challenge_token":
+          "type": "string"
+          "minLength": 43
+          "maxLength": 43
+          "writeOnly": true
+    "OperatorEmptyRequest":
+      "type": "object"
+      "additionalProperties": false
+      "required": []
+      "properties": {}
+    "OperatorMFACode":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["code"]
+      "properties":
+        "code":
+          "type": "string"
+          "minLength": 6
+          "maxLength": 128
+          "writeOnly": true
+    "OperatorStepUpWithMFA":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["password", "code"]
+      "properties":
+        "password":
+          "type": "string"
+          "minLength": 1
+          "writeOnly": true
+        "code":
+          "type": "string"
+          "minLength": 6
+          "maxLength": 128
+          "writeOnly": true
+    "OperatorEnrollmentConfirmation":
+      "oneOf": [{"$ref": "#/components/schemas/OperatorMFACode"}, {"$ref": "#/components/schemas/OperatorLoginCompletion"}]
+    "OperatorProvisioning":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["provisioning_uri"]
+      "properties":
+        "provisioning_uri":
+          "type": "string"
+          "format": "uri"
+          "writeOnly": true
+    "OperatorRecoveryCodes":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["recovery_codes"]
+      "properties":
+        "recovery_codes":
+          "type": "array"
+          "minItems": 10
+          "maxItems": 10
+          "items":
+            "type": "string"
+            "minLength": 35
+            "maxLength": 35
+            "writeOnly": true
+    "BrowserEnrollmentResult":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["csrf_token", "session_id", "access_expires_at", "refresh_expires_at", "recovery_codes"]
+      "properties":
+        "csrf_token":
+          "type": "string"
+          "minLength": 1
+        "session_id":
+          "type": "string"
+          "minLength": 1
+        "access_expires_at":
+          "type": "string"
+          "format": "date-time"
+        "refresh_expires_at":
+          "type": "string"
+          "format": "date-time"
+        "recovery_codes":
+          "type": "array"
+          "minItems": 10
+          "maxItems": 10
+          "items":
+            "type": "string"
+            "minLength": 35
+            "maxLength": 35
+            "writeOnly": true
+    "OperatorEnrollmentResult":
+      "type": "object"
+      "additionalProperties": false
+      "required": ["access_token", "refresh_token", "access_expires_at", "refresh_expires_at", "token_type", "recovery_codes"]
+      "properties":
+        "access_token":
+          "type": "string"
+          "minLength": 1
+          "writeOnly": true
+        "refresh_token":
+          "type": "string"
+          "minLength": 1
+          "writeOnly": true
+        "access_expires_at":
+          "type": "string"
+          "format": "date-time"
+        "refresh_expires_at":
+          "type": "string"
+          "format": "date-time"
+        "token_type":
+          "type": "string"
+          "const": "Bearer"
+        "recovery_codes":
+          "type": "array"
+          "minItems": 10
+          "maxItems": 10
+          "items":
+            "type": "string"
+            "minLength": 35
+            "maxLength": 35
+            "writeOnly": true
     "SessionCSRF":
       "type": "object"
       "additionalProperties": false

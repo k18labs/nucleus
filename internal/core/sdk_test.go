@@ -22,6 +22,7 @@ func TestTypeScriptSDKConsumers(t *testing.T) {
 	f := newRESTFixtureAt(t, discardLogger(), time.Now, origin)
 	f.exec(`UPDATE projects SET created_at='2026-01-01T00:00:00Z'`)
 	f.grant()
+	f.exec(`UPDATE roles SET permissions_json='["collection.create","collection.read","record.read","record.write","record.delete","secret.manage"]' WHERE project_id='alpha' AND id='editor'`)
 	// Beta's verified reader has no role. Signing out is a user session operation.
 	f.exec(`INSERT INTO users(project_id,id,email_normalized,password_hash,verified_at,status,created_at)
 		SELECT 'beta',id,email_normalized,password_hash,verified_at,status,created_at FROM users WHERE project_id='alpha' AND id='reader'`)

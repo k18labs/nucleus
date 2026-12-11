@@ -284,7 +284,7 @@ function PolicyEditor({ client, path, onChange }: PolicyProps) {
                   const rules = jsonInput(val(f, "rules"));
                   if (!Array.isArray(rules))
                     throw new Error("Enter a JSON array of policy rules.");
-                  const write = await client.confirm(val(f, "proof"));
+                  const write = await client.confirm(val(f, "proof"), val(f, "factor_code"));
                   await write(path, "PUT", {
                     expected_version: value.version,
                     rules,
@@ -387,7 +387,7 @@ function Records({ client, path }: { client: Client; path: string }) {
                 ? undefined
                 : { data: jsonInput(val(f, "data")) };
               const write = existing
-                ? await client.confirm(val(f, "proof"))
+                ? await client.confirm(val(f, "proof"), val(f, "factor_code"))
                 : client.call.bind(client);
               await write(
                 records + (row ? "/" + encodeURIComponent(row.id) : ""),

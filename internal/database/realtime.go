@@ -70,6 +70,67 @@ func (s *Service) AuthorizeRecordEvent(ctx context.Context, scope identity.Proje
 	return matches, nil
 }
 
+// AuthorizeRealtimeRecordEvent authorizes a created or updated event and the
+// collection resync fallback using one current policy/schema read. It avoids
+// repeating those reads while keeping both decisions tied to the same policy
+// snapshot. Deleted events continue to use AuthorizeRecordEvent so their
+// captured authorization snapshot remains authoritative.
+func (s *Service) AuthorizeRealtimeRecordEvent(ctx context.Context, scope identity.ProjectScope, collectionID, recordID, eventType string, filter *policy.Expression) (bool, error) {
+	if eventType == "record.deleted" {
+		return s.AuthorizeRecordEvent(ctx, scope, collectionID, recordID, eventType, filter)
+	}
+	if eventType != "record.created" && eventType != "record.updated" {
+		return false, ErrInvalid
+	}
+	op, schema, err := s.recordOperation(ctx, scope, collectionID, "record.read", resourceSelector{id: recordID})
+	if err != nil {
+		return false, err
+	}
+	record, err := s.records.GetRecord(ctx, scope, collectionID, recordID)
+	if errors.Is(err, ErrDenied) {
+		return classifyRealtimeRecordDenialWithRules(scope, collectionID, op.rules)
+	}
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := validateStoredRecord(schema, record.Data); err != nil {
+		return false, err
+	}
+	if err := op.require(recordID, record.Data); err != nil {
+		if errors.Is(err, ErrDenied) {
+			return classifyRealtimeRecordDenialWithRules(scope, collectionID, op.rules)
+		}
+		return false, err
+	}
+	if filter != nil {
+		if err := policy.Validate(*filter, recordFields(schema)); err != nil {
+			return false, ErrDenied
+		}
+		fields := recordFields(schema)
+		values := make(map[string]policy.Value)
+		if err := collectValues(*filter, fields, record.Data, values); err != nil {
+			return false, ErrDenied
+		}
+		matches, err := policy.Evaluate(*filter, fields, values)
+		if errors.Is(err, policy.ErrMissingValue) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("%w: evaluate realtime filter: %w", ErrUnavailable, err)
+		}
+		if !matches {
+			return false, nil
+		}
+	}
+	if err := authorizeCollectionResyncWithOperation(op); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // AuthorizeRecordDeleteSnapshot evaluates a deleted event from the minimal
 // policy-field snapshot captured in the same transaction as the outbox row.
 func (s *Service) AuthorizeRecordDeleteSnapshot(ctx context.Context, scope identity.ProjectScope, collectionID, recordID string, raw json.RawMessage, filter *policy.Expression) (bool, error) {
@@ -221,6 +282,10 @@ func (s *Service) AuthorizeCollectionResync(ctx context.Context, scope identity.
 	if err != nil {
 		return err
 	}
+	return authorizeCollectionResyncWithOperation(op)
+}
+
+func authorizeCollectionResyncWithOperation(op operation) error {
 	potentialAllow := false
 	for _, rule := range op.rules {
 		if rule.ResourceID != "" && rule.Effect != policy.EffectAllow {
@@ -261,8 +326,12 @@ func (s *Service) classifyRealtimeRecordDenial(ctx context.Context, scope identi
 	if err != nil {
 		return false, err
 	}
+	return classifyRealtimeRecordDenialWithRules(scope, collectionID, op.rules)
+}
+
+func classifyRealtimeRecordDenialWithRules(scope identity.ProjectScope, collectionID string, rules []policy.Rule) (bool, error) {
 	var baseline []policy.Rule
-	for _, rule := range op.rules {
+	for _, rule := range rules {
 		if rule.ResourceID == "" {
 			baseline = append(baseline, rule)
 		}

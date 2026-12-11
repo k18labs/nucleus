@@ -192,7 +192,7 @@ export function Authentication({
             label={action.name}
             action={action.name}
             submit={async (f) => {
-              const write = await client.confirm(val(f, "proof"));
+              const write = await client.confirm(val(f, "proof"), val(f, "factor_code"));
               switch (action.name) {
                 case "Invite user": {
                   const result = await write<{

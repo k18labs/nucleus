@@ -1,6 +1,6 @@
 # nucleus TypeScript SDK
 
-The `@k18labs/nucleus` package provides project-user authentication, project discovery, typed collection creation and record CRUD, and project-scoped object storage over REST. A project administrator must invite and verify the user, grant a project role and configure applicable data and storage policies. See the [REST contract](https://github.com/k18labs/nucleus/blob/main/api/openapi.yaml).
+The `@k18labs/nucleus` package provides project-user authentication, project discovery, typed collection creation and record CRUD, project-scoped object storage, and Node-only write-only secret management over REST. A project administrator must invite and verify the user, grant a project role and configure applicable data and storage policies. See the [REST contract](https://github.com/k18labs/nucleus/blob/main/api/openapi.yaml).
 
 ## Browser
 
@@ -16,6 +16,8 @@ const collections = await db.listCollections({ limit: 25 });
 ```
 
 `restore()` explicitly attaches the client to the current browser session for this project. Calls check the original session ID and bind reads and writes to it. The client uses the server's CSRF token for writes and coordinates expired access through an origin-wide Web Lock. Once rotation is sent it finishes under the lock with its own 30-second deadline. A caller that cancels immediately stops waiting and skips its application request. Calling `logout()` affects only the selected session. A verified user can sign out before receiving a role or after losing their last role. `completeInvitation(token, password)` accepts an invitation with credentials omitted. Handle a changed or revoked session by returning the application to sign-in.
+
+The browser client intentionally has no secret-management methods. Browser applications must not create, rotate, or list secret metadata through the public SDK.
 
 ### Realtime events
 
@@ -57,6 +59,8 @@ await db.logout();
 ```
 
 On both clients `refresh()` ensures access is current. It rotates when access expires. Normal requests call it as needed. Node clears the previous refresh credential before sending a rotation, so a lost response requires a new login. This avoids replaying a token the server may already have consumed. A rate-limit rejection before rotation preserves the old pair. Once rotation is in flight, it can finish under its own 30-second deadline if a caller cancels. The cancelled data request exits immediately. The project-user password check is available through `stepUp(password)`.
+
+The Node client exposes `listSecrets({ limit, cursor })`, `createSecret(name, value)`, `createSecretVersion(secretId, value)`, and `revokeSecret(secretId)`. List responses contain metadata only. Create, version, and revoke writes require the user's `secret.manage` permission and a recent server-verified password step-up; the SDK never returns submitted values. Revocation hides the secret and prevents new versions while retaining encrypted history for retention and audit. These mutations are sent once and are not retried after an ambiguous network failure. Check metadata before deciding whether to repeat a write.
 
 ## Object storage
 

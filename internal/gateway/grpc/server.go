@@ -15,8 +15,11 @@ import (
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/database"
+	functionservice "github.com/k18labs/nucleus/internal/functions"
 	"github.com/k18labs/nucleus/internal/gateway"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/observability"
+	secretservice "github.com/k18labs/nucleus/internal/secrets"
 	"github.com/k18labs/nucleus/internal/storage"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -31,21 +34,54 @@ type service struct {
 	v1.UnimplementedAuthServiceServer
 	v1.UnimplementedDatabaseServiceServer
 	v1.UnimplementedStorageServiceServer
-	admin    *admin.Service
-	origin   string
-	auth     *auth.Service
-	data     *database.Service
-	files    *storage.Service
-	cursors  *gateway.Cursors
-	limiter  *gateway.CredentialLimiter
-	maxBytes int64
-	logger   *slog.Logger
+	v1.UnimplementedFunctionServiceServer
+	v1.UnimplementedSecretServiceServer
+	admin       *admin.Service
+	origin      string
+	auth        *auth.Service
+	operatorMFA auth.OperatorFactorVerifier
+	data        *database.Service
+	files       *storage.Service
+	functions   *functionservice.Service
+	secrets     *secretservice.Service
+	cursors     *gateway.Cursors
+	limiter     *gateway.CredentialLimiter
+	maxBytes    int64
+	logger      *slog.Logger
+	metrics     *observability.Metrics
 }
 
 func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, tlsConfig *tls.Config, logger *slog.Logger, administration *admin.Service, origin string, files ...*storage.Service) *grpc.Server {
-	s := &service{admin: administration, origin: origin, auth: a, data: d, cursors: c, limiter: l, maxBytes: maxBytes, logger: logger}
+	var fileService *storage.Service
 	if len(files) > 0 {
-		s.files = files[0]
+		fileService = files[0]
+	}
+	return newServer(a, d, c, l, maxBytes, tlsConfig, logger, administration, origin, fileService, nil, nil, nil)
+}
+
+// NewWithFunctions registers the same project function service on gRPC as REST.
+// Invocation is intentionally absent from the protocol until isolation passes.
+func NewWithFunctions(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, tlsConfig *tls.Config, logger *slog.Logger, administration *admin.Service, origin string, files *storage.Service, functions *functionservice.Service, operatorMFA ...auth.OperatorFactorVerifier) *grpc.Server {
+	return newServer(a, d, c, l, maxBytes, tlsConfig, logger, administration, origin, files, functions, nil, operatorMFA, nil)
+}
+
+func NewWithServices(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, tlsConfig *tls.Config, logger *slog.Logger, administration *admin.Service, origin string, files *storage.Service, functions *functionservice.Service, secrets *secretservice.Service, operatorMFA ...auth.OperatorFactorVerifier) *grpc.Server {
+	return newServer(a, d, c, l, maxBytes, tlsConfig, logger, administration, origin, files, functions, secrets, operatorMFA, nil)
+}
+
+// NewWithServicesAndMetrics registers the same services as NewWithServices
+// and records aggregate gRPC call metrics in the supplied collector.
+func NewWithServicesAndMetrics(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, tlsConfig *tls.Config, logger *slog.Logger, administration *admin.Service, origin string, files *storage.Service, functions *functionservice.Service, secrets *secretservice.Service, metrics *observability.Metrics, operatorMFA ...auth.OperatorFactorVerifier) *grpc.Server {
+	return newServer(a, d, c, l, maxBytes, tlsConfig, logger, administration, origin, files, functions, secrets, operatorMFA, metrics)
+}
+
+func newServer(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, tlsConfig *tls.Config, logger *slog.Logger, administration *admin.Service, origin string, files *storage.Service, functions *functionservice.Service, secrets *secretservice.Service, operatorMFA []auth.OperatorFactorVerifier, metrics ...*observability.Metrics) *grpc.Server {
+	s := &service{admin: administration, origin: origin, auth: a, data: d, cursors: c, limiter: l, maxBytes: maxBytes, logger: logger, files: files, functions: functions, secrets: secrets}
+	if len(operatorMFA) > 0 {
+		s.operatorMFA = operatorMFA[0]
+	}
+	if len(metrics) > 0 {
+		s.metrics = metrics[0]
 	}
 	opts := []grpc.ServerOption{
 		grpc.WaitForHandlers(true),
@@ -64,6 +100,12 @@ func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.Cr
 	v1.RegisterAdminServiceServer(server, s)
 	if s.files != nil {
 		v1.RegisterStorageServiceServer(server, s)
+	}
+	if s.functions != nil {
+		v1.RegisterFunctionServiceServer(server, s)
+	}
+	if s.secrets != nil {
+		v1.RegisterSecretServiceServer(server, s)
 	}
 	return server
 }
@@ -89,6 +131,9 @@ func (s *service) observe(ctx context.Context, req any, info *grpc.UnaryServerIn
 	call := new(callState)
 	res, err := next(context.WithValue(ctx, callKey{}, call), req)
 	err = safeError(err)
+	if s.metrics != nil {
+		s.metrics.ObserveGRPC(info.FullMethod, status.Code(err).String(), time.Since(start))
+	}
 	attrs := []slog.Attr{slog.String("request_id", id), slog.String("operation", info.FullMethod), slog.String("outcome", status.Code(err).String()), slog.Duration("duration", time.Since(start))}
 	if call.scope.Valid() {
 		attrs = append(attrs, slog.String("project_id", call.scope.ProjectID()))
@@ -115,6 +160,9 @@ func (s *service) observeStream(srv any, stream grpc.ServerStream, info *grpc.St
 	call := new(callState)
 	ctx := context.WithValue(audit.WithRequestID(stream.Context(), id), callKey{}, call)
 	err := safeError(next(srv, contextualServerStream{ServerStream: stream, ctx: ctx}))
+	if s.metrics != nil {
+		s.metrics.ObserveGRPC(info.FullMethod, status.Code(err).String(), time.Since(start))
+	}
 	attrs := []slog.Attr{slog.String("request_id", id), slog.String("operation", info.FullMethod), slog.String("outcome", status.Code(err).String()), slog.Duration("duration", time.Since(start))}
 	if call.scope.Valid() {
 		attrs = append(attrs, slog.String("project_id", call.scope.ProjectID()))
@@ -146,7 +194,9 @@ func (s *service) guard(ctx context.Context, req any, info *grpc.UnaryServerInfo
 	switch info.FullMethod {
 	case v1.AuthService_Refresh_FullMethodName, v1.AuthService_OperatorRefresh_FullMethodName:
 		budget = &s.limiter.Refresh
-	case v1.AuthService_Login_FullMethodName, v1.AuthService_OperatorLogin_FullMethodName, v1.AuthService_StepUp_FullMethodName, v1.AuthService_OperatorStepUp_FullMethodName, v1.AuthService_CompleteInvitation_FullMethodName:
+	case v1.AuthService_CompleteOperatorLogin_FullMethodName, v1.AuthService_BeginOperatorEnrollment_FullMethodName, v1.AuthService_CompleteOperatorEnrollment_FullMethodName, v1.AuthService_OperatorStepUp_FullMethodName, v1.AuthService_OperatorStepUpWithMFA_FullMethodName, v1.AuthService_RegenerateOperatorRecoveryCodes_FullMethodName:
+		budget = &s.limiter.Factor
+	case v1.AuthService_Login_FullMethodName, v1.AuthService_OperatorLogin_FullMethodName, v1.AuthService_StepUp_FullMethodName, v1.AuthService_CompleteInvitation_FullMethodName:
 		budget = &s.limiter.Login
 	}
 	if budget != nil {
@@ -181,7 +231,7 @@ func (s *service) authorize(ctx context.Context, req any, info *grpc.UnaryServer
 		}
 	}
 	switch method {
-	case v1.AuthService_Login_FullMethodName, v1.AuthService_Refresh_FullMethodName, v1.AuthService_OperatorLogin_FullMethodName, v1.AuthService_OperatorRefresh_FullMethodName, v1.AuthService_CompleteInvitation_FullMethodName:
+	case v1.AuthService_Login_FullMethodName, v1.AuthService_Refresh_FullMethodName, v1.AuthService_OperatorLogin_FullMethodName, v1.AuthService_OperatorRefresh_FullMethodName, v1.AuthService_CompleteOperatorLogin_FullMethodName, v1.AuthService_BeginOperatorEnrollment_FullMethodName, v1.AuthService_CompleteOperatorEnrollment_FullMethodName, v1.AuthService_CompleteInvitation_FullMethodName:
 		return next(ctx, req)
 	}
 	token, ok := gateway.Authorization(metadata.ValueFromIncomingContext(ctx, "authorization"), "Bearer")
@@ -195,7 +245,7 @@ func (s *service) authorize(ctx context.Context, req any, info *grpc.UnaryServer
 	call := state(ctx)
 	call.principal, call.token = p, token
 	switch method {
-	case v1.AuthService_OperatorGetMe_FullMethodName, v1.AuthService_OperatorStepUp_FullMethodName, v1.AuthService_OperatorLogout_FullMethodName, v1.AdminService_CreateProject_FullMethodName, v1.AdminService_AdoptStarter_FullMethodName, v1.AdminService_ListPlatformAudit_FullMethodName:
+	case v1.AuthService_OperatorGetMe_FullMethodName, v1.AuthService_OperatorStepUp_FullMethodName, v1.AuthService_OperatorStepUpWithMFA_FullMethodName, v1.AuthService_RegenerateOperatorRecoveryCodes_FullMethodName, v1.AuthService_OperatorLogout_FullMethodName, v1.AdminService_CreateProject_FullMethodName, v1.AdminService_AdoptStarter_FullMethodName, v1.AdminService_ListPlatformAudit_FullMethodName:
 		call.platform, err = s.auth.ResolvePlatformScope(ctx, p)
 	case v1.AdminService_ListProjects_FullMethodName:
 	case v1.AuthService_StepUp_FullMethodName, v1.AuthService_Logout_FullMethodName:
@@ -209,7 +259,7 @@ func (s *service) authorize(ctx context.Context, req any, info *grpc.UnaryServer
 		return nil, err
 	}
 	switch method {
-	case v1.AdminService_CreateProject_FullMethodName, v1.AdminService_AdoptStarter_FullMethodName, v1.AdminService_CreateInvitation_FullMethodName, v1.AdminService_DisableUser_FullMethodName, v1.AdminService_GrantRole_FullMethodName, v1.AdminService_RevokeRole_FullMethodName, v1.AdminService_RevokeSession_FullMethodName, v1.AdminService_ReplacePolicy_FullMethodName, v1.AdminService_ReplaceBucketPolicies_FullMethodName:
+	case v1.AdminService_CreateProject_FullMethodName, v1.AdminService_AdoptStarter_FullMethodName, v1.AdminService_CreateInvitation_FullMethodName, v1.AdminService_DisableUser_FullMethodName, v1.AdminService_GrantRole_FullMethodName, v1.AdminService_RevokeRole_FullMethodName, v1.AdminService_RevokeSession_FullMethodName, v1.AdminService_ReplacePolicy_FullMethodName, v1.AdminService_ReplaceBucketPolicies_FullMethodName, v1.FunctionService_CreateFunction_FullMethodName, v1.FunctionService_AddRevision_FullMethodName, v1.FunctionService_SetActiveRevision_FullMethodName, v1.SecretService_Create_FullMethodName, v1.SecretService_Rotate_FullMethodName:
 		if err := s.auth.RequireRecentPassword(ctx, p); err != nil {
 			return nil, err
 		}

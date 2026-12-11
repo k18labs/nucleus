@@ -175,7 +175,7 @@ func TestRoleAssignmentBuildsScopedUserAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	operator := enrollTestOperator(t, service, db)
-	adminCredentials, err := service.AuthenticateOperator(ctx, "admin@example.test", "a long passphrase for tests")
+	adminCredentials, err := authenticateOperatorForTest(t, ctx, service, "admin@example.test", "a long passphrase for tests")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,6 +295,10 @@ func TestResolveProjectScopeReflectsMembershipAndRoleChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	combinedPrincipal, combinedScope, err := service.ValidateAccessAndResolveProjectScope(ctx, credentials.AccessToken, "project-a")
+	if err != nil || combinedPrincipal.SessionID() != authenticated.SessionID() || !combinedScope.HasPermission("record.read") {
+		t.Fatalf("combined access and scope = %#v, %#v, %v", combinedPrincipal, combinedScope, err)
+	}
 	scope, err := service.ResolveProjectScope(ctx, authenticated, "project-a")
 	if err != nil || !scope.HasPermission("record.read") {
 		t.Fatalf("initial project scope = %#v, %v", scope, err)
@@ -306,11 +310,24 @@ func TestResolveProjectScopeReflectsMembershipAndRoleChanges(t *testing.T) {
 	if err != nil || scope.HasPermission("record.read") {
 		t.Fatalf("scope after role version change = %#v, %v; stale permission retained", scope, err)
 	}
+	_, combinedScope, err = service.ValidateAccessAndResolveProjectScope(ctx, credentials.AccessToken, "project-a")
+	if err != nil || combinedScope.HasPermission("record.read") {
+		t.Fatalf("combined scope after role version change = %#v, %v; stale permission retained", combinedScope, err)
+	}
 	if _, err := db.ExecContext(ctx, `DELETE FROM memberships WHERE project_id = 'project-a' AND principal_id = ?`, challenge.UserID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.ResolveProjectScope(ctx, authenticated, "project-a"); !errors.Is(err, ErrProjectAccessDenied) {
 		t.Fatalf("ResolveProjectScope after membership removal = %v, want denial", err)
+	}
+	if _, _, err := service.ValidateAccessAndResolveProjectScope(ctx, credentials.AccessToken, "project-a"); !errors.Is(err, ErrProjectAccessDenied) {
+		t.Fatalf("combined scope after membership removal = %v, want denial", err)
+	}
+	if err := service.LogoutAccess(ctx, "project-a", credentials.AccessToken); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := service.ValidateAccessAndResolveProjectScope(ctx, credentials.AccessToken, "project-a"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("combined scope after session revocation = %v, want invalid credentials", err)
 	}
 }
 

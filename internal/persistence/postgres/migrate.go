@@ -117,6 +117,47 @@ func CheckMigrations(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
+// PlanMigrations returns embedded migrations not yet applied. It runs inside a
+// read-only transaction and validates version order and checksums.
+func PlanMigrations(ctx context.Context, db *sql.DB) ([]string, error) {
+	if db == nil {
+		return nil, fmt.Errorf("plan PostgreSQL migrations: database is nil")
+	}
+	migrations, err := loadMigrations(migrationFiles)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("connect to plan PostgreSQL migrations: %w", err)
+	}
+	defer tx.Rollback()
+	catalog, err := currentMigrationCatalog(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.to_regclass($1) IS NOT NULL", catalog).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("find PostgreSQL migration catalog: %w", err)
+	}
+	if !exists {
+		pending := make([]string, len(migrations))
+		for i, migration := range migrations {
+			pending[i] = migration.name
+		}
+		return pending, nil
+	}
+	applied, err := checkedMigrations(ctx, tx, catalog, migrations)
+	if err != nil {
+		return nil, err
+	}
+	pending := make([]string, 0, len(migrations)-applied)
+	for _, migration := range migrations[applied:] {
+		pending = append(pending, migration.name)
+	}
+	return pending, nil
+}
+
 func currentMigrationCatalog(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }) (string, error) {

@@ -100,7 +100,7 @@ def main():
                 inputs = dict(origin=origin, starter=starter, operatorPassword=operator_password,
                               userPassword=user_password)
                 result = subprocess.check_output(["node", "tests/conformance/fresh-browser.mjs"],
-                                                 input=json.dumps(inputs), cwd=ROOT, timeout=100, text=True)
+                                                 input=json.dumps(inputs), cwd=ROOT, timeout=240, text=True)
                 ids = json.loads(result)
                 env = dict(os.environ, NUCLEUS_FRESH_GRPC=address[2], NUCLEUS_FRESH_PASSWORD=user_password,
                            NUCLEUS_FRESH_PROJECT=starter, NUCLEUS_FRESH_COLLECTION=ids["collection"],

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/k18labs/nucleus/internal/testauth"
 	"testing"
 	"time"
 
@@ -49,7 +50,7 @@ func adminBackendFixture(t *testing.T, db *dbx.DB) (*admin.Service, *auth.Servic
 
 func loginBackendOwner(t *testing.T, login *auth.Service, projectID string) (identity.ProjectScope, auth.AuthenticatedPrincipal) {
 	t.Helper()
-	credentials, err := login.AuthenticateOperator(t.Context(), "owner@example.test", "a long owner passphrase")
+	credentials, err := testauth.AuthenticateOperator(t.Context(), login, "owner@example.test", "a long owner passphrase")
 	if err != nil {
 		t.Fatal(err)
 	}

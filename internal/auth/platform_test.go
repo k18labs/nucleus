@@ -79,7 +79,7 @@ func TestPlatformScopeUsesLiveRoleAndNoImplicitProjectMembership(t *testing.T) {
 	db := openAuthDB(t)
 	service := newTestService(t, db)
 	operator := enrollTestOperator(t, service, db)
-	session, err := service.AuthenticateOperator(ctx, "admin@example.test", "a long passphrase for tests")
+	session, err := authenticateOperatorForTest(t, ctx, service, "admin@example.test", "a long passphrase for tests")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestPlatformScopeUsesLiveRoleAndNoImplicitProjectMembership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	auditorSession, err := service.AuthenticateOperator(ctx, "audit@example.test", "a second long test password")
+	auditorSession, err := authenticateOperatorForTest(t, ctx, service, "audit@example.test", "a second long test password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestRefreshOperatorRejectsProjectCredentialsBeforeReplayHandling(t *testing
 		t.Fatalf("cross-boundary replay revoked project user session: %v", err)
 	}
 	enrollTestOperator(t, service, db)
-	operator, err := service.AuthenticateOperator(ctx, "admin@example.test", "a long passphrase for tests")
+	operator, err := authenticateOperatorForTest(t, ctx, service, "admin@example.test", "a long passphrase for tests")
 	if err != nil {
 		t.Fatal(err)
 	}

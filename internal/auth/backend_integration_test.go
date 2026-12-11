@@ -52,6 +52,13 @@ func TestAuthBackendProjectUserLifecycle(t *testing.T) {
 		if err := login.VerifyEmail(ctx, first, verification.Token); err != nil {
 			t.Fatal(err)
 		}
+		const memberRole = "00000000-0000-4000-8000-000000000003"
+		if _, err := db.ExecContext(ctx, `INSERT INTO roles(project_id,id,name,permissions_json,version) VALUES(?,?,'member','[]',1)`, first, memberRole); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO memberships(project_id,principal_type,principal_id,role_id,created_at) VALUES(?,'user',?,?,?)`, first, verification.UserID, memberRole, formatAuthTime(time.Now())); err != nil {
+			t.Fatal(err)
+		}
 		credentials, err := login.AuthenticateUser(ctx, first, email, backendPassword)
 		if err != nil {
 			t.Fatal(err)
@@ -59,6 +66,10 @@ func TestAuthBackendProjectUserLifecycle(t *testing.T) {
 		actor, err := login.ValidateAccess(ctx, credentials.AccessToken)
 		if err != nil || actor.ProjectID() != first {
 			t.Fatalf("project access scope = %q, %v", actor.ProjectID(), err)
+		}
+		combinedActor, projectScope, err := login.ValidateAccessAndResolveProjectScope(ctx, credentials.AccessToken, first)
+		if err != nil || combinedActor.SessionID() != actor.SessionID() || !projectScope.Valid() || projectScope.ProjectID() != first {
+			t.Fatalf("combined access and project scope = %#v, %#v, %v", combinedActor, projectScope, err)
 		}
 		if _, err := login.ResolveProjectScope(ctx, actor, other); !errors.Is(err, ErrProjectAccessDenied) {
 			t.Fatalf("cross-project authorization error = %v", err)
@@ -118,7 +129,7 @@ func TestAuthBackendEnrollmentAndConcurrentRefresh(t *testing.T) {
 		if _, err := login.EnrollOperator(ctx, token, email, backendPassword); !errors.Is(err, ErrInvalidEnrollment) {
 			t.Fatalf("reused enrollment error = %v", err)
 		}
-		credentials, err := login.AuthenticateOperator(ctx, email, backendPassword)
+		credentials, err := authenticateOperatorForTest(t, ctx, login, email, backendPassword)
 		if err != nil {
 			t.Fatal(err)
 		}

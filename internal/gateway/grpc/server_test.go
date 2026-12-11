@@ -14,6 +14,7 @@ import (
 
 	v1 "github.com/k18labs/nucleus/api/proto/nucleus/v1"
 	"github.com/k18labs/nucleus/internal/gateway"
+	"github.com/k18labs/nucleus/internal/observability"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -30,12 +31,16 @@ func (s *captureStream) SetTrailer(metadata.MD) error   { return nil }
 
 func TestInterceptorsCapDeadlinesRedactErrorsAndLogRequestID(t *testing.T) {
 	var log bytes.Buffer
-	s := service{maxBytes: 64, logger: slog.New(slog.NewJSONHandler(&log, nil))}
+	s := service{maxBytes: 1024, logger: slog.New(slog.NewJSONHandler(&log, nil))}
 	info := &grpc.UnaryServerInfo{FullMethod: v1.AuthService_GetMe_FullMethodName}
 	stream := new(captureStream)
 	ctx := grpc.NewContextWithServerTransportStream(t.Context(), stream)
-	ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("authorization", "Bearer very-secret-value", "x-request-id", "untrusted"))
-	req := &v1.ProjectRequest{ProjectId: "unverified-project"}
+	ctx = metadata.NewIncomingContext(ctx, metadata.Pairs(
+		"authorization", "Bearer very-secret-value",
+		"nucleus-password-bin", "sentinel-password-never-log",
+		"x-request-id", "untrusted",
+	))
+	req := &v1.OperatorLoginCompletion{ChallengeToken: "sentinel-challenge-never-log", Code: "sentinel-totp-or-recovery-never-log"}
 	_, err := s.observe(ctx, req, info, func(ctx context.Context, req any) (any, error) {
 		return s.guard(ctx, req, info, func(ctx context.Context, _ any) (any, error) {
 			deadline, ok := ctx.Deadline()
@@ -57,10 +62,36 @@ func TestInterceptorsCapDeadlinesRedactErrorsAndLogRequestID(t *testing.T) {
 	if len(ids) != 1 || ids[0] == "" || ids[0] != event["request_id"] || event["operation"] != info.FullMethod || event["outcome"] != "Unavailable" || event["duration"] == nil {
 		t.Fatal(event)
 	}
-	for _, secret := range []string{"very-secret-value", "private dependency detail", "untrusted", "unverified-project"} {
+	for _, secret := range []string{
+		"very-secret-value", "sentinel-password-never-log", "sentinel-challenge-never-log",
+		"sentinel-totp-or-recovery-never-log", "private dependency detail", "untrusted",
+	} {
 		if strings.Contains(log.String(), secret) {
 			t.Fatalf("request contents in telemetry")
 		}
+	}
+}
+
+func TestObserveRecordsBoundedGRPCMetricsWithoutRequestData(t *testing.T) {
+	metrics := observability.New()
+	s := service{maxBytes: 64, logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), metrics: metrics}
+	info := &grpc.UnaryServerInfo{FullMethod: v1.AuthService_GetMe_FullMethodName}
+	stream := new(captureStream)
+	ctx := grpc.NewContextWithServerTransportStream(t.Context(), stream)
+	ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("authorization", "Bearer secret-token"))
+	_, err := s.observe(ctx, &v1.ProjectRequest{ProjectId: "private-project"}, info, func(context.Context, any) (any, error) {
+		return nil, status.Error(codes.PermissionDenied, "denied")
+	})
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := metrics.RenderHTTP(&output); err != nil {
+		t.Fatal(err)
+	}
+	text := output.String()
+	if !strings.Contains(text, `method="`+v1.AuthService_GetMe_FullMethodName+`",code="PermissionDenied"} 1`) || strings.Contains(text, "private-project") || strings.Contains(text, "secret-token") {
+		t.Fatalf("unexpected RPC metrics output:\n%s", text)
 	}
 }
 
@@ -68,7 +99,7 @@ func TestOnlyEnabledServicesRegistered(t *testing.T) {
 	s := New(nil, nil, nil, nil, 1024, nil, slog.Default(), nil, "http://localhost")
 	defer s.Stop()
 	services := s.GetServiceInfo()
-	if len(services) != 3 || len(services["nucleus.v1.AdminService"].Methods) != 18 || len(services["nucleus.v1.AuthService"].Methods) != 11 || len(services["nucleus.v1.DatabaseService"].Methods) != 7 {
+	if len(services) != 3 || len(services["nucleus.v1.AdminService"].Methods) != 18 || len(services["nucleus.v1.AuthService"].Methods) != 16 || len(services["nucleus.v1.DatabaseService"].Methods) != 7 {
 		t.Fatal(services)
 	}
 }

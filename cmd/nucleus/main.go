@@ -17,16 +17,20 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/k18labs/nucleus/internal/backup"
 	"github.com/k18labs/nucleus/internal/bootstrap"
 	"github.com/k18labs/nucleus/internal/config"
 	"github.com/k18labs/nucleus/internal/core"
 	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/persistence/postgres"
 	"github.com/k18labs/nucleus/internal/projects"
+	"github.com/k18labs/nucleus/internal/secrets"
+	"github.com/k18labs/nucleus/internal/storage/local"
 )
 
+var version = "0.4.0-dev"
+
 const (
-	version           = "0.4.0-dev"
 	defaultConfigFile = "nucleus.toml"
 	bootstrapLifetime = 15 * time.Minute
 	operationTimeout  = 30 * time.Second
@@ -67,6 +71,12 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		err = runInit(ctx, args[1:], stdout, stderr)
 	case "migrate":
 		err = runMigrate(ctx, args[1:], stdout, stderr)
+	case "secrets":
+		err = runSecrets(ctx, args[1:], stdout, stderr)
+	case "backup":
+		err = runBackup(ctx, args[1:], stdout, stderr)
+	case "restore":
+		err = runRestore(ctx, args[1:], stdout, stderr)
 	case "doctor":
 		err = runDoctor(ctx, args[1:], stdout, stderr)
 	case "operator":
@@ -92,7 +102,342 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: nucleus <command> [options]")
-	fmt.Fprintln(w, "Commands: init, migrate, doctor, operator, serve, worker, version")
+	fmt.Fprintln(w, "Commands: init, migrate [plan], secrets rotate, backup [verify|prune], restore, doctor, operator, serve, worker, version")
+	fmt.Fprintln(w, "Backups are encrypted by default; use backup --plaintext only to create a legacy plaintext bundle.")
+}
+
+func writeBackupDurabilityWarning(w io.Writer) {
+	if !backup.DirectorySyncSupported() {
+		fmt.Fprintln(w, "warning: this platform does not flush backup directory metadata; a sudden power loss may lose newly created directory entries")
+	}
+}
+
+func runRestore(parent context.Context, args []string, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("restore", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	source := flags.String("backup", "", "path to a verified SQLite/local-storage backup bundle")
+	destination := flags.String("output", "", "new isolated directory for the restored data")
+	configPath := flags.String("config", "", "path to nucleus TOML configuration for encrypted backups")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || *source == "" || *destination == "" {
+		return errors.New("restore: --backup and --output are required and positional arguments are not accepted")
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
+	defer cancel()
+	keyID, encrypted, err := backup.EncryptedKeyID(*source)
+	if err != nil {
+		return err
+	}
+	if encrypted {
+		if *configPath == "" {
+			return errors.New("restore: --config is required for encrypted backups")
+		}
+		cfg, err := config.LoadFile(*configPath)
+		if err != nil {
+			return err
+		}
+		keyring, err := secrets.LoadKeyring(cfg.Security.KeyFile)
+		if err != nil {
+			return fmt.Errorf("restore: load encryption keyring: %w", err)
+		}
+		restoredKeyID, err := backup.RestoreSQLiteEncryptedWithKeyring(ctx, *source, *destination, keyring)
+		if err != nil {
+			return err
+		}
+		keyID = restoredKeyID
+	} else {
+		if *configPath != "" {
+			if _, err := config.LoadFile(*configPath); err != nil {
+				return err
+			}
+		}
+		if err := backup.RestoreSQLite(ctx, *source, *destination); err != nil {
+			return err
+		}
+	}
+	absDestination, err := filepath.Abs(*destination)
+	if err != nil {
+		return fmt.Errorf("restore: resolve output path: %w", err)
+	}
+	if encrypted {
+		fmt.Fprintf(stdout, "restore: verified; key id %s; database %s; storage %s\n", keyID, filepath.Join(absDestination, backup.DatabaseName), filepath.Join(absDestination, "storage"))
+	} else {
+		fmt.Fprintf(stdout, "restore: verified; database %s; storage %s\n", filepath.Join(absDestination, backup.DatabaseName), filepath.Join(absDestination, "storage"))
+	}
+	writeBackupDurabilityWarning(stderr)
+	return nil
+}
+
+func runBackup(parent context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "prune" {
+		flags := flag.NewFlagSet("backup prune", flag.ContinueOnError)
+		flags.SetOutput(stderr)
+		root := flags.String("directory", "", "dedicated directory containing only nucleus backup bundles")
+		keep := flags.Int("keep", 0, "number of newest verified bundles to retain (1-10000)")
+		configPath := flags.String("config", "", "path to nucleus TOML configuration for encrypted backups")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 || *root == "" || *keep < 1 || *keep > 10000 {
+			return errors.New("backup prune: --directory and --keep (1-10000) are required and positional arguments are not accepted")
+		}
+		ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
+		defer cancel()
+		var keyring *secrets.KeyringFile
+		if *configPath != "" {
+			cfg, err := config.LoadFile(*configPath)
+			if err != nil {
+				return err
+			}
+			keyring, err = secrets.LoadKeyring(cfg.Security.KeyFile)
+			if err != nil {
+				return fmt.Errorf("backup prune: load encryption keyring: %w", err)
+			}
+		}
+		removed, err := backup.PruneVerifiedWith(ctx, *root, *keep, func(ctx context.Context, path string) error {
+			_, encrypted, err := backup.EncryptedKeyID(path)
+			if err != nil {
+				return err
+			}
+			if !encrypted {
+				_, err := backup.Verify(ctx, path)
+				return err
+			}
+			if keyring == nil {
+				return errors.New("encrypted backup prune requires --config")
+			}
+			_, _, err = backup.VerifyEncryptedWithKeyring(ctx, path, keyring)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "backup prune: ok; removed %d verified bundles; retained at most %d\n", removed, *keep)
+		writeBackupDurabilityWarning(stderr)
+		return nil
+	}
+	if len(args) > 0 && args[0] == "verify" {
+		flags := flag.NewFlagSet("backup verify", flag.ContinueOnError)
+		flags.SetOutput(stderr)
+		path := flags.String("path", "", "path to a nucleus backup bundle")
+		configPath := flags.String("config", "", "path to nucleus TOML configuration for encrypted backups")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 || *path == "" {
+			return errors.New("backup verify: --path is required and positional arguments are not accepted")
+		}
+		ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
+		defer cancel()
+		keyID, encrypted, err := backup.EncryptedKeyID(*path)
+		if err != nil {
+			return err
+		}
+		var manifest backup.Manifest
+		if encrypted {
+			if *configPath == "" {
+				return errors.New("backup verify: --config is required for encrypted backups")
+			}
+			cfg, err := config.LoadFile(*configPath)
+			if err != nil {
+				return err
+			}
+			keyring, err := secrets.LoadKeyring(cfg.Security.KeyFile)
+			if err != nil {
+				return fmt.Errorf("backup verify: load encryption keyring: %w", err)
+			}
+			var verifiedKeyID string
+			manifest, verifiedKeyID, err = backup.VerifyEncryptedWithKeyring(ctx, *path, keyring)
+			if err != nil {
+				return err
+			}
+			keyID = verifiedKeyID
+		} else {
+			manifest, err = backup.Verify(ctx, *path)
+		}
+		if err != nil {
+			return err
+		}
+		if encrypted {
+			fmt.Fprintf(stdout, "backup verify: ok; key id %s; %d objects; database sha256 %s\n", keyID, len(manifest.Objects), manifest.Database.SHA256)
+		} else {
+			fmt.Fprintf(stdout, "backup verify: ok; %d objects; database sha256 %s\n", len(manifest.Objects), manifest.Database.SHA256)
+		}
+		return nil
+	}
+	flags := flag.NewFlagSet("backup", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	configPath := flags.String("config", defaultConfigFile, "path to nucleus TOML configuration")
+	destination := flags.String("output", "", "new directory for the offline backup bundle")
+	encrypt := flags.Bool("encrypt", true, "encrypt the backup using the installation keyring (default)")
+	plaintext := flags.Bool("plaintext", false, "write a legacy plaintext v1 bundle (not recommended)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || *destination == "" {
+		return errors.New("backup: --output is required and positional arguments are not accepted")
+	}
+	explicitEncrypt := false
+	flags.Visit(func(item *flag.Flag) {
+		if item.Name == "encrypt" {
+			explicitEncrypt = true
+		}
+	})
+	if *plaintext && explicitEncrypt {
+		return errors.New("backup: --encrypt and --plaintext cannot be used together")
+	}
+	if explicitEncrypt && !*encrypt && !*plaintext {
+		return errors.New("backup: plaintext output requires the explicit --plaintext option")
+	}
+	if *plaintext {
+		*encrypt = false
+	}
+	absDestination, err := filepath.Abs(*destination)
+	if err != nil {
+		return fmt.Errorf("backup: resolve output path: %w", err)
+	}
+	cfg, err := config.LoadFile(*configPath)
+	if err != nil {
+		return err
+	}
+	if cfg.Database.Driver != config.DatabaseSQLite {
+		return errors.New("backup: PostgreSQL installations must use pg_dump or the configured PITR tooling")
+	}
+	if cfg.Storage.Driver != config.StorageLocal {
+		return errors.New("backup: S3 installations must use provider backup and versioning tools")
+	}
+	if pathContains(cfg.Database.Path, absDestination) || pathContains(cfg.Storage.Path, absDestination) {
+		return errors.New("backup: output directory must be outside the database and local storage roots")
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
+	defer cancel()
+	db, err := core.OpenDatabase(ctx, cfg.Database, true)
+	if err != nil {
+		return databaseCommandError("backup", cfg.Database.Driver, err)
+	}
+	defer db.Close()
+	err = db.WithInstallationLock(ctx, func() error {
+		if err := db.CheckMigrations(ctx); err != nil {
+			return err
+		}
+		storageRoot, err := filepath.Abs(cfg.Storage.Path)
+		if err != nil {
+			return fmt.Errorf("backup: resolve local storage root: %w", err)
+		}
+		info, err := os.Stat(storageRoot)
+		if err != nil || !info.IsDir() {
+			return errors.New("backup: configured local storage root must already exist")
+		}
+		storageLock, err := core.AcquireStorageLock(storageRoot)
+		if err != nil {
+			return err
+		}
+		defer storageLock.Close()
+		blobs, err := local.New(storageRoot)
+		if err != nil {
+			return fmt.Errorf("backup: open local storage: %w", err)
+		}
+		defer blobs.Close()
+		if *encrypt {
+			keyring, err := secrets.LoadKeyring(cfg.Security.KeyFile)
+			if err != nil {
+				return fmt.Errorf("backup: load encryption keyring: %w", err)
+			}
+			key := keyring.Active()
+			defer clear(key.Bytes)
+			return backup.CreateSQLiteEncrypted(ctx, db.Repositories().Native(), blobs, absDestination, key.ID, key.Bytes)
+		}
+		return backup.CreateSQLite(ctx, db.Repositories().Native(), blobs, absDestination)
+	})
+	if err != nil {
+		return databaseCommandError("backup", cfg.Database.Driver, err)
+	}
+	var manifest backup.Manifest
+	if *encrypt {
+		keyring, err := secrets.LoadKeyring(cfg.Security.KeyFile)
+		if err != nil {
+			return fmt.Errorf("backup: load encryption keyring: %w", err)
+		}
+		manifest, _, err = backup.VerifyEncryptedWithKeyring(ctx, absDestination, keyring)
+	} else {
+		manifest, err = backup.Verify(ctx, absDestination)
+	}
+	if err != nil {
+		return fmt.Errorf("backup created but verification failed: %w", err)
+	}
+	if *encrypt {
+		fmt.Fprintf(stdout, "backup: ok; encrypted; %d objects; output %s\n", len(manifest.Objects), absDestination)
+	} else {
+		fmt.Fprintf(stdout, "backup: ok; %d objects; output %s\n", len(manifest.Objects), absDestination)
+		fmt.Fprintln(stderr, "warning: plaintext backup; database records and object bytes are not confidential")
+	}
+	writeBackupDurabilityWarning(stderr)
+	return nil
+}
+
+func pathContains(root, candidate string) bool {
+	if root == "" || candidate == "" {
+		return false
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	absRoot, err = filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return false
+	}
+	absCandidate, err := filepath.Abs(candidate)
+	if err != nil {
+		return false
+	}
+	resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(absCandidate))
+	if err != nil {
+		return false
+	}
+	absCandidate = filepath.Join(resolvedParent, filepath.Base(absCandidate))
+	rel, err := filepath.Rel(filepath.Clean(absRoot), filepath.Clean(absCandidate))
+	if err != nil {
+		return false
+	}
+	return rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func runSecrets(parent context.Context, args []string, stdout, stderr io.Writer) (err error) {
+	if len(args) == 0 || args[0] != "rotate" {
+		return errors.New("secrets: expected subcommand rotate")
+	}
+	configPath, err := commandFlags("secrets rotate", args[1:], stderr)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
+	defer cancel()
+	cfg, err := config.LoadFile(configPath)
+	if err != nil {
+		return err
+	}
+	defer func() { err = databaseCommandError("secrets rotate", cfg.Database.Driver, err) }()
+	if cfg.Database.Driver == config.DatabasePostgres && cfg.Database.MaxOpenConns < 2 {
+		return errors.New("secrets rotate: PostgreSQL requires database.max_open_conns of at least 2")
+	}
+	db, err := core.OpenDatabase(ctx, cfg.Database, false)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	if err := db.WithInstallationLock(ctx, func() error {
+		if err := db.CheckMigrations(ctx); err != nil {
+			return err
+		}
+		return secrets.RotateMasterKey(ctx, db.Repositories(), cfg.Security.KeyFile, nil, secrets.DefaultRotationBatchSize)
+	}); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "secrets rotate: ok; old key retained for recovery")
+	return nil
 }
 
 func commandFlags(name string, args []string, stderr io.Writer) (string, error) {
@@ -142,11 +487,16 @@ func runInit(parent context.Context, args []string, stdout, stderr io.Writer) (e
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, lock.Close()) }()
+	if lock != nil {
+		defer func() { err = errors.Join(err, lock.Close()) }()
+	}
 	if createConfig {
 		if err := config.WriteDefaultFile(configPath); err != nil {
 			return err
 		}
+	}
+	if _, err := secrets.EnsureKeyring(cfg.Security.KeyFile, nil); err != nil {
+		return fmt.Errorf("initialize secret keyring: %w", err)
 	}
 
 	db, err := core.OpenDatabase(ctx, cfg.Database, false)
@@ -195,6 +545,9 @@ func runInit(parent context.Context, args []string, stdout, stderr io.Writer) (e
 }
 
 func runMigrate(parent context.Context, args []string, stdout, stderr io.Writer) (err error) {
+	if len(args) > 0 && args[0] == "plan" {
+		return runMigratePlan(parent, args[1:], stdout, stderr)
+	}
 	configPath, err := commandFlags("migrate", args, stderr)
 	if err != nil {
 		return err
@@ -220,6 +573,58 @@ func runMigrate(parent context.Context, args []string, stdout, stderr io.Writer)
 		return err
 	}
 	fmt.Fprintf(stdout, "migrate: ok (database=%s)\n", cfg.Database.Driver)
+	return nil
+}
+
+func runMigratePlan(parent context.Context, args []string, stdout, stderr io.Writer) (err error) {
+	configPath, err := commandFlags("migrate plan", args, stderr)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(parent, operationTimeout)
+	defer cancel()
+	cfg, err := config.LoadFile(configPath)
+	if err != nil {
+		return err
+	}
+	defer func() { err = databaseCommandError("migrate plan", cfg.Database.Driver, err) }()
+	if cfg.Database.Driver == config.DatabaseSQLite {
+		info, statErr := os.Stat(cfg.Database.Path)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				fmt.Fprintln(stdout, "migrate plan: pending (database does not exist)")
+				return nil
+			}
+			return fmt.Errorf("inspect database: %w", statErr)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("inspect database: %q is not a regular file", cfg.Database.Path)
+		}
+	}
+	lock, err := core.LockSQLiteDatabase(cfg.Database)
+	if err != nil {
+		return err
+	}
+	if lock != nil {
+		defer func() { err = errors.Join(err, lock.Close()) }()
+	}
+	db, err := core.OpenDatabase(ctx, cfg.Database, true)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	pending, err := db.PlanMigrations(ctx)
+	if err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		fmt.Fprintf(stdout, "migrate plan: up to date (database=%s)\n", cfg.Database.Driver)
+		return nil
+	}
+	fmt.Fprintf(stdout, "migrate plan: %d pending (database=%s)\n", len(pending), cfg.Database.Driver)
+	for _, name := range pending {
+		fmt.Fprintf(stdout, "  %s\n", name)
+	}
 	return nil
 }
 

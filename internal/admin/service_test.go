@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/k18labs/nucleus/internal/testauth"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -521,7 +522,7 @@ func loginOperator(t *testing.T, db *sql.DB, id string) (*auth.Service, auth.Aut
 	}
 	email := id + "@example.test"
 	execSQL(t, db, "INSERT INTO operators(id, normalized_email, password_hash, status, created_at) VALUES (?, ?, ?, 'active', 'now')", id, email, hash)
-	session, err := service.AuthenticateOperator(t.Context(), email, password)
+	session, err := testauth.AuthenticateOperator(t.Context(), service, email, password)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -564,8 +565,8 @@ func addUserMembership(t *testing.T, db *sql.DB, projectID, userID string) {
 func assertProjectSeed(t *testing.T, db *sql.DB, projectID string, owner identity.Principal) {
 	t.Helper()
 	wantRoles := map[string][]string{
-		"owner":            {"audit.read", "bucket.create", "bucket.read", "collection.create", "collection.read", "membership.manage", "object.create", "object.delete", "object.read", "policy.manage", "record.delete", "record.read", "record.write", "user.manage"},
-		"administrator":    {"audit.read", "bucket.create", "bucket.read", "collection.read", "membership.manage", "object.create", "object.delete", "object.read", "policy.manage", "user.manage"},
+		"owner":            {"audit.read", "bucket.create", "bucket.read", "collection.create", "collection.read", "function.manage", "membership.manage", "object.create", "object.delete", "object.read", "policy.manage", "record.delete", "record.read", "record.write", "secret.manage", "user.manage"},
+		"administrator":    {"audit.read", "bucket.create", "bucket.read", "collection.read", "function.manage", "membership.manage", "object.create", "object.delete", "object.read", "policy.manage", "secret.manage", "user.manage"},
 		"developer":        {"bucket.read", "collection.read"},
 		"auditor":          {"audit.read"},
 		"application user": {"object.create", "object.delete", "object.read", "record.delete", "record.read", "record.write"},

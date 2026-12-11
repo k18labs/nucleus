@@ -173,11 +173,54 @@ func TestStorageAuditFailureAndRetry(t *testing.T) {
 		t.Fatal("deleted without audit")
 	}
 	exec(t, f.db, "DROP TRIGGER reject")
-	if _, r, e := f.svc.GetObject(ctx, f.owner, f.bucket.ID, o.ID); !errors.Is(e, storage.ErrUnavailable) || r != nil {
-		t.Fatal("missing blob", e)
+	_, r, e := f.svc.GetObject(ctx, f.owner, f.bucket.ID, o.ID)
+	if e != nil || r == nil {
+		t.Fatalf("object bytes lost after delete audit failure: reader=%v err=%v", r, e)
 	}
+	if body, readErr := io.ReadAll(r); readErr != nil || string(body) != "data" {
+		_ = r.Close()
+		t.Fatalf("object data after delete audit failure = %q, %v", body, readErr)
+	}
+	_ = r.Close()
 	if e := f.svc.DeleteObject(ctx, f.owner, f.bucket.ID, o.ID); e != nil {
 		t.Fatal(e)
+	}
+	if _, r, e := f.svc.GetObject(ctx, f.owner, f.bucket.ID, o.ID); !errors.Is(e, storage.ErrNotFound) || r != nil {
+		t.Fatalf("successfully deleted object remains visible: reader=%v err=%v", r, e)
+	}
+}
+
+func TestStorageDeleteSurfacesBlobRemovalFailureAfterMetadataCommit(t *testing.T) {
+	f := newFixture(t)
+	o := f.put(t)
+	failing := &failOnceRemoveStore{BlobStore: f.blobs, fail: true}
+	svc := f.service(t, failing)
+	if err := svc.DeleteObject(t.Context(), f.owner, f.bucket.ID, o.ID); err == nil {
+		t.Fatal("delete hid post-commit blob removal failure")
+	}
+	if _, reader, err := svc.GetObject(t.Context(), f.owner, f.bucket.ID, o.ID); !errors.Is(err, storage.ErrNotFound) || reader != nil {
+		t.Fatalf("metadata remained visible after committed delete: reader=%v err=%v", reader, err)
+	}
+	key := storage.BlobKey{ProjectID: f.owner.ProjectID(), ID: o.BlobID}
+	reader, err := f.blobs.Open(t.Context(), key)
+	if err != nil {
+		t.Fatalf("test expected residual bytes following injected removal error: %v", err)
+	}
+	_ = reader.Close()
+	recovery, err := identity.NewStorageRecoveryScope(f.owner.ProjectID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RecoverProjectObjectDeletions(t.Context(), recovery); err != nil {
+		t.Fatalf("retry pending removal: %v", err)
+	}
+	if _, err := f.blobs.Open(t.Context(), key); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("retry retained deleted object bytes: %v", err)
+	}
+	repo := storage.NewSQLiteRepository(dbx.New(f.db, dbx.SQLite), f.limits)
+	pending, err := repo.ListDeleteRecovery(t.Context(), recovery, "", storage.MaxListLimit)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("recovery journal after successful retry = %v, %v", pending, err)
 	}
 }
 

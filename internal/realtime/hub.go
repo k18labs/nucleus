@@ -25,7 +25,7 @@ type Config struct {
 }
 
 func DefaultConfig() Config {
-	return Config{256, 8, 64, 16 << 10, 100, 250 * time.Millisecond, 7 * 24 * time.Hour, time.Minute, 5 * time.Second}
+	return Config{256, 8, 64, 16 << 10, 100, 50 * time.Millisecond, 7 * 24 * time.Hour, time.Minute, 5 * time.Second}
 }
 func ConfigFrom(c appconfig.RealtimeConfig) Config {
 	return Config{MaxConnections: c.MaxConnections, MaxSubscriptionsPerConnection: c.MaxSubscriptionsPerConnection, QueueEvents: c.QueueEvents, MaxFrameBytes: c.MaxFrameBytes, ReplayPageSize: c.ReplayPageSize, PollInterval: c.PollInterval, Retention: c.Retention, TicketCleanupInterval: c.TicketCleanupInterval, IdentityCheckInterval: c.IdentityCheckInterval}
@@ -57,6 +57,9 @@ type Stats struct {
 type authHub interface {
 	ValidateAccess(context.Context, string) (auth.AuthenticatedPrincipal, error)
 	ResolveProjectScope(context.Context, auth.AuthenticatedPrincipal, string) (identity.ProjectScope, error)
+}
+type accessScopeAuth interface {
+	ValidateAccessAndResolveProjectScope(context.Context, string, string) (auth.AuthenticatedPrincipal, identity.ProjectScope, error)
 }
 type Hub struct {
 	mu            sync.Mutex
@@ -117,6 +120,8 @@ type subscription struct {
 	sentOrder      []string
 }
 
+const maxFanoutWorkers = 4
+
 func NewHub(a authHub, db *database.Service, events outbox.Repository, projectRepo projects.Repository, tickets *Tickets, cfg Config, logger *slog.Logger) (*Hub, error) {
 	if a == nil || db == nil || events == nil || projectRepo == nil || tickets == nil || !cfg.valid() {
 		return nil, fmt.Errorf("create realtime hub: invalid dependency or configuration")
@@ -146,22 +151,25 @@ func (h *Hub) Open(ctx context.Context, id ConnectionIdentity) (*Connection, err
 	return c, nil
 }
 func (h *Hub) currentScope(ctx context.Context, id ConnectionIdentity) (identity.ProjectScope, error) {
-	p, err := h.auth.ValidateAccess(ctx, id.accessToken)
+	var p auth.AuthenticatedPrincipal
+	var s identity.ProjectScope
+	var err error
+	if combined, ok := h.auth.(accessScopeAuth); ok {
+		p, s, err = combined.ValidateAccessAndResolveProjectScope(ctx, id.accessToken, id.scope.ProjectID())
+	} else {
+		p, err = h.auth.ValidateAccess(ctx, id.accessToken)
+		if err == nil {
+			s, err = h.auth.ResolveProjectScope(ctx, p, id.scope.ProjectID())
+		}
+	}
 	if err != nil {
-		if errors.Is(err, auth.ErrInvalidCredentials) {
+		if errors.Is(err, auth.ErrInvalidCredentials) || errors.Is(err, auth.ErrProjectAccessDenied) {
 			return identity.ProjectScope{}, ErrInvalidTicket
 		}
 		return identity.ProjectScope{}, fmt.Errorf("revalidate realtime access: %w", err)
 	}
 	if p.SessionID() != id.principal.SessionID() || p.Principal() != id.principal.Principal() {
 		return identity.ProjectScope{}, ErrInvalidTicket
-	}
-	s, err := h.auth.ResolveProjectScope(ctx, p, id.scope.ProjectID())
-	if err != nil {
-		if errors.Is(err, auth.ErrInvalidCredentials) || errors.Is(err, auth.ErrProjectAccessDenied) {
-			return identity.ProjectScope{}, ErrInvalidTicket
-		}
-		return identity.ProjectScope{}, fmt.Errorf("revalidate realtime project membership: %w", err)
 	}
 	if !s.Valid() || s.ProjectID() != id.scope.ProjectID() || s.Principal() != id.scope.Principal() {
 		return identity.ProjectScope{}, ErrInvalidTicket
@@ -658,6 +666,8 @@ func (h *Hub) poll(ctx context.Context) error {
 			events []outbox.Event
 		}
 		pages := make(map[*subscription]replayPage, len(targets))
+		pagesByCursor := make(map[int64]replayPage)
+		pageErrorsByCursor := make(map[int64]error)
 		for _, t := range targets {
 			c, s := t.conn, t.sub
 			c.mu.Lock()
@@ -666,12 +676,22 @@ func (h *Hub) poll(ctx context.Context) error {
 			if !live {
 				continue
 			}
-			floor, events, pageErr := h.events.ReadReplayPage(ctx, serviceScope, after, h.cfg.ReplayPageSize)
-			if pageErr != nil {
+			if _, cached := pageErrorsByCursor[after]; cached {
 				blockedReplay[s] = true
 				continue
 			}
-			pages[s] = replayPage{floor: floor, after: after, events: events}
+			page, cached := pagesByCursor[after]
+			if !cached {
+				floor, events, pageErr := h.events.ReadReplayPage(ctx, serviceScope, after, h.cfg.ReplayPageSize)
+				if pageErr != nil {
+					pageErrorsByCursor[after] = pageErr
+					blockedReplay[s] = true
+					continue
+				}
+				page = replayPage{floor: floor, after: after, events: events}
+				pagesByCursor[after] = page
+			}
+			pages[s] = page
 		}
 		hasGap := false
 		for _, t := range targets {
@@ -759,22 +779,51 @@ func (h *Hub) poll(ctx context.Context) error {
 			}
 		}
 		sort.SliceStable(items, func(i, j int) bool { return items[i].event.Sequence < items[j].event.Sequence })
-		blocked := make(map[*subscription]bool)
+		groups := make(map[*Connection][]replayItem)
 		for _, item := range items {
-			if blocked[item.target.sub] || blockedReplay[item.target.sub] {
-				continue
-			}
-			lag := time.Since(item.event.CreatedAt)
-			if lag < 0 {
-				lag = 0
-			}
-			if lag > latestLag {
-				latestLag = lag
-			}
-			if h.dispatchSubscriptionEvent(ctx, item.target.conn, item.target.sub, item.event) {
-				blocked[item.target.sub] = true
+			if !blockedReplay[item.target.sub] {
+				groups[item.target.conn] = append(groups[item.target.conn], item)
 			}
 		}
+		groupQueue := make(chan []replayItem)
+		var dispatchers sync.WaitGroup
+		var lagMu sync.Mutex
+		workers := min(maxFanoutWorkers, len(groups))
+		for i := 0; i < workers; i++ {
+			dispatchers.Add(1)
+			go func() {
+				defer dispatchers.Done()
+				for group := range groupQueue {
+					blocked := make(map[*subscription]bool)
+					groupLag := time.Duration(0)
+					for _, item := range group {
+						if blocked[item.target.sub] {
+							continue
+						}
+						lag := time.Since(item.event.CreatedAt)
+						if lag < 0 {
+							lag = 0
+						}
+						if lag > groupLag {
+							groupLag = lag
+						}
+						if h.dispatchSubscriptionEvent(ctx, item.target.conn, item.target.sub, item.event) {
+							blocked[item.target.sub] = true
+						}
+					}
+					lagMu.Lock()
+					if groupLag > latestLag {
+						latestLag = groupLag
+					}
+					lagMu.Unlock()
+				}
+			}()
+		}
+		for _, group := range groups {
+			groupQueue <- group
+		}
+		close(groupQueue)
+		dispatchers.Wait()
 	}
 	h.mu.Lock()
 	h.pollLag = latestLag
@@ -848,19 +897,30 @@ func (h *Hub) dispatchSubscriptionEvent(ctx context.Context, c *Connection, s *s
 				return false
 			}
 		} else {
-			allowed, err := h.authorizeOutboxEvent(ctx, scope, ev, s.filter)
+			var allowed bool
+			var err error
+			if ev.Type == outbox.EventRecordDeleted {
+				allowed, err = h.authorizeOutboxEvent(ctx, scope, ev, s.filter)
+			} else {
+				allowed, err = h.db.AuthorizeRealtimeRecordEvent(ctx, scope, ev.CollectionID, ev.ResourceID, string(ev.Type), s.filter)
+			}
 			if errors.Is(err, database.ErrDenied) {
 				h.stopSubscription(c, s, ev)
 				return false
 			} else if err != nil && !errors.Is(err, database.ErrNotFound) {
 				return true
 			} else if err == nil && allowed {
-				if resyncErr := h.db.AuthorizeCollectionResync(ctx, scope, s.collection); resyncErr != nil {
-					if errors.Is(resyncErr, database.ErrDenied) || errors.Is(resyncErr, database.ErrNotFound) {
-						h.stopSubscription(c, s, outbox.Event{})
-						return false
+				if ev.Type == outbox.EventRecordDeleted {
+					resyncErr := h.db.AuthorizeCollectionResync(ctx, scope, s.collection)
+					if resyncErr == nil {
+						// Continue with the authorized invalidation event.
+					} else {
+						if errors.Is(resyncErr, database.ErrDenied) || errors.Is(resyncErr, database.ErrNotFound) {
+							h.stopSubscription(c, s, outbox.Event{})
+							return false
+						}
+						return true
 					}
-					return true
 				}
 				m := Message{Type: string(ev.Type), SubscriptionID: s.id, EventID: ev.EventID, Sequence: ev.Sequence, CollectionID: ev.CollectionID, ResourceID: ev.ResourceID, Version: ev.Version}
 				queued, current, regressed := h.enqueueOrderedEvent(c, s, m, ev)

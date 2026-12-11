@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"net/url"
 	"strings"
 	"sync"
@@ -96,8 +97,8 @@ func TestMigrateConcurrentStartupAndRestart(t *testing.T) {
 	if err := reopened.QueryRowContext(ctx, "SELECT count(*), min(applied_at) FROM schema_migrations").Scan(&count, &appliedAt); err != nil {
 		t.Fatal(err)
 	}
-	if count != 4 || !appliedAt.Equal(originalTime) {
-		t.Fatalf("migration replay changed catalog: count = %d, timestamp unchanged = %v", count, appliedAt.Equal(originalTime))
+	if count != 12 || !appliedAt.Equal(originalTime) {
+		t.Fatalf("migration replay changed catalog: count = %d, want 12, timestamp unchanged = %v", count, appliedAt.Equal(originalTime))
 	}
 }
 
@@ -245,6 +246,95 @@ func TestBaselineAppliesProjectScopeAndAppendOnlyAudit(t *testing.T) {
 	}
 }
 
+func TestProjectDeleteRequiresSupportedLifecycle(t *testing.T) {
+	db := testdb.OpenPostgres(t)
+	ctx := t.Context()
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	const projectID = "00000000-0000-4000-8000-000000000011"
+	const collectionID = "00000000-0000-4000-8000-000000000012"
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at)
+		VALUES ($1,'guard-test','Guard test','active',now())`, projectID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO collections(project_id,id,name,schema_json,schema_version,created_at)
+		VALUES ($1,$2,'items','{}',1,now())`, projectID, collectionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO records(project_id,collection_id,id,data_json,version,created_at,updated_at)
+		VALUES ($1,$2,$3,'{}',1,now(),now())`, projectID, collectionID, "00000000-0000-4000-8000-000000000013"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := db.ExecContext(ctx, "DELETE FROM projects WHERE id=$1", projectID)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55000" || !strings.Contains(pgErr.Message, "project deletion requires the supported lifecycle") {
+		t.Fatalf("project deletion error = %v; want lifecycle trigger rejection", err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM records WHERE project_id=$1", projectID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("records after rejected project deletion = %d, %v; want one", count, err)
+	}
+}
+
+func TestProjectDeleteGuardUpgradesCurrentSchemaWithoutChangingEarlierChecksums(t *testing.T) {
+	db := testdb.OpenPostgres(t)
+	ctx := t.Context()
+	all, err := loadMigrations(migrationFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) < 3 || all[len(all)-1].version != 31 || all[len(all)-2].version != 30 || all[len(all)-3].version != 29 {
+		t.Fatalf("latest migration versions do not end in 29, 30, 31: %#v", all[len(all)-3:])
+	}
+	entries, err := fs.Glob(migrationFiles, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := fstest.MapFS{}
+	for _, name := range entries {
+		if name == "migrations/0030_restrict_project_delete.sql" || name == "migrations/0031_storage_delete_recovery.sql" {
+			continue
+		}
+		contents, err := fs.ReadFile(migrationFiles, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy[name] = &fstest.MapFile{Data: contents}
+	}
+	if err := migrate(ctx, db, legacy); err != nil {
+		t.Fatal(err)
+	}
+	const projectID = "00000000-0000-4000-8000-000000000021"
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,slug,name,status,created_at)
+		VALUES($1,'guard-upgrade','Guard upgrade','active',now())`, projectID); err != nil {
+		t.Fatal(err)
+	}
+	var checksum29 []byte
+	if err := db.QueryRowContext(ctx, "SELECT checksum FROM schema_migrations WHERE version=29").Scan(&checksum29); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var checksum29After []byte
+	if err := db.QueryRowContext(ctx, "SELECT checksum FROM schema_migrations WHERE version=29").Scan(&checksum29After); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(checksum29, checksum29After) {
+		t.Fatal("later migrations changed migration 0029 checksum")
+	}
+	_, err = db.ExecContext(ctx, "DELETE FROM projects WHERE id=$1", projectID)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55000" {
+		t.Fatalf("upgraded project deletion error=%v; want lifecycle trigger rejection", err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM projects WHERE id=$1", projectID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("upgraded project row count=%d, %v; want one", count, err)
+	}
+}
+
 func TestBaselineMembershipAndBootstrapConstraints(t *testing.T) {
 	db := testdb.OpenPostgres(t)
 	ctx := t.Context()
@@ -357,5 +447,34 @@ func TestCheckMigrationsUsesOnlyCurrentSchemaCatalog(t *testing.T) {
 	}
 	if err := CheckMigrations(ctx, other); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPlanMigrationsReadOnlyAndChecksums(t *testing.T) {
+	ctx := t.Context()
+	db := testdb.OpenPostgres(t)
+	pending, err := PlanMigrations(ctx, db)
+	if err != nil || len(pending) == 0 || pending[0] != "0020_baseline.sql" {
+		t.Fatalf("plan empty database pending=%v err=%v", pending, err)
+	}
+	var exists bool
+	if err := db.QueryRowContext(ctx, "SELECT to_regclass('schema_migrations') IS NOT NULL").Scan(&exists); err != nil || exists {
+		t.Fatalf("plan created migration catalog: exists=%v err=%v", exists, err)
+	}
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version=(SELECT max(version) FROM schema_migrations)"); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = PlanMigrations(ctx, db)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("plan one pending migration=%v err=%v", pending, err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE schema_migrations SET checksum=decode(repeat('ff',32),'hex') WHERE version=20"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PlanMigrations(ctx, db); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("plan accepted modified checksum: %v", err)
 	}
 }

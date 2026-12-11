@@ -17,6 +17,7 @@ import (
 	"github.com/k18labs/nucleus/internal/core"
 	"github.com/k18labs/nucleus/internal/persistence/postgres"
 	"github.com/k18labs/nucleus/internal/persistence/testdb"
+	"github.com/k18labs/nucleus/internal/secrets"
 )
 
 func TestConfiguredDatabaseMigrateAndDoctor(t *testing.T) {
@@ -63,6 +64,9 @@ func TestConfiguredDatabaseMigrateAndDoctor(t *testing.T) {
 			if engine == "postgres" {
 				cfg, err := config.LoadFile(path)
 				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := secrets.EnsureKeyring(cfg.Security.KeyFile, nil); err != nil {
 					t.Fatal(err)
 				}
 				cfg.Server.Listen, cfg.Server.GRPCListen = "127.0.0.1:0", "127.0.0.1:0"

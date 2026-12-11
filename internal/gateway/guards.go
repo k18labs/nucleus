@@ -29,6 +29,7 @@ type PageQuery struct {
 type position struct {
 	Query     PageQuery `json:"query"`
 	CreatedAt time.Time `json:"created_at"`
+	SortKey   string    `json:"sort_key,omitempty"`
 	ID        string    `json:"id"`
 	Expires   time.Time `json:"expires"`
 }
@@ -83,22 +84,36 @@ func (c *Cursors) seal(raw []byte) (string, error) {
 }
 
 func (c *Cursors) Decode(token string, q PageQuery, now time.Time) (time.Time, string, error) {
+	at, _, id, err := c.DecodePosition(token, q, now)
+	return at, id, err
+}
+
+func (c *Cursors) EncodeKey(q PageQuery, sortKey, id string, now time.Time) (string, error) {
+	raw, err := json.Marshal(position{Query: q, SortKey: sortKey, ID: id, Expires: now.UTC().Add(15 * time.Minute)})
+	if err != nil {
+		return "", err
+	}
+	return c.seal(raw)
+}
+
+func (c *Cursors) DecodePosition(token string, q PageQuery, now time.Time) (time.Time, string, string, error) {
 	raw, err := c.open(token)
 	if err != nil {
-		return time.Time{}, "", err
+		return time.Time{}, "", "", err
 	}
 	invalid := errors.New("invalid cursor")
 	var p position
-	if json.Unmarshal(raw, &p) != nil || p.Query != q || !p.Expires.After(now) || p.CreatedAt.IsZero() || p.ID == "" {
-		return time.Time{}, "", invalid
+	if json.Unmarshal(raw, &p) != nil || p.Query != q || !p.Expires.After(now) || (p.CreatedAt.IsZero() && p.SortKey == "") || p.ID == "" {
+		return time.Time{}, "", "", invalid
 	}
-	return p.CreatedAt, p.ID, nil
+	return p.CreatedAt, p.SortKey, p.ID, nil
 }
 
 // CredentialLimiter maintains independent login and refresh budgets shared
 // across transports. Each window bounds both attempts per peer and tracked peers.
 type CredentialLimiter struct {
 	Login   attemptBudget
+	Factor  attemptBudget
 	Refresh attemptBudget
 }
 
@@ -110,7 +125,7 @@ type attemptBudget struct {
 }
 
 func NewCredentialLimiter(now func() time.Time) *CredentialLimiter {
-	return &CredentialLimiter{Login: attemptBudget{now: now}, Refresh: attemptBudget{now: now}}
+	return &CredentialLimiter{Login: attemptBudget{now: now}, Factor: attemptBudget{now: now}, Refresh: attemptBudget{now: now}}
 }
 
 func (l *attemptBudget) Allow(peer string) bool {

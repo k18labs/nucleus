@@ -11,6 +11,19 @@ const tokens = new MemoryTokenProvider();
 const node = createNodeClient({ origin, projectId: "alpha", tokens });
 await node.login(email, password);
 assert.equal((await node.me()).principal_id, "reader");
+const secret = await node.createSecret("sdk.live", "secret value must not be returned");
+assert.equal(secret.name, "sdk.live");
+assert.equal("value" in secret, false);
+assert.equal("ciphertext" in secret, false);
+const secretPage = await node.listSecrets({ limit: 10 });
+assert.ok(secretPage.items.some((item) => item.id === secret.id));
+assert.equal("value" in secretPage.items[0], false);
+const rotatedSecret = await node.createSecretVersion(
+  secret.id,
+  "rotated value must not be returned",
+);
+assert.equal(rotatedSecret.active_version.toString(), "2");
+assert.equal("value" in rotatedSecret, false);
 assert.deepEqual(
   (await node.listProjects()).items.map((p) => p.id),
   ["alpha"],
@@ -54,6 +67,8 @@ try {
     async ({ email, password, id, recordId }) => {
       const { createBrowserClient } = await import("/sdk-test/dist/browser.js");
       const client = createBrowserClient({ projectId: "alpha" });
+      if ("listSecrets" in client || "createSecret" in client)
+        throw new Error("Browser client must not expose secret management.");
       if (await client.restore())
         throw new Error("Expected signed-out browser");
       await client.login(email, password);

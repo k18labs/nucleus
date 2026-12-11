@@ -67,6 +67,374 @@ func (x *ProjectRequest) GetProjectId() string {
 	return ""
 }
 
+type SecretMetadata struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	ProjectId     string                 `protobuf:"bytes,2,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	ActiveVersion int64                  `protobuf:"varint,4,opt,name=active_version,json=activeVersion,proto3" json:"active_version,omitempty"`
+	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SecretMetadata) Reset() {
+	*x = SecretMetadata{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SecretMetadata) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SecretMetadata) ProtoMessage() {}
+
+func (x *SecretMetadata) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SecretMetadata.ProtoReflect.Descriptor instead.
+func (*SecretMetadata) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *SecretMetadata) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *SecretMetadata) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *SecretMetadata) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *SecretMetadata) GetActiveVersion() int64 {
+	if x != nil {
+		return x.ActiveVersion
+	}
+	return 0
+}
+
+func (x *SecretMetadata) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *SecretMetadata) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return nil
+}
+
+type ListSecretMetadataRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Limit         *int64                 `protobuf:"varint,2,opt,name=limit,proto3,oneof" json:"limit,omitempty"`
+	Cursor        string                 `protobuf:"bytes,3,opt,name=cursor,proto3" json:"cursor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListSecretMetadataRequest) Reset() {
+	*x = ListSecretMetadataRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListSecretMetadataRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListSecretMetadataRequest) ProtoMessage() {}
+
+func (x *ListSecretMetadataRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListSecretMetadataRequest.ProtoReflect.Descriptor instead.
+func (*ListSecretMetadataRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *ListSecretMetadataRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *ListSecretMetadataRequest) GetLimit() int64 {
+	if x != nil && x.Limit != nil {
+		return *x.Limit
+	}
+	return 0
+}
+
+func (x *ListSecretMetadataRequest) GetCursor() string {
+	if x != nil {
+		return x.Cursor
+	}
+	return ""
+}
+
+type ListSecretMetadataResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Items         []*SecretMetadata      `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	NextCursor    string                 `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListSecretMetadataResponse) Reset() {
+	*x = ListSecretMetadataResponse{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListSecretMetadataResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListSecretMetadataResponse) ProtoMessage() {}
+
+func (x *ListSecretMetadataResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListSecretMetadataResponse.ProtoReflect.Descriptor instead.
+func (*ListSecretMetadataResponse) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *ListSecretMetadataResponse) GetItems() []*SecretMetadata {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+func (x *ListSecretMetadataResponse) GetNextCursor() string {
+	if x != nil {
+		return x.NextCursor
+	}
+	return ""
+}
+
+type CreateSecretRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Value         []byte                 `protobuf:"bytes,3,opt,name=value,proto3" json:"value,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreateSecretRequest) Reset() {
+	*x = CreateSecretRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateSecretRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateSecretRequest) ProtoMessage() {}
+
+func (x *CreateSecretRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateSecretRequest.ProtoReflect.Descriptor instead.
+func (*CreateSecretRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *CreateSecretRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *CreateSecretRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *CreateSecretRequest) GetValue() []byte {
+	if x != nil {
+		return x.Value
+	}
+	return nil
+}
+
+type RotateSecretRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	SecretId      string                 `protobuf:"bytes,2,opt,name=secret_id,json=secretId,proto3" json:"secret_id,omitempty"`
+	Value         []byte                 `protobuf:"bytes,3,opt,name=value,proto3" json:"value,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RotateSecretRequest) Reset() {
+	*x = RotateSecretRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RotateSecretRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RotateSecretRequest) ProtoMessage() {}
+
+func (x *RotateSecretRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RotateSecretRequest.ProtoReflect.Descriptor instead.
+func (*RotateSecretRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *RotateSecretRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *RotateSecretRequest) GetSecretId() string {
+	if x != nil {
+		return x.SecretId
+	}
+	return ""
+}
+
+func (x *RotateSecretRequest) GetValue() []byte {
+	if x != nil {
+		return x.Value
+	}
+	return nil
+}
+
+type RevokeSecretRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	SecretId      string                 `protobuf:"bytes,2,opt,name=secret_id,json=secretId,proto3" json:"secret_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeSecretRequest) Reset() {
+	*x = RevokeSecretRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeSecretRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeSecretRequest) ProtoMessage() {}
+
+func (x *RevokeSecretRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeSecretRequest.ProtoReflect.Descriptor instead.
+func (*RevokeSecretRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *RevokeSecretRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *RevokeSecretRequest) GetSecretId() string {
+	if x != nil {
+		return x.SecretId
+	}
+	return ""
+}
+
 type Credentials struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	AccessToken      string                 `protobuf:"bytes,1,opt,name=access_token,json=accessToken,proto3" json:"access_token,omitempty"`
@@ -74,13 +442,20 @@ type Credentials struct {
 	AccessExpiresAt  *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=access_expires_at,json=accessExpiresAt,proto3" json:"access_expires_at,omitempty"`
 	RefreshExpiresAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=refresh_expires_at,json=refreshExpiresAt,proto3" json:"refresh_expires_at,omitempty"`
 	TokenType        string                 `protobuf:"bytes,5,opt,name=token_type,json=tokenType,proto3" json:"token_type,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// When true, fields 1-5 are empty and login_challenge is restricted to MFA.
+	MfaRequired             bool                   `protobuf:"varint,6,opt,name=mfa_required,json=mfaRequired,proto3" json:"mfa_required,omitempty"`
+	MfaEnrollmentRequired   bool                   `protobuf:"varint,7,opt,name=mfa_enrollment_required,json=mfaEnrollmentRequired,proto3" json:"mfa_enrollment_required,omitempty"`
+	LoginChallenge          string                 `protobuf:"bytes,8,opt,name=login_challenge,json=loginChallenge,proto3" json:"login_challenge,omitempty"`
+	LoginChallengeExpiresAt *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=login_challenge_expires_at,json=loginChallengeExpiresAt,proto3" json:"login_challenge_expires_at,omitempty"`
+	// Populated only in the one-time initial enrollment response.
+	RecoveryCodes []string `protobuf:"bytes,10,rep,name=recovery_codes,json=recoveryCodes,proto3" json:"recovery_codes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Credentials) Reset() {
 	*x = Credentials{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[1]
+	mi := &file_nucleus_v1_database_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -92,7 +467,7 @@ func (x *Credentials) String() string {
 func (*Credentials) ProtoMessage() {}
 
 func (x *Credentials) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[1]
+	mi := &file_nucleus_v1_database_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -105,7 +480,7 @@ func (x *Credentials) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Credentials.ProtoReflect.Descriptor instead.
 func (*Credentials) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{1}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Credentials) GetAccessToken() string {
@@ -143,6 +518,329 @@ func (x *Credentials) GetTokenType() string {
 	return ""
 }
 
+func (x *Credentials) GetMfaRequired() bool {
+	if x != nil {
+		return x.MfaRequired
+	}
+	return false
+}
+
+func (x *Credentials) GetMfaEnrollmentRequired() bool {
+	if x != nil {
+		return x.MfaEnrollmentRequired
+	}
+	return false
+}
+
+func (x *Credentials) GetLoginChallenge() string {
+	if x != nil {
+		return x.LoginChallenge
+	}
+	return ""
+}
+
+func (x *Credentials) GetLoginChallengeExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.LoginChallengeExpiresAt
+	}
+	return nil
+}
+
+func (x *Credentials) GetRecoveryCodes() []string {
+	if x != nil {
+		return x.RecoveryCodes
+	}
+	return nil
+}
+
+type OperatorLoginCompletion struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	ChallengeToken string                 `protobuf:"bytes,1,opt,name=challenge_token,json=challengeToken,proto3" json:"challenge_token,omitempty"`
+	Code           string                 `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *OperatorLoginCompletion) Reset() {
+	*x = OperatorLoginCompletion{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OperatorLoginCompletion) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OperatorLoginCompletion) ProtoMessage() {}
+
+func (x *OperatorLoginCompletion) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OperatorLoginCompletion.ProtoReflect.Descriptor instead.
+func (*OperatorLoginCompletion) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *OperatorLoginCompletion) GetChallengeToken() string {
+	if x != nil {
+		return x.ChallengeToken
+	}
+	return ""
+}
+
+func (x *OperatorLoginCompletion) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+type OperatorChallenge struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	ChallengeToken string                 `protobuf:"bytes,1,opt,name=challenge_token,json=challengeToken,proto3" json:"challenge_token,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *OperatorChallenge) Reset() {
+	*x = OperatorChallenge{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OperatorChallenge) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OperatorChallenge) ProtoMessage() {}
+
+func (x *OperatorChallenge) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OperatorChallenge.ProtoReflect.Descriptor instead.
+func (*OperatorChallenge) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *OperatorChallenge) GetChallengeToken() string {
+	if x != nil {
+		return x.ChallengeToken
+	}
+	return ""
+}
+
+type OperatorEnrollmentConfirmation struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	ChallengeToken string                 `protobuf:"bytes,1,opt,name=challenge_token,json=challengeToken,proto3" json:"challenge_token,omitempty"`
+	Code           string                 `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *OperatorEnrollmentConfirmation) Reset() {
+	*x = OperatorEnrollmentConfirmation{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OperatorEnrollmentConfirmation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OperatorEnrollmentConfirmation) ProtoMessage() {}
+
+func (x *OperatorEnrollmentConfirmation) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OperatorEnrollmentConfirmation.ProtoReflect.Descriptor instead.
+func (*OperatorEnrollmentConfirmation) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *OperatorEnrollmentConfirmation) GetChallengeToken() string {
+	if x != nil {
+		return x.ChallengeToken
+	}
+	return ""
+}
+
+func (x *OperatorEnrollmentConfirmation) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+type OperatorProvisioning struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	ProvisioningUri string                 `protobuf:"bytes,1,opt,name=provisioning_uri,json=provisioningUri,proto3" json:"provisioning_uri,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *OperatorProvisioning) Reset() {
+	*x = OperatorProvisioning{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OperatorProvisioning) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OperatorProvisioning) ProtoMessage() {}
+
+func (x *OperatorProvisioning) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OperatorProvisioning.ProtoReflect.Descriptor instead.
+func (*OperatorProvisioning) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *OperatorProvisioning) GetProvisioningUri() string {
+	if x != nil {
+		return x.ProvisioningUri
+	}
+	return ""
+}
+
+type OperatorRecoveryCodes struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Codes         []string               `protobuf:"bytes,1,rep,name=codes,proto3" json:"codes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OperatorRecoveryCodes) Reset() {
+	*x = OperatorRecoveryCodes{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OperatorRecoveryCodes) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OperatorRecoveryCodes) ProtoMessage() {}
+
+func (x *OperatorRecoveryCodes) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OperatorRecoveryCodes.ProtoReflect.Descriptor instead.
+func (*OperatorRecoveryCodes) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *OperatorRecoveryCodes) GetCodes() []string {
+	if x != nil {
+		return x.Codes
+	}
+	return nil
+}
+
+type OperatorStepUpRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Password      string                 `protobuf:"bytes,1,opt,name=password,proto3" json:"password,omitempty"`
+	Code          string                 `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OperatorStepUpRequest) Reset() {
+	*x = OperatorStepUpRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OperatorStepUpRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OperatorStepUpRequest) ProtoMessage() {}
+
+func (x *OperatorStepUpRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OperatorStepUpRequest.ProtoReflect.Descriptor instead.
+func (*OperatorStepUpRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *OperatorStepUpRequest) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+func (x *OperatorStepUpRequest) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
 type Identity struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	PrincipalId   string                 `protobuf:"bytes,1,opt,name=principal_id,json=principalId,proto3" json:"principal_id,omitempty"`
@@ -155,7 +853,7 @@ type Identity struct {
 
 func (x *Identity) Reset() {
 	*x = Identity{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[2]
+	mi := &file_nucleus_v1_database_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -167,7 +865,7 @@ func (x *Identity) String() string {
 func (*Identity) ProtoMessage() {}
 
 func (x *Identity) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[2]
+	mi := &file_nucleus_v1_database_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -180,7 +878,7 @@ func (x *Identity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Identity.ProtoReflect.Descriptor instead.
 func (*Identity) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{2}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Identity) GetPrincipalId() string {
@@ -227,7 +925,7 @@ type Collection struct {
 
 func (x *Collection) Reset() {
 	*x = Collection{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[3]
+	mi := &file_nucleus_v1_database_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -239,7 +937,7 @@ func (x *Collection) String() string {
 func (*Collection) ProtoMessage() {}
 
 func (x *Collection) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[3]
+	mi := &file_nucleus_v1_database_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -252,7 +950,7 @@ func (x *Collection) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Collection.ProtoReflect.Descriptor instead.
 func (*Collection) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{3}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *Collection) GetId() string {
@@ -312,7 +1010,7 @@ type Record struct {
 
 func (x *Record) Reset() {
 	*x = Record{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[4]
+	mi := &file_nucleus_v1_database_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -324,7 +1022,7 @@ func (x *Record) String() string {
 func (*Record) ProtoMessage() {}
 
 func (x *Record) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[4]
+	mi := &file_nucleus_v1_database_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -337,7 +1035,7 @@ func (x *Record) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Record.ProtoReflect.Descriptor instead.
 func (*Record) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{4}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *Record) GetId() string {
@@ -400,7 +1098,7 @@ type CreateCollectionRequest struct {
 
 func (x *CreateCollectionRequest) Reset() {
 	*x = CreateCollectionRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[5]
+	mi := &file_nucleus_v1_database_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -412,7 +1110,7 @@ func (x *CreateCollectionRequest) String() string {
 func (*CreateCollectionRequest) ProtoMessage() {}
 
 func (x *CreateCollectionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[5]
+	mi := &file_nucleus_v1_database_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -425,7 +1123,7 @@ func (x *CreateCollectionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateCollectionRequest.ProtoReflect.Descriptor instead.
 func (*CreateCollectionRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{5}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *CreateCollectionRequest) GetProjectId() string {
@@ -460,7 +1158,7 @@ type ListCollectionsRequest struct {
 
 func (x *ListCollectionsRequest) Reset() {
 	*x = ListCollectionsRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[6]
+	mi := &file_nucleus_v1_database_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -472,7 +1170,7 @@ func (x *ListCollectionsRequest) String() string {
 func (*ListCollectionsRequest) ProtoMessage() {}
 
 func (x *ListCollectionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[6]
+	mi := &file_nucleus_v1_database_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -485,7 +1183,7 @@ func (x *ListCollectionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCollectionsRequest.ProtoReflect.Descriptor instead.
 func (*ListCollectionsRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{6}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ListCollectionsRequest) GetProjectId() string {
@@ -519,7 +1217,7 @@ type ListCollectionsResponse struct {
 
 func (x *ListCollectionsResponse) Reset() {
 	*x = ListCollectionsResponse{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[7]
+	mi := &file_nucleus_v1_database_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -531,7 +1229,7 @@ func (x *ListCollectionsResponse) String() string {
 func (*ListCollectionsResponse) ProtoMessage() {}
 
 func (x *ListCollectionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[7]
+	mi := &file_nucleus_v1_database_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -544,7 +1242,7 @@ func (x *ListCollectionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCollectionsResponse.ProtoReflect.Descriptor instead.
 func (*ListCollectionsResponse) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{7}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ListCollectionsResponse) GetItems() []*Collection {
@@ -575,7 +1273,7 @@ type ListRecordsRequest struct {
 
 func (x *ListRecordsRequest) Reset() {
 	*x = ListRecordsRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[8]
+	mi := &file_nucleus_v1_database_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -587,7 +1285,7 @@ func (x *ListRecordsRequest) String() string {
 func (*ListRecordsRequest) ProtoMessage() {}
 
 func (x *ListRecordsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[8]
+	mi := &file_nucleus_v1_database_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -600,7 +1298,7 @@ func (x *ListRecordsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRecordsRequest.ProtoReflect.Descriptor instead.
 func (*ListRecordsRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{8}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ListRecordsRequest) GetProjectId() string {
@@ -648,7 +1346,7 @@ type ListRecordsResponse struct {
 
 func (x *ListRecordsResponse) Reset() {
 	*x = ListRecordsResponse{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[9]
+	mi := &file_nucleus_v1_database_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -660,7 +1358,7 @@ func (x *ListRecordsResponse) String() string {
 func (*ListRecordsResponse) ProtoMessage() {}
 
 func (x *ListRecordsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[9]
+	mi := &file_nucleus_v1_database_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -673,7 +1371,7 @@ func (x *ListRecordsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRecordsResponse.ProtoReflect.Descriptor instead.
 func (*ListRecordsResponse) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{9}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ListRecordsResponse) GetItems() []*Record {
@@ -701,7 +1399,7 @@ type GetRecordRequest struct {
 
 func (x *GetRecordRequest) Reset() {
 	*x = GetRecordRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[10]
+	mi := &file_nucleus_v1_database_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -713,7 +1411,7 @@ func (x *GetRecordRequest) String() string {
 func (*GetRecordRequest) ProtoMessage() {}
 
 func (x *GetRecordRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[10]
+	mi := &file_nucleus_v1_database_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -726,7 +1424,7 @@ func (x *GetRecordRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRecordRequest.ProtoReflect.Descriptor instead.
 func (*GetRecordRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{10}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *GetRecordRequest) GetProjectId() string {
@@ -761,7 +1459,7 @@ type CreateRecordRequest struct {
 
 func (x *CreateRecordRequest) Reset() {
 	*x = CreateRecordRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[11]
+	mi := &file_nucleus_v1_database_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -773,7 +1471,7 @@ func (x *CreateRecordRequest) String() string {
 func (*CreateRecordRequest) ProtoMessage() {}
 
 func (x *CreateRecordRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[11]
+	mi := &file_nucleus_v1_database_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -786,7 +1484,7 @@ func (x *CreateRecordRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateRecordRequest.ProtoReflect.Descriptor instead.
 func (*CreateRecordRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{11}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *CreateRecordRequest) GetProjectId() string {
@@ -824,7 +1522,7 @@ type UpdateRecordRequest struct {
 
 func (x *UpdateRecordRequest) Reset() {
 	*x = UpdateRecordRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[12]
+	mi := &file_nucleus_v1_database_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -836,7 +1534,7 @@ func (x *UpdateRecordRequest) String() string {
 func (*UpdateRecordRequest) ProtoMessage() {}
 
 func (x *UpdateRecordRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[12]
+	mi := &file_nucleus_v1_database_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -849,7 +1547,7 @@ func (x *UpdateRecordRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateRecordRequest.ProtoReflect.Descriptor instead.
 func (*UpdateRecordRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{12}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *UpdateRecordRequest) GetProjectId() string {
@@ -900,7 +1598,7 @@ type DeleteRecordRequest struct {
 
 func (x *DeleteRecordRequest) Reset() {
 	*x = DeleteRecordRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[13]
+	mi := &file_nucleus_v1_database_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -912,7 +1610,7 @@ func (x *DeleteRecordRequest) String() string {
 func (*DeleteRecordRequest) ProtoMessage() {}
 
 func (x *DeleteRecordRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[13]
+	mi := &file_nucleus_v1_database_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -925,7 +1623,7 @@ func (x *DeleteRecordRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteRecordRequest.ProtoReflect.Descriptor instead.
 func (*DeleteRecordRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{13}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *DeleteRecordRequest) GetProjectId() string {
@@ -970,7 +1668,7 @@ type Bucket struct {
 
 func (x *Bucket) Reset() {
 	*x = Bucket{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[14]
+	mi := &file_nucleus_v1_database_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -982,7 +1680,7 @@ func (x *Bucket) String() string {
 func (*Bucket) ProtoMessage() {}
 
 func (x *Bucket) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[14]
+	mi := &file_nucleus_v1_database_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -995,7 +1693,7 @@ func (x *Bucket) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Bucket.ProtoReflect.Descriptor instead.
 func (*Bucket) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{14}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *Bucket) GetId() string {
@@ -1056,7 +1754,7 @@ type Object struct {
 
 func (x *Object) Reset() {
 	*x = Object{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[15]
+	mi := &file_nucleus_v1_database_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1068,7 +1766,7 @@ func (x *Object) String() string {
 func (*Object) ProtoMessage() {}
 
 func (x *Object) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[15]
+	mi := &file_nucleus_v1_database_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1081,7 +1779,7 @@ func (x *Object) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Object.ProtoReflect.Descriptor instead.
 func (*Object) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{15}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *Object) GetId() string {
@@ -1151,7 +1849,7 @@ type ListBucketsRequest struct {
 
 func (x *ListBucketsRequest) Reset() {
 	*x = ListBucketsRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[16]
+	mi := &file_nucleus_v1_database_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1163,7 +1861,7 @@ func (x *ListBucketsRequest) String() string {
 func (*ListBucketsRequest) ProtoMessage() {}
 
 func (x *ListBucketsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[16]
+	mi := &file_nucleus_v1_database_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1176,7 +1874,7 @@ func (x *ListBucketsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListBucketsRequest.ProtoReflect.Descriptor instead.
 func (*ListBucketsRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{16}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ListBucketsRequest) GetProjectId() string {
@@ -1210,7 +1908,7 @@ type ListBucketsResponse struct {
 
 func (x *ListBucketsResponse) Reset() {
 	*x = ListBucketsResponse{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[17]
+	mi := &file_nucleus_v1_database_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1222,7 +1920,7 @@ func (x *ListBucketsResponse) String() string {
 func (*ListBucketsResponse) ProtoMessage() {}
 
 func (x *ListBucketsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[17]
+	mi := &file_nucleus_v1_database_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1235,7 +1933,7 @@ func (x *ListBucketsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListBucketsResponse.ProtoReflect.Descriptor instead.
 func (*ListBucketsResponse) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{17}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *ListBucketsResponse) GetItems() []*Bucket {
@@ -1262,7 +1960,7 @@ type CreateBucketRequest struct {
 
 func (x *CreateBucketRequest) Reset() {
 	*x = CreateBucketRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[18]
+	mi := &file_nucleus_v1_database_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1274,7 +1972,7 @@ func (x *CreateBucketRequest) String() string {
 func (*CreateBucketRequest) ProtoMessage() {}
 
 func (x *CreateBucketRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[18]
+	mi := &file_nucleus_v1_database_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1287,7 +1985,7 @@ func (x *CreateBucketRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateBucketRequest.ProtoReflect.Descriptor instead.
 func (*CreateBucketRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{18}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *CreateBucketRequest) GetProjectId() string {
@@ -1315,7 +2013,7 @@ type CreateUploadRequest struct {
 
 func (x *CreateUploadRequest) Reset() {
 	*x = CreateUploadRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[19]
+	mi := &file_nucleus_v1_database_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1327,7 +2025,7 @@ func (x *CreateUploadRequest) String() string {
 func (*CreateUploadRequest) ProtoMessage() {}
 
 func (x *CreateUploadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[19]
+	mi := &file_nucleus_v1_database_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1340,7 +2038,7 @@ func (x *CreateUploadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateUploadRequest.ProtoReflect.Descriptor instead.
 func (*CreateUploadRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{19}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *CreateUploadRequest) GetProjectId() string {
@@ -1364,6 +2062,570 @@ func (x *CreateUploadRequest) GetExpectedSize() int64 {
 	return 0
 }
 
+type Function struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Id               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	ProjectId        string                 `protobuf:"bytes,2,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Name             string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	ActiveRevisionId string                 `protobuf:"bytes,4,opt,name=active_revision_id,json=activeRevisionId,proto3" json:"active_revision_id,omitempty"`
+	CreatedAt        *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt        *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *Function) Reset() {
+	*x = Function{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Function) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Function) ProtoMessage() {}
+
+func (x *Function) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Function.ProtoReflect.Descriptor instead.
+func (*Function) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *Function) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *Function) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *Function) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *Function) GetActiveRevisionId() string {
+	if x != nil {
+		return x.ActiveRevisionId
+	}
+	return ""
+}
+
+func (x *Function) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *Function) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return nil
+}
+
+type FunctionRevision struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Id             string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	FunctionId     string                 `protobuf:"bytes,2,opt,name=function_id,json=functionId,proto3" json:"function_id,omitempty"`
+	Version        int64                  `protobuf:"varint,3,opt,name=version,proto3" json:"version,omitempty"`
+	ArtifactDigest string                 `protobuf:"bytes,4,opt,name=artifact_digest,json=artifactDigest,proto3" json:"artifact_digest,omitempty"`
+	ManifestJson   []byte                 `protobuf:"bytes,5,opt,name=manifest_json,json=manifestJson,proto3" json:"manifest_json,omitempty"`
+	CreatedAt      *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *FunctionRevision) Reset() {
+	*x = FunctionRevision{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FunctionRevision) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FunctionRevision) ProtoMessage() {}
+
+func (x *FunctionRevision) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FunctionRevision.ProtoReflect.Descriptor instead.
+func (*FunctionRevision) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *FunctionRevision) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *FunctionRevision) GetFunctionId() string {
+	if x != nil {
+		return x.FunctionId
+	}
+	return ""
+}
+
+func (x *FunctionRevision) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *FunctionRevision) GetArtifactDigest() string {
+	if x != nil {
+		return x.ArtifactDigest
+	}
+	return ""
+}
+
+func (x *FunctionRevision) GetManifestJson() []byte {
+	if x != nil {
+		return x.ManifestJson
+	}
+	return nil
+}
+
+func (x *FunctionRevision) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+type ListFunctionsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Limit         int32                  `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListFunctionsRequest) Reset() {
+	*x = ListFunctionsRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListFunctionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListFunctionsRequest) ProtoMessage() {}
+
+func (x *ListFunctionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListFunctionsRequest.ProtoReflect.Descriptor instead.
+func (*ListFunctionsRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *ListFunctionsRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *ListFunctionsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type ListFunctionsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Items         []*Function            `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListFunctionsResponse) Reset() {
+	*x = ListFunctionsResponse{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListFunctionsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListFunctionsResponse) ProtoMessage() {}
+
+func (x *ListFunctionsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListFunctionsResponse.ProtoReflect.Descriptor instead.
+func (*ListFunctionsResponse) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *ListFunctionsResponse) GetItems() []*Function {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+type CreateFunctionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Artifact      []byte                 `protobuf:"bytes,3,opt,name=artifact,proto3" json:"artifact,omitempty"`
+	ManifestJson  []byte                 `protobuf:"bytes,4,opt,name=manifest_json,json=manifestJson,proto3" json:"manifest_json,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreateFunctionRequest) Reset() {
+	*x = CreateFunctionRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateFunctionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateFunctionRequest) ProtoMessage() {}
+
+func (x *CreateFunctionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateFunctionRequest.ProtoReflect.Descriptor instead.
+func (*CreateFunctionRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *CreateFunctionRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *CreateFunctionRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *CreateFunctionRequest) GetArtifact() []byte {
+	if x != nil {
+		return x.Artifact
+	}
+	return nil
+}
+
+func (x *CreateFunctionRequest) GetManifestJson() []byte {
+	if x != nil {
+		return x.ManifestJson
+	}
+	return nil
+}
+
+type ListRevisionsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	FunctionId    string                 `protobuf:"bytes,2,opt,name=function_id,json=functionId,proto3" json:"function_id,omitempty"`
+	Limit         int32                  `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListRevisionsRequest) Reset() {
+	*x = ListRevisionsRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListRevisionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListRevisionsRequest) ProtoMessage() {}
+
+func (x *ListRevisionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListRevisionsRequest.ProtoReflect.Descriptor instead.
+func (*ListRevisionsRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *ListRevisionsRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *ListRevisionsRequest) GetFunctionId() string {
+	if x != nil {
+		return x.FunctionId
+	}
+	return ""
+}
+
+func (x *ListRevisionsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type ListRevisionsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Items         []*FunctionRevision    `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListRevisionsResponse) Reset() {
+	*x = ListRevisionsResponse{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListRevisionsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListRevisionsResponse) ProtoMessage() {}
+
+func (x *ListRevisionsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListRevisionsResponse.ProtoReflect.Descriptor instead.
+func (*ListRevisionsResponse) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *ListRevisionsResponse) GetItems() []*FunctionRevision {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+type AddFunctionRevisionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	FunctionId    string                 `protobuf:"bytes,2,opt,name=function_id,json=functionId,proto3" json:"function_id,omitempty"`
+	Artifact      []byte                 `protobuf:"bytes,3,opt,name=artifact,proto3" json:"artifact,omitempty"`
+	ManifestJson  []byte                 `protobuf:"bytes,4,opt,name=manifest_json,json=manifestJson,proto3" json:"manifest_json,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddFunctionRevisionRequest) Reset() {
+	*x = AddFunctionRevisionRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddFunctionRevisionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddFunctionRevisionRequest) ProtoMessage() {}
+
+func (x *AddFunctionRevisionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddFunctionRevisionRequest.ProtoReflect.Descriptor instead.
+func (*AddFunctionRevisionRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *AddFunctionRevisionRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *AddFunctionRevisionRequest) GetFunctionId() string {
+	if x != nil {
+		return x.FunctionId
+	}
+	return ""
+}
+
+func (x *AddFunctionRevisionRequest) GetArtifact() []byte {
+	if x != nil {
+		return x.Artifact
+	}
+	return nil
+}
+
+func (x *AddFunctionRevisionRequest) GetManifestJson() []byte {
+	if x != nil {
+		return x.ManifestJson
+	}
+	return nil
+}
+
+type SetActiveRevisionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	FunctionId    string                 `protobuf:"bytes,2,opt,name=function_id,json=functionId,proto3" json:"function_id,omitempty"`
+	RevisionId    string                 `protobuf:"bytes,3,opt,name=revision_id,json=revisionId,proto3" json:"revision_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetActiveRevisionRequest) Reset() {
+	*x = SetActiveRevisionRequest{}
+	mi := &file_nucleus_v1_database_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetActiveRevisionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetActiveRevisionRequest) ProtoMessage() {}
+
+func (x *SetActiveRevisionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nucleus_v1_database_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetActiveRevisionRequest.ProtoReflect.Descriptor instead.
+func (*SetActiveRevisionRequest) Descriptor() ([]byte, []int) {
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *SetActiveRevisionRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *SetActiveRevisionRequest) GetFunctionId() string {
+	if x != nil {
+		return x.FunctionId
+	}
+	return ""
+}
+
+func (x *SetActiveRevisionRequest) GetRevisionId() string {
+	if x != nil {
+		return x.RevisionId
+	}
+	return ""
+}
+
 type UploadReservation struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -1376,7 +2638,7 @@ type UploadReservation struct {
 
 func (x *UploadReservation) Reset() {
 	*x = UploadReservation{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[20]
+	mi := &file_nucleus_v1_database_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1388,7 +2650,7 @@ func (x *UploadReservation) String() string {
 func (*UploadReservation) ProtoMessage() {}
 
 func (x *UploadReservation) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[20]
+	mi := &file_nucleus_v1_database_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1401,7 +2663,7 @@ func (x *UploadReservation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadReservation.ProtoReflect.Descriptor instead.
 func (*UploadReservation) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{20}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *UploadReservation) GetId() string {
@@ -1445,7 +2707,7 @@ type CompleteUploadStart struct {
 
 func (x *CompleteUploadStart) Reset() {
 	*x = CompleteUploadStart{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[21]
+	mi := &file_nucleus_v1_database_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1457,7 +2719,7 @@ func (x *CompleteUploadStart) String() string {
 func (*CompleteUploadStart) ProtoMessage() {}
 
 func (x *CompleteUploadStart) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[21]
+	mi := &file_nucleus_v1_database_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1470,7 +2732,7 @@ func (x *CompleteUploadStart) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteUploadStart.ProtoReflect.Descriptor instead.
 func (*CompleteUploadStart) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{21}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *CompleteUploadStart) GetProjectId() string {
@@ -1517,7 +2779,7 @@ type CompleteUploadChunk struct {
 
 func (x *CompleteUploadChunk) Reset() {
 	*x = CompleteUploadChunk{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[22]
+	mi := &file_nucleus_v1_database_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1529,7 +2791,7 @@ func (x *CompleteUploadChunk) String() string {
 func (*CompleteUploadChunk) ProtoMessage() {}
 
 func (x *CompleteUploadChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[22]
+	mi := &file_nucleus_v1_database_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1542,7 +2804,7 @@ func (x *CompleteUploadChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteUploadChunk.ProtoReflect.Descriptor instead.
 func (*CompleteUploadChunk) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{22}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *CompleteUploadChunk) GetData() []byte {
@@ -1565,7 +2827,7 @@ type CompleteUploadFrame struct {
 
 func (x *CompleteUploadFrame) Reset() {
 	*x = CompleteUploadFrame{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[23]
+	mi := &file_nucleus_v1_database_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1577,7 +2839,7 @@ func (x *CompleteUploadFrame) String() string {
 func (*CompleteUploadFrame) ProtoMessage() {}
 
 func (x *CompleteUploadFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[23]
+	mi := &file_nucleus_v1_database_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1590,7 +2852,7 @@ func (x *CompleteUploadFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteUploadFrame.ProtoReflect.Descriptor instead.
 func (*CompleteUploadFrame) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{23}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *CompleteUploadFrame) GetFrame() isCompleteUploadFrame_Frame {
@@ -1646,7 +2908,7 @@ type ListObjectsRequest struct {
 
 func (x *ListObjectsRequest) Reset() {
 	*x = ListObjectsRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[24]
+	mi := &file_nucleus_v1_database_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1658,7 +2920,7 @@ func (x *ListObjectsRequest) String() string {
 func (*ListObjectsRequest) ProtoMessage() {}
 
 func (x *ListObjectsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[24]
+	mi := &file_nucleus_v1_database_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1671,7 +2933,7 @@ func (x *ListObjectsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListObjectsRequest.ProtoReflect.Descriptor instead.
 func (*ListObjectsRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{24}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *ListObjectsRequest) GetProjectId() string {
@@ -1712,7 +2974,7 @@ type ListObjectsResponse struct {
 
 func (x *ListObjectsResponse) Reset() {
 	*x = ListObjectsResponse{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[25]
+	mi := &file_nucleus_v1_database_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1724,7 +2986,7 @@ func (x *ListObjectsResponse) String() string {
 func (*ListObjectsResponse) ProtoMessage() {}
 
 func (x *ListObjectsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[25]
+	mi := &file_nucleus_v1_database_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1737,7 +2999,7 @@ func (x *ListObjectsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListObjectsResponse.ProtoReflect.Descriptor instead.
 func (*ListObjectsResponse) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{25}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ListObjectsResponse) GetItems() []*Object {
@@ -1765,7 +3027,7 @@ type GetObjectRequest struct {
 
 func (x *GetObjectRequest) Reset() {
 	*x = GetObjectRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[26]
+	mi := &file_nucleus_v1_database_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1777,7 +3039,7 @@ func (x *GetObjectRequest) String() string {
 func (*GetObjectRequest) ProtoMessage() {}
 
 func (x *GetObjectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[26]
+	mi := &file_nucleus_v1_database_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1790,7 +3052,7 @@ func (x *GetObjectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetObjectRequest.ProtoReflect.Descriptor instead.
 func (*GetObjectRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{26}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *GetObjectRequest) GetProjectId() string {
@@ -1823,7 +3085,7 @@ type GetObjectMetadata struct {
 
 func (x *GetObjectMetadata) Reset() {
 	*x = GetObjectMetadata{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[27]
+	mi := &file_nucleus_v1_database_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1835,7 +3097,7 @@ func (x *GetObjectMetadata) String() string {
 func (*GetObjectMetadata) ProtoMessage() {}
 
 func (x *GetObjectMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[27]
+	mi := &file_nucleus_v1_database_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1848,7 +3110,7 @@ func (x *GetObjectMetadata) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetObjectMetadata.ProtoReflect.Descriptor instead.
 func (*GetObjectMetadata) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{27}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *GetObjectMetadata) GetObject() *Object {
@@ -1867,7 +3129,7 @@ type GetObjectChunk struct {
 
 func (x *GetObjectChunk) Reset() {
 	*x = GetObjectChunk{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[28]
+	mi := &file_nucleus_v1_database_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1879,7 +3141,7 @@ func (x *GetObjectChunk) String() string {
 func (*GetObjectChunk) ProtoMessage() {}
 
 func (x *GetObjectChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[28]
+	mi := &file_nucleus_v1_database_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1892,7 +3154,7 @@ func (x *GetObjectChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetObjectChunk.ProtoReflect.Descriptor instead.
 func (*GetObjectChunk) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{28}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *GetObjectChunk) GetData() []byte {
@@ -1915,7 +3177,7 @@ type GetObjectFrame struct {
 
 func (x *GetObjectFrame) Reset() {
 	*x = GetObjectFrame{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[29]
+	mi := &file_nucleus_v1_database_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1927,7 +3189,7 @@ func (x *GetObjectFrame) String() string {
 func (*GetObjectFrame) ProtoMessage() {}
 
 func (x *GetObjectFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[29]
+	mi := &file_nucleus_v1_database_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1940,7 +3202,7 @@ func (x *GetObjectFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetObjectFrame.ProtoReflect.Descriptor instead.
 func (*GetObjectFrame) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{29}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *GetObjectFrame) GetFrame() isGetObjectFrame_Frame {
@@ -1995,7 +3257,7 @@ type DeleteObjectRequest struct {
 
 func (x *DeleteObjectRequest) Reset() {
 	*x = DeleteObjectRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[30]
+	mi := &file_nucleus_v1_database_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2007,7 +3269,7 @@ func (x *DeleteObjectRequest) String() string {
 func (*DeleteObjectRequest) ProtoMessage() {}
 
 func (x *DeleteObjectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[30]
+	mi := &file_nucleus_v1_database_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2020,7 +3282,7 @@ func (x *DeleteObjectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteObjectRequest.ProtoReflect.Descriptor instead.
 func (*DeleteObjectRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{30}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *DeleteObjectRequest) GetProjectId() string {
@@ -2053,7 +3315,7 @@ type DownloadURL struct {
 
 func (x *DownloadURL) Reset() {
 	*x = DownloadURL{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[31]
+	mi := &file_nucleus_v1_database_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2065,7 +3327,7 @@ func (x *DownloadURL) String() string {
 func (*DownloadURL) ProtoMessage() {}
 
 func (x *DownloadURL) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[31]
+	mi := &file_nucleus_v1_database_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2078,7 +3340,7 @@ func (x *DownloadURL) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DownloadURL.ProtoReflect.Descriptor instead.
 func (*DownloadURL) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{31}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *DownloadURL) GetUrl() string {
@@ -2098,7 +3360,7 @@ type BucketPolicyRequest struct {
 
 func (x *BucketPolicyRequest) Reset() {
 	*x = BucketPolicyRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[32]
+	mi := &file_nucleus_v1_database_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2110,7 +3372,7 @@ func (x *BucketPolicyRequest) String() string {
 func (*BucketPolicyRequest) ProtoMessage() {}
 
 func (x *BucketPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[32]
+	mi := &file_nucleus_v1_database_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2123,7 +3385,7 @@ func (x *BucketPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BucketPolicyRequest.ProtoReflect.Descriptor instead.
 func (*BucketPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{32}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *BucketPolicyRequest) GetProjectId() string {
@@ -2151,7 +3413,7 @@ type BucketPolicyRule struct {
 
 func (x *BucketPolicyRule) Reset() {
 	*x = BucketPolicyRule{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[33]
+	mi := &file_nucleus_v1_database_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2163,7 +3425,7 @@ func (x *BucketPolicyRule) String() string {
 func (*BucketPolicyRule) ProtoMessage() {}
 
 func (x *BucketPolicyRule) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[33]
+	mi := &file_nucleus_v1_database_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2176,7 +3438,7 @@ func (x *BucketPolicyRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BucketPolicyRule.ProtoReflect.Descriptor instead.
 func (*BucketPolicyRule) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{33}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *BucketPolicyRule) GetAction() string {
@@ -2212,7 +3474,7 @@ type ReplaceBucketPoliciesRequest struct {
 
 func (x *ReplaceBucketPoliciesRequest) Reset() {
 	*x = ReplaceBucketPoliciesRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[34]
+	mi := &file_nucleus_v1_database_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2224,7 +3486,7 @@ func (x *ReplaceBucketPoliciesRequest) String() string {
 func (*ReplaceBucketPoliciesRequest) ProtoMessage() {}
 
 func (x *ReplaceBucketPoliciesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[34]
+	mi := &file_nucleus_v1_database_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2237,7 +3499,7 @@ func (x *ReplaceBucketPoliciesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplaceBucketPoliciesRequest.ProtoReflect.Descriptor instead.
 func (*ReplaceBucketPoliciesRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{34}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *ReplaceBucketPoliciesRequest) GetProjectId() string {
@@ -2278,7 +3540,7 @@ type BucketPolicySet struct {
 
 func (x *BucketPolicySet) Reset() {
 	*x = BucketPolicySet{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[35]
+	mi := &file_nucleus_v1_database_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2290,7 +3552,7 @@ func (x *BucketPolicySet) String() string {
 func (*BucketPolicySet) ProtoMessage() {}
 
 func (x *BucketPolicySet) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[35]
+	mi := &file_nucleus_v1_database_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2303,7 +3565,7 @@ func (x *BucketPolicySet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BucketPolicySet.ProtoReflect.Descriptor instead.
 func (*BucketPolicySet) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{35}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *BucketPolicySet) GetVersion() int64 {
@@ -2331,7 +3593,7 @@ type PlatformIdentity struct {
 
 func (x *PlatformIdentity) Reset() {
 	*x = PlatformIdentity{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[36]
+	mi := &file_nucleus_v1_database_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2343,7 +3605,7 @@ func (x *PlatformIdentity) String() string {
 func (*PlatformIdentity) ProtoMessage() {}
 
 func (x *PlatformIdentity) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[36]
+	mi := &file_nucleus_v1_database_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2356,7 +3618,7 @@ func (x *PlatformIdentity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlatformIdentity.ProtoReflect.Descriptor instead.
 func (*PlatformIdentity) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{36}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *PlatformIdentity) GetPrincipalId() string {
@@ -2390,7 +3652,7 @@ type PageRequest struct {
 
 func (x *PageRequest) Reset() {
 	*x = PageRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[37]
+	mi := &file_nucleus_v1_database_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2402,7 +3664,7 @@ func (x *PageRequest) String() string {
 func (*PageRequest) ProtoMessage() {}
 
 func (x *PageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[37]
+	mi := &file_nucleus_v1_database_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2415,7 +3677,7 @@ func (x *PageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PageRequest.ProtoReflect.Descriptor instead.
 func (*PageRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{37}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *PageRequest) GetLimit() int64 {
@@ -2443,7 +3705,7 @@ type ProjectPageRequest struct {
 
 func (x *ProjectPageRequest) Reset() {
 	*x = ProjectPageRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[38]
+	mi := &file_nucleus_v1_database_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2455,7 +3717,7 @@ func (x *ProjectPageRequest) String() string {
 func (*ProjectPageRequest) ProtoMessage() {}
 
 func (x *ProjectPageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[38]
+	mi := &file_nucleus_v1_database_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2468,7 +3730,7 @@ func (x *ProjectPageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProjectPageRequest.ProtoReflect.Descriptor instead.
 func (*ProjectPageRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{38}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *ProjectPageRequest) GetProjectId() string {
@@ -2502,7 +3764,7 @@ type CreateProjectRequest struct {
 
 func (x *CreateProjectRequest) Reset() {
 	*x = CreateProjectRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[39]
+	mi := &file_nucleus_v1_database_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2514,7 +3776,7 @@ func (x *CreateProjectRequest) String() string {
 func (*CreateProjectRequest) ProtoMessage() {}
 
 func (x *CreateProjectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[39]
+	mi := &file_nucleus_v1_database_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2527,7 +3789,7 @@ func (x *CreateProjectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateProjectRequest.ProtoReflect.Descriptor instead.
 func (*CreateProjectRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{39}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *CreateProjectRequest) GetName() string {
@@ -2557,7 +3819,7 @@ type Project struct {
 
 func (x *Project) Reset() {
 	*x = Project{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[40]
+	mi := &file_nucleus_v1_database_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2569,7 +3831,7 @@ func (x *Project) String() string {
 func (*Project) ProtoMessage() {}
 
 func (x *Project) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[40]
+	mi := &file_nucleus_v1_database_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2582,7 +3844,7 @@ func (x *Project) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Project.ProtoReflect.Descriptor instead.
 func (*Project) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{40}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *Project) GetId() string {
@@ -2630,7 +3892,7 @@ type ProjectPage struct {
 
 func (x *ProjectPage) Reset() {
 	*x = ProjectPage{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[41]
+	mi := &file_nucleus_v1_database_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2642,7 +3904,7 @@ func (x *ProjectPage) String() string {
 func (*ProjectPage) ProtoMessage() {}
 
 func (x *ProjectPage) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[41]
+	mi := &file_nucleus_v1_database_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2655,7 +3917,7 @@ func (x *ProjectPage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProjectPage.ProtoReflect.Descriptor instead.
 func (*ProjectPage) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{41}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *ProjectPage) GetItems() []*Project {
@@ -2685,7 +3947,7 @@ type ProjectUser struct {
 
 func (x *ProjectUser) Reset() {
 	*x = ProjectUser{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[42]
+	mi := &file_nucleus_v1_database_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2697,7 +3959,7 @@ func (x *ProjectUser) String() string {
 func (*ProjectUser) ProtoMessage() {}
 
 func (x *ProjectUser) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[42]
+	mi := &file_nucleus_v1_database_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2710,7 +3972,7 @@ func (x *ProjectUser) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProjectUser.ProtoReflect.Descriptor instead.
 func (*ProjectUser) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{42}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *ProjectUser) GetId() string {
@@ -2758,7 +4020,7 @@ type UserPage struct {
 
 func (x *UserPage) Reset() {
 	*x = UserPage{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[43]
+	mi := &file_nucleus_v1_database_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2770,7 +4032,7 @@ func (x *UserPage) String() string {
 func (*UserPage) ProtoMessage() {}
 
 func (x *UserPage) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[43]
+	mi := &file_nucleus_v1_database_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2783,7 +4045,7 @@ func (x *UserPage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserPage.ProtoReflect.Descriptor instead.
 func (*UserPage) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{43}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *UserPage) GetItems() []*ProjectUser {
@@ -2810,7 +4072,7 @@ type InviteRequest struct {
 
 func (x *InviteRequest) Reset() {
 	*x = InviteRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[44]
+	mi := &file_nucleus_v1_database_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2822,7 +4084,7 @@ func (x *InviteRequest) String() string {
 func (*InviteRequest) ProtoMessage() {}
 
 func (x *InviteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[44]
+	mi := &file_nucleus_v1_database_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2835,7 +4097,7 @@ func (x *InviteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InviteRequest.ProtoReflect.Descriptor instead.
 func (*InviteRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{44}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *InviteRequest) GetProjectId() string {
@@ -2863,7 +4125,7 @@ type Invitation struct {
 
 func (x *Invitation) Reset() {
 	*x = Invitation{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[45]
+	mi := &file_nucleus_v1_database_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2875,7 +4137,7 @@ func (x *Invitation) String() string {
 func (*Invitation) ProtoMessage() {}
 
 func (x *Invitation) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[45]
+	mi := &file_nucleus_v1_database_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2888,7 +4150,7 @@ func (x *Invitation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Invitation.ProtoReflect.Descriptor instead.
 func (*Invitation) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{45}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *Invitation) GetUserId() string {
@@ -2922,7 +4184,7 @@ type UserRequest struct {
 
 func (x *UserRequest) Reset() {
 	*x = UserRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[46]
+	mi := &file_nucleus_v1_database_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2934,7 +4196,7 @@ func (x *UserRequest) String() string {
 func (*UserRequest) ProtoMessage() {}
 
 func (x *UserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[46]
+	mi := &file_nucleus_v1_database_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2947,7 +4209,7 @@ func (x *UserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserRequest.ProtoReflect.Descriptor instead.
 func (*UserRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{46}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *UserRequest) GetProjectId() string {
@@ -2976,7 +4238,7 @@ type Membership struct {
 
 func (x *Membership) Reset() {
 	*x = Membership{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[47]
+	mi := &file_nucleus_v1_database_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2988,7 +4250,7 @@ func (x *Membership) String() string {
 func (*Membership) ProtoMessage() {}
 
 func (x *Membership) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[47]
+	mi := &file_nucleus_v1_database_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3001,7 +4263,7 @@ func (x *Membership) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Membership.ProtoReflect.Descriptor instead.
 func (*Membership) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{47}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *Membership) GetPrincipalType() string {
@@ -3042,7 +4304,7 @@ type MembershipPage struct {
 
 func (x *MembershipPage) Reset() {
 	*x = MembershipPage{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[48]
+	mi := &file_nucleus_v1_database_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3054,7 +4316,7 @@ func (x *MembershipPage) String() string {
 func (*MembershipPage) ProtoMessage() {}
 
 func (x *MembershipPage) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[48]
+	mi := &file_nucleus_v1_database_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3067,7 +4329,7 @@ func (x *MembershipPage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MembershipPage.ProtoReflect.Descriptor instead.
 func (*MembershipPage) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{48}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *MembershipPage) GetItems() []*Membership {
@@ -3096,7 +4358,7 @@ type RoleRequest struct {
 
 func (x *RoleRequest) Reset() {
 	*x = RoleRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[49]
+	mi := &file_nucleus_v1_database_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3108,7 +4370,7 @@ func (x *RoleRequest) String() string {
 func (*RoleRequest) ProtoMessage() {}
 
 func (x *RoleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[49]
+	mi := &file_nucleus_v1_database_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3121,7 +4383,7 @@ func (x *RoleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RoleRequest.ProtoReflect.Descriptor instead.
 func (*RoleRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{49}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *RoleRequest) GetProjectId() string {
@@ -3166,7 +4428,7 @@ type Session struct {
 
 func (x *Session) Reset() {
 	*x = Session{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[50]
+	mi := &file_nucleus_v1_database_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3178,7 +4440,7 @@ func (x *Session) String() string {
 func (*Session) ProtoMessage() {}
 
 func (x *Session) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[50]
+	mi := &file_nucleus_v1_database_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3191,7 +4453,7 @@ func (x *Session) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Session.ProtoReflect.Descriptor instead.
 func (*Session) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{50}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *Session) GetId() string {
@@ -3246,7 +4508,7 @@ type SessionPage struct {
 
 func (x *SessionPage) Reset() {
 	*x = SessionPage{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[51]
+	mi := &file_nucleus_v1_database_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3258,7 +4520,7 @@ func (x *SessionPage) String() string {
 func (*SessionPage) ProtoMessage() {}
 
 func (x *SessionPage) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[51]
+	mi := &file_nucleus_v1_database_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3271,7 +4533,7 @@ func (x *SessionPage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionPage.ProtoReflect.Descriptor instead.
 func (*SessionPage) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{51}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *SessionPage) GetItems() []*Session {
@@ -3298,7 +4560,7 @@ type SessionRequest struct {
 
 func (x *SessionRequest) Reset() {
 	*x = SessionRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[52]
+	mi := &file_nucleus_v1_database_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3310,7 +4572,7 @@ func (x *SessionRequest) String() string {
 func (*SessionRequest) ProtoMessage() {}
 
 func (x *SessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[52]
+	mi := &file_nucleus_v1_database_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3323,7 +4585,7 @@ func (x *SessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionRequest.ProtoReflect.Descriptor instead.
 func (*SessionRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{52}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *SessionRequest) GetProjectId() string {
@@ -3351,7 +4613,7 @@ type PolicyRequest struct {
 
 func (x *PolicyRequest) Reset() {
 	*x = PolicyRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[53]
+	mi := &file_nucleus_v1_database_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3363,7 +4625,7 @@ func (x *PolicyRequest) String() string {
 func (*PolicyRequest) ProtoMessage() {}
 
 func (x *PolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[53]
+	mi := &file_nucleus_v1_database_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3376,7 +4638,7 @@ func (x *PolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PolicyRequest.ProtoReflect.Descriptor instead.
 func (*PolicyRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{53}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *PolicyRequest) GetProjectId() string {
@@ -3410,7 +4672,7 @@ type PolicyRule struct {
 
 func (x *PolicyRule) Reset() {
 	*x = PolicyRule{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[54]
+	mi := &file_nucleus_v1_database_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3422,7 +4684,7 @@ func (x *PolicyRule) String() string {
 func (*PolicyRule) ProtoMessage() {}
 
 func (x *PolicyRule) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[54]
+	mi := &file_nucleus_v1_database_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3435,7 +4697,7 @@ func (x *PolicyRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PolicyRule.ProtoReflect.Descriptor instead.
 func (*PolicyRule) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{54}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *PolicyRule) GetEffect() string {
@@ -3465,7 +4727,7 @@ type InheritedPolicyRule struct {
 
 func (x *InheritedPolicyRule) Reset() {
 	*x = InheritedPolicyRule{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[55]
+	mi := &file_nucleus_v1_database_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3477,7 +4739,7 @@ func (x *InheritedPolicyRule) String() string {
 func (*InheritedPolicyRule) ProtoMessage() {}
 
 func (x *InheritedPolicyRule) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[55]
+	mi := &file_nucleus_v1_database_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3490,7 +4752,7 @@ func (x *InheritedPolicyRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InheritedPolicyRule.ProtoReflect.Descriptor instead.
 func (*InheritedPolicyRule) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{55}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *InheritedPolicyRule) GetEffect() string {
@@ -3540,7 +4802,7 @@ type PolicySet struct {
 
 func (x *PolicySet) Reset() {
 	*x = PolicySet{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[56]
+	mi := &file_nucleus_v1_database_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3552,7 +4814,7 @@ func (x *PolicySet) String() string {
 func (*PolicySet) ProtoMessage() {}
 
 func (x *PolicySet) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[56]
+	mi := &file_nucleus_v1_database_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3565,7 +4827,7 @@ func (x *PolicySet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PolicySet.ProtoReflect.Descriptor instead.
 func (*PolicySet) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{56}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *PolicySet) GetAction() string {
@@ -3609,7 +4871,7 @@ type ReplacePolicyRequest struct {
 
 func (x *ReplacePolicyRequest) Reset() {
 	*x = ReplacePolicyRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[57]
+	mi := &file_nucleus_v1_database_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3621,7 +4883,7 @@ func (x *ReplacePolicyRequest) String() string {
 func (*ReplacePolicyRequest) ProtoMessage() {}
 
 func (x *ReplacePolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[57]
+	mi := &file_nucleus_v1_database_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3634,7 +4896,7 @@ func (x *ReplacePolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplacePolicyRequest.ProtoReflect.Descriptor instead.
 func (*ReplacePolicyRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{57}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *ReplacePolicyRequest) GetProjectId() string {
@@ -3685,7 +4947,7 @@ type PreviewPolicyRequest struct {
 
 func (x *PreviewPolicyRequest) Reset() {
 	*x = PreviewPolicyRequest{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[58]
+	mi := &file_nucleus_v1_database_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3697,7 +4959,7 @@ func (x *PreviewPolicyRequest) String() string {
 func (*PreviewPolicyRequest) ProtoMessage() {}
 
 func (x *PreviewPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[58]
+	mi := &file_nucleus_v1_database_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3710,7 +4972,7 @@ func (x *PreviewPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PreviewPolicyRequest.ProtoReflect.Descriptor instead.
 func (*PreviewPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{58}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *PreviewPolicyRequest) GetProjectId() string {
@@ -3757,7 +5019,7 @@ type PolicyPreview struct {
 
 func (x *PolicyPreview) Reset() {
 	*x = PolicyPreview{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[59]
+	mi := &file_nucleus_v1_database_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3769,7 +5031,7 @@ func (x *PolicyPreview) String() string {
 func (*PolicyPreview) ProtoMessage() {}
 
 func (x *PolicyPreview) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[59]
+	mi := &file_nucleus_v1_database_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3782,7 +5044,7 @@ func (x *PolicyPreview) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PolicyPreview.ProtoReflect.Descriptor instead.
 func (*PolicyPreview) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{59}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *PolicyPreview) GetMatches() bool {
@@ -3810,7 +5072,7 @@ type AuditEvent struct {
 
 func (x *AuditEvent) Reset() {
 	*x = AuditEvent{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[60]
+	mi := &file_nucleus_v1_database_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3822,7 +5084,7 @@ func (x *AuditEvent) String() string {
 func (*AuditEvent) ProtoMessage() {}
 
 func (x *AuditEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[60]
+	mi := &file_nucleus_v1_database_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3835,7 +5097,7 @@ func (x *AuditEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditEvent.ProtoReflect.Descriptor instead.
 func (*AuditEvent) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{60}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *AuditEvent) GetId() string {
@@ -3918,7 +5180,7 @@ type AuditPage struct {
 
 func (x *AuditPage) Reset() {
 	*x = AuditPage{}
-	mi := &file_nucleus_v1_database_proto_msgTypes[61]
+	mi := &file_nucleus_v1_database_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3930,7 +5192,7 @@ func (x *AuditPage) String() string {
 func (*AuditPage) ProtoMessage() {}
 
 func (x *AuditPage) ProtoReflect() protoreflect.Message {
-	mi := &file_nucleus_v1_database_proto_msgTypes[61]
+	mi := &file_nucleus_v1_database_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3943,7 +5205,7 @@ func (x *AuditPage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditPage.ProtoReflect.Descriptor instead.
 func (*AuditPage) Descriptor() ([]byte, []int) {
-	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{61}
+	return file_nucleus_v1_database_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *AuditPage) GetItems() []*AuditEvent {
@@ -3968,14 +5230,69 @@ const file_nucleus_v1_database_proto_rawDesc = "" +
 	"nucleus.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"/\n" +
 	"\x0eProjectRequest\x12\x1d\n" +
 	"\n" +
-	"project_id\x18\x01 \x01(\tR\tprojectId\"\x86\x02\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\"\xf0\x01\n" +
+	"\x0eSecretMetadata\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x02 \x01(\tR\tprojectId\x12\x12\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12%\n" +
+	"\x0eactive_version\x18\x04 \x01(\x03R\ractiveVersion\x129\n" +
+	"\n" +
+	"created_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
+	"\n" +
+	"updated_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"w\n" +
+	"\x19ListSecretMetadataRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x19\n" +
+	"\x05limit\x18\x02 \x01(\x03H\x00R\x05limit\x88\x01\x01\x12\x16\n" +
+	"\x06cursor\x18\x03 \x01(\tR\x06cursorB\b\n" +
+	"\x06_limit\"o\n" +
+	"\x1aListSecretMetadataResponse\x120\n" +
+	"\x05items\x18\x01 \x03(\v2\x1a.nucleus.v1.SecretMetadataR\x05items\x12\x1f\n" +
+	"\vnext_cursor\x18\x02 \x01(\tR\n" +
+	"nextCursor\"^\n" +
+	"\x13CreateSecretRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x14\n" +
+	"\x05value\x18\x03 \x01(\fR\x05value\"g\n" +
+	"\x13RotateSecretRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x1b\n" +
+	"\tsecret_id\x18\x02 \x01(\tR\bsecretId\x12\x14\n" +
+	"\x05value\x18\x03 \x01(\fR\x05value\"Q\n" +
+	"\x13RevokeSecretRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x1b\n" +
+	"\tsecret_id\x18\x02 \x01(\tR\bsecretId\"\x8a\x04\n" +
 	"\vCredentials\x12!\n" +
 	"\faccess_token\x18\x01 \x01(\tR\vaccessToken\x12#\n" +
 	"\rrefresh_token\x18\x02 \x01(\tR\frefreshToken\x12F\n" +
 	"\x11access_expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x0faccessExpiresAt\x12H\n" +
 	"\x12refresh_expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x10refreshExpiresAt\x12\x1d\n" +
 	"\n" +
-	"token_type\x18\x05 \x01(\tR\ttokenType\"\x8e\x01\n" +
+	"token_type\x18\x05 \x01(\tR\ttokenType\x12!\n" +
+	"\fmfa_required\x18\x06 \x01(\bR\vmfaRequired\x126\n" +
+	"\x17mfa_enrollment_required\x18\a \x01(\bR\x15mfaEnrollmentRequired\x12'\n" +
+	"\x0flogin_challenge\x18\b \x01(\tR\x0eloginChallenge\x12W\n" +
+	"\x1alogin_challenge_expires_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\x17loginChallengeExpiresAt\x12%\n" +
+	"\x0erecovery_codes\x18\n" +
+	" \x03(\tR\rrecoveryCodes\"V\n" +
+	"\x17OperatorLoginCompletion\x12'\n" +
+	"\x0fchallenge_token\x18\x01 \x01(\tR\x0echallengeToken\x12\x12\n" +
+	"\x04code\x18\x02 \x01(\tR\x04code\"<\n" +
+	"\x11OperatorChallenge\x12'\n" +
+	"\x0fchallenge_token\x18\x01 \x01(\tR\x0echallengeToken\"]\n" +
+	"\x1eOperatorEnrollmentConfirmation\x12'\n" +
+	"\x0fchallenge_token\x18\x01 \x01(\tR\x0echallengeToken\x12\x12\n" +
+	"\x04code\x18\x02 \x01(\tR\x04code\"A\n" +
+	"\x14OperatorProvisioning\x12)\n" +
+	"\x10provisioning_uri\x18\x01 \x01(\tR\x0fprovisioningUri\"-\n" +
+	"\x15OperatorRecoveryCodes\x12\x14\n" +
+	"\x05codes\x18\x01 \x03(\tR\x05codes\"G\n" +
+	"\x15OperatorStepUpRequest\x12\x1a\n" +
+	"\bpassword\x18\x01 \x01(\tR\bpassword\x12\x12\n" +
+	"\x04code\x18\x02 \x01(\tR\x04code\"\x8e\x01\n" +
 	"\bIdentity\x12!\n" +
 	"\fprincipal_id\x18\x01 \x01(\tR\vprincipalId\x12%\n" +
 	"\x0eprincipal_type\x18\x02 \x01(\tR\rprincipalType\x12\x1d\n" +
@@ -4105,7 +5422,60 @@ const file_nucleus_v1_database_proto_rawDesc = "" +
 	"\n" +
 	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x1b\n" +
 	"\tbucket_id\x18\x02 \x01(\tR\bbucketId\x12#\n" +
-	"\rexpected_size\x18\x03 \x01(\x03R\fexpectedSize\"\xa0\x01\n" +
+	"\rexpected_size\x18\x03 \x01(\x03R\fexpectedSize\"\xf1\x01\n" +
+	"\bFunction\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x02 \x01(\tR\tprojectId\x12\x12\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12,\n" +
+	"\x12active_revision_id\x18\x04 \x01(\tR\x10activeRevisionId\x129\n" +
+	"\n" +
+	"created_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
+	"\n" +
+	"updated_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\xe6\x01\n" +
+	"\x10FunctionRevision\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
+	"\vfunction_id\x18\x02 \x01(\tR\n" +
+	"functionId\x12\x18\n" +
+	"\aversion\x18\x03 \x01(\x03R\aversion\x12'\n" +
+	"\x0fartifact_digest\x18\x04 \x01(\tR\x0eartifactDigest\x12#\n" +
+	"\rmanifest_json\x18\x05 \x01(\fR\fmanifestJson\x129\n" +
+	"\n" +
+	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"K\n" +
+	"\x14ListFunctionsRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x14\n" +
+	"\x05limit\x18\x02 \x01(\x05R\x05limit\"C\n" +
+	"\x15ListFunctionsResponse\x12*\n" +
+	"\x05items\x18\x01 \x03(\v2\x14.nucleus.v1.FunctionR\x05items\"\x8b\x01\n" +
+	"\x15CreateFunctionRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1a\n" +
+	"\bartifact\x18\x03 \x01(\fR\bartifact\x12#\n" +
+	"\rmanifest_json\x18\x04 \x01(\fR\fmanifestJson\"l\n" +
+	"\x14ListRevisionsRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x1f\n" +
+	"\vfunction_id\x18\x02 \x01(\tR\n" +
+	"functionId\x12\x14\n" +
+	"\x05limit\x18\x03 \x01(\x05R\x05limit\"K\n" +
+	"\x15ListRevisionsResponse\x122\n" +
+	"\x05items\x18\x01 \x03(\v2\x1c.nucleus.v1.FunctionRevisionR\x05items\"\x9d\x01\n" +
+	"\x1aAddFunctionRevisionRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x1f\n" +
+	"\vfunction_id\x18\x02 \x01(\tR\n" +
+	"functionId\x12\x1a\n" +
+	"\bartifact\x18\x03 \x01(\fR\bartifact\x12#\n" +
+	"\rmanifest_json\x18\x04 \x01(\fR\fmanifestJson\"{\n" +
+	"\x18SetActiveRevisionRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x1f\n" +
+	"\vfunction_id\x18\x02 \x01(\tR\n" +
+	"functionId\x12\x1f\n" +
+	"\vrevision_id\x18\x03 \x01(\tR\n" +
+	"revisionId\"\xa0\x01\n" +
 	"\x11UploadReservation\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
 	"\tbucket_id\x18\x02 \x01(\tR\bbucketId\x12#\n" +
@@ -4334,17 +5704,22 @@ const file_nucleus_v1_database_proto_rawDesc = "" +
 	"\x05items\x18\x01 \x03(\v2\x16.nucleus.v1.AuditEventR\x05items\x12$\n" +
 	"\vnext_cursor\x18\x02 \x01(\tH\x00R\n" +
 	"nextCursor\x88\x01\x01B\x0e\n" +
-	"\f_next_cursor2\xdd\x05\n" +
+	"\f_next_cursor2\xb0\t\n" +
 	"\vAuthService\x12<\n" +
 	"\x05Login\x12\x1a.nucleus.v1.ProjectRequest\x1a\x17.nucleus.v1.Credentials\x12>\n" +
 	"\aRefresh\x12\x1a.nucleus.v1.ProjectRequest\x1a\x17.nucleus.v1.Credentials\x12<\n" +
 	"\x06Logout\x12\x1a.nucleus.v1.ProjectRequest\x1a\x16.google.protobuf.Empty\x129\n" +
 	"\x05GetMe\x12\x1a.nucleus.v1.ProjectRequest\x1a\x14.nucleus.v1.Identity\x12@\n" +
-	"\rOperatorLogin\x12\x16.google.protobuf.Empty\x1a\x17.nucleus.v1.Credentials\x12B\n" +
+	"\rOperatorLogin\x12\x16.google.protobuf.Empty\x1a\x17.nucleus.v1.Credentials\x12U\n" +
+	"\x15CompleteOperatorLogin\x12#.nucleus.v1.OperatorLoginCompletion\x1a\x17.nucleus.v1.Credentials\x12Z\n" +
+	"\x17BeginOperatorEnrollment\x12\x1d.nucleus.v1.OperatorChallenge\x1a .nucleus.v1.OperatorProvisioning\x12a\n" +
+	"\x1aCompleteOperatorEnrollment\x12*.nucleus.v1.OperatorEnrollmentConfirmation\x1a\x17.nucleus.v1.Credentials\x12B\n" +
 	"\x0fOperatorRefresh\x12\x16.google.protobuf.Empty\x1a\x17.nucleus.v1.Credentials\x12@\n" +
 	"\x0eOperatorLogout\x12\x16.google.protobuf.Empty\x1a\x16.google.protobuf.Empty\x12E\n" +
 	"\rOperatorGetMe\x12\x16.google.protobuf.Empty\x1a\x1c.nucleus.v1.PlatformIdentity\x12@\n" +
-	"\x0eOperatorStepUp\x12\x16.google.protobuf.Empty\x1a\x16.google.protobuf.Empty\x12<\n" +
+	"\x0eOperatorStepUp\x12\x16.google.protobuf.Empty\x1a\x16.google.protobuf.Empty\x12R\n" +
+	"\x15OperatorStepUpWithMFA\x12!.nucleus.v1.OperatorStepUpRequest\x1a\x16.google.protobuf.Empty\x12g\n" +
+	"\x1fRegenerateOperatorRecoveryCodes\x12!.nucleus.v1.OperatorStepUpRequest\x1a!.nucleus.v1.OperatorRecoveryCodes\x12<\n" +
 	"\x06StepUp\x12\x1a.nucleus.v1.ProjectRequest\x1a\x16.google.protobuf.Empty\x12H\n" +
 	"\x12CompleteInvitation\x12\x1a.nucleus.v1.ProjectRequest\x1a\x16.google.protobuf.Empty2\xa0\x04\n" +
 	"\x0fDatabaseService\x12Z\n" +
@@ -4363,7 +5738,18 @@ const file_nucleus_v1_database_proto_rawDesc = "" +
 	"\vListObjects\x12\x1e.nucleus.v1.ListObjectsRequest\x1a\x1f.nucleus.v1.ListObjectsResponse\x12G\n" +
 	"\tGetObject\x12\x1c.nucleus.v1.GetObjectRequest\x1a\x1a.nucleus.v1.GetObjectFrame0\x01\x12G\n" +
 	"\fDeleteObject\x12\x1f.nucleus.v1.DeleteObjectRequest\x1a\x16.google.protobuf.Empty\x12J\n" +
-	"\x11CreateDownloadURL\x12\x1c.nucleus.v1.GetObjectRequest\x1a\x17.nucleus.v1.DownloadURL2\x9b\n" +
+	"\x11CreateDownloadURL\x12\x1c.nucleus.v1.GetObjectRequest\x1a\x17.nucleus.v1.DownloadURL2\xae\x03\n" +
+	"\x0fFunctionService\x12T\n" +
+	"\rListFunctions\x12 .nucleus.v1.ListFunctionsRequest\x1a!.nucleus.v1.ListFunctionsResponse\x12I\n" +
+	"\x0eCreateFunction\x12!.nucleus.v1.CreateFunctionRequest\x1a\x14.nucleus.v1.Function\x12T\n" +
+	"\rListRevisions\x12 .nucleus.v1.ListRevisionsRequest\x1a!.nucleus.v1.ListRevisionsResponse\x12S\n" +
+	"\vAddRevision\x12&.nucleus.v1.AddFunctionRevisionRequest\x1a\x1c.nucleus.v1.FunctionRevision\x12O\n" +
+	"\x11SetActiveRevision\x12$.nucleus.v1.SetActiveRevisionRequest\x1a\x14.nucleus.v1.Function2\xbf\x02\n" +
+	"\rSecretService\x12]\n" +
+	"\fListMetadata\x12%.nucleus.v1.ListSecretMetadataRequest\x1a&.nucleus.v1.ListSecretMetadataResponse\x12E\n" +
+	"\x06Create\x12\x1f.nucleus.v1.CreateSecretRequest\x1a\x1a.nucleus.v1.SecretMetadata\x12E\n" +
+	"\x06Rotate\x12\x1f.nucleus.v1.RotateSecretRequest\x1a\x1a.nucleus.v1.SecretMetadata\x12A\n" +
+	"\x06Revoke\x12\x1f.nucleus.v1.RevokeSecretRequest\x1a\x16.google.protobuf.Empty2\x9b\n" +
 	"\n" +
 	"\fAdminService\x12F\n" +
 	"\rCreateProject\x12 .nucleus.v1.CreateProjectRequest\x1a\x13.nucleus.v1.Project\x12?\n" +
@@ -4398,204 +5784,262 @@ func file_nucleus_v1_database_proto_rawDescGZIP() []byte {
 	return file_nucleus_v1_database_proto_rawDescData
 }
 
-var file_nucleus_v1_database_proto_msgTypes = make([]protoimpl.MessageInfo, 62)
+var file_nucleus_v1_database_proto_msgTypes = make([]protoimpl.MessageInfo, 83)
 var file_nucleus_v1_database_proto_goTypes = []any{
-	(*ProjectRequest)(nil),               // 0: nucleus.v1.ProjectRequest
-	(*Credentials)(nil),                  // 1: nucleus.v1.Credentials
-	(*Identity)(nil),                     // 2: nucleus.v1.Identity
-	(*Collection)(nil),                   // 3: nucleus.v1.Collection
-	(*Record)(nil),                       // 4: nucleus.v1.Record
-	(*CreateCollectionRequest)(nil),      // 5: nucleus.v1.CreateCollectionRequest
-	(*ListCollectionsRequest)(nil),       // 6: nucleus.v1.ListCollectionsRequest
-	(*ListCollectionsResponse)(nil),      // 7: nucleus.v1.ListCollectionsResponse
-	(*ListRecordsRequest)(nil),           // 8: nucleus.v1.ListRecordsRequest
-	(*ListRecordsResponse)(nil),          // 9: nucleus.v1.ListRecordsResponse
-	(*GetRecordRequest)(nil),             // 10: nucleus.v1.GetRecordRequest
-	(*CreateRecordRequest)(nil),          // 11: nucleus.v1.CreateRecordRequest
-	(*UpdateRecordRequest)(nil),          // 12: nucleus.v1.UpdateRecordRequest
-	(*DeleteRecordRequest)(nil),          // 13: nucleus.v1.DeleteRecordRequest
-	(*Bucket)(nil),                       // 14: nucleus.v1.Bucket
-	(*Object)(nil),                       // 15: nucleus.v1.Object
-	(*ListBucketsRequest)(nil),           // 16: nucleus.v1.ListBucketsRequest
-	(*ListBucketsResponse)(nil),          // 17: nucleus.v1.ListBucketsResponse
-	(*CreateBucketRequest)(nil),          // 18: nucleus.v1.CreateBucketRequest
-	(*CreateUploadRequest)(nil),          // 19: nucleus.v1.CreateUploadRequest
-	(*UploadReservation)(nil),            // 20: nucleus.v1.UploadReservation
-	(*CompleteUploadStart)(nil),          // 21: nucleus.v1.CompleteUploadStart
-	(*CompleteUploadChunk)(nil),          // 22: nucleus.v1.CompleteUploadChunk
-	(*CompleteUploadFrame)(nil),          // 23: nucleus.v1.CompleteUploadFrame
-	(*ListObjectsRequest)(nil),           // 24: nucleus.v1.ListObjectsRequest
-	(*ListObjectsResponse)(nil),          // 25: nucleus.v1.ListObjectsResponse
-	(*GetObjectRequest)(nil),             // 26: nucleus.v1.GetObjectRequest
-	(*GetObjectMetadata)(nil),            // 27: nucleus.v1.GetObjectMetadata
-	(*GetObjectChunk)(nil),               // 28: nucleus.v1.GetObjectChunk
-	(*GetObjectFrame)(nil),               // 29: nucleus.v1.GetObjectFrame
-	(*DeleteObjectRequest)(nil),          // 30: nucleus.v1.DeleteObjectRequest
-	(*DownloadURL)(nil),                  // 31: nucleus.v1.DownloadURL
-	(*BucketPolicyRequest)(nil),          // 32: nucleus.v1.BucketPolicyRequest
-	(*BucketPolicyRule)(nil),             // 33: nucleus.v1.BucketPolicyRule
-	(*ReplaceBucketPoliciesRequest)(nil), // 34: nucleus.v1.ReplaceBucketPoliciesRequest
-	(*BucketPolicySet)(nil),              // 35: nucleus.v1.BucketPolicySet
-	(*PlatformIdentity)(nil),             // 36: nucleus.v1.PlatformIdentity
-	(*PageRequest)(nil),                  // 37: nucleus.v1.PageRequest
-	(*ProjectPageRequest)(nil),           // 38: nucleus.v1.ProjectPageRequest
-	(*CreateProjectRequest)(nil),         // 39: nucleus.v1.CreateProjectRequest
-	(*Project)(nil),                      // 40: nucleus.v1.Project
-	(*ProjectPage)(nil),                  // 41: nucleus.v1.ProjectPage
-	(*ProjectUser)(nil),                  // 42: nucleus.v1.ProjectUser
-	(*UserPage)(nil),                     // 43: nucleus.v1.UserPage
-	(*InviteRequest)(nil),                // 44: nucleus.v1.InviteRequest
-	(*Invitation)(nil),                   // 45: nucleus.v1.Invitation
-	(*UserRequest)(nil),                  // 46: nucleus.v1.UserRequest
-	(*Membership)(nil),                   // 47: nucleus.v1.Membership
-	(*MembershipPage)(nil),               // 48: nucleus.v1.MembershipPage
-	(*RoleRequest)(nil),                  // 49: nucleus.v1.RoleRequest
-	(*Session)(nil),                      // 50: nucleus.v1.Session
-	(*SessionPage)(nil),                  // 51: nucleus.v1.SessionPage
-	(*SessionRequest)(nil),               // 52: nucleus.v1.SessionRequest
-	(*PolicyRequest)(nil),                // 53: nucleus.v1.PolicyRequest
-	(*PolicyRule)(nil),                   // 54: nucleus.v1.PolicyRule
-	(*InheritedPolicyRule)(nil),          // 55: nucleus.v1.InheritedPolicyRule
-	(*PolicySet)(nil),                    // 56: nucleus.v1.PolicySet
-	(*ReplacePolicyRequest)(nil),         // 57: nucleus.v1.ReplacePolicyRequest
-	(*PreviewPolicyRequest)(nil),         // 58: nucleus.v1.PreviewPolicyRequest
-	(*PolicyPreview)(nil),                // 59: nucleus.v1.PolicyPreview
-	(*AuditEvent)(nil),                   // 60: nucleus.v1.AuditEvent
-	(*AuditPage)(nil),                    // 61: nucleus.v1.AuditPage
-	(*timestamppb.Timestamp)(nil),        // 62: google.protobuf.Timestamp
-	(*emptypb.Empty)(nil),                // 63: google.protobuf.Empty
+	(*ProjectRequest)(nil),                 // 0: nucleus.v1.ProjectRequest
+	(*SecretMetadata)(nil),                 // 1: nucleus.v1.SecretMetadata
+	(*ListSecretMetadataRequest)(nil),      // 2: nucleus.v1.ListSecretMetadataRequest
+	(*ListSecretMetadataResponse)(nil),     // 3: nucleus.v1.ListSecretMetadataResponse
+	(*CreateSecretRequest)(nil),            // 4: nucleus.v1.CreateSecretRequest
+	(*RotateSecretRequest)(nil),            // 5: nucleus.v1.RotateSecretRequest
+	(*RevokeSecretRequest)(nil),            // 6: nucleus.v1.RevokeSecretRequest
+	(*Credentials)(nil),                    // 7: nucleus.v1.Credentials
+	(*OperatorLoginCompletion)(nil),        // 8: nucleus.v1.OperatorLoginCompletion
+	(*OperatorChallenge)(nil),              // 9: nucleus.v1.OperatorChallenge
+	(*OperatorEnrollmentConfirmation)(nil), // 10: nucleus.v1.OperatorEnrollmentConfirmation
+	(*OperatorProvisioning)(nil),           // 11: nucleus.v1.OperatorProvisioning
+	(*OperatorRecoveryCodes)(nil),          // 12: nucleus.v1.OperatorRecoveryCodes
+	(*OperatorStepUpRequest)(nil),          // 13: nucleus.v1.OperatorStepUpRequest
+	(*Identity)(nil),                       // 14: nucleus.v1.Identity
+	(*Collection)(nil),                     // 15: nucleus.v1.Collection
+	(*Record)(nil),                         // 16: nucleus.v1.Record
+	(*CreateCollectionRequest)(nil),        // 17: nucleus.v1.CreateCollectionRequest
+	(*ListCollectionsRequest)(nil),         // 18: nucleus.v1.ListCollectionsRequest
+	(*ListCollectionsResponse)(nil),        // 19: nucleus.v1.ListCollectionsResponse
+	(*ListRecordsRequest)(nil),             // 20: nucleus.v1.ListRecordsRequest
+	(*ListRecordsResponse)(nil),            // 21: nucleus.v1.ListRecordsResponse
+	(*GetRecordRequest)(nil),               // 22: nucleus.v1.GetRecordRequest
+	(*CreateRecordRequest)(nil),            // 23: nucleus.v1.CreateRecordRequest
+	(*UpdateRecordRequest)(nil),            // 24: nucleus.v1.UpdateRecordRequest
+	(*DeleteRecordRequest)(nil),            // 25: nucleus.v1.DeleteRecordRequest
+	(*Bucket)(nil),                         // 26: nucleus.v1.Bucket
+	(*Object)(nil),                         // 27: nucleus.v1.Object
+	(*ListBucketsRequest)(nil),             // 28: nucleus.v1.ListBucketsRequest
+	(*ListBucketsResponse)(nil),            // 29: nucleus.v1.ListBucketsResponse
+	(*CreateBucketRequest)(nil),            // 30: nucleus.v1.CreateBucketRequest
+	(*CreateUploadRequest)(nil),            // 31: nucleus.v1.CreateUploadRequest
+	(*Function)(nil),                       // 32: nucleus.v1.Function
+	(*FunctionRevision)(nil),               // 33: nucleus.v1.FunctionRevision
+	(*ListFunctionsRequest)(nil),           // 34: nucleus.v1.ListFunctionsRequest
+	(*ListFunctionsResponse)(nil),          // 35: nucleus.v1.ListFunctionsResponse
+	(*CreateFunctionRequest)(nil),          // 36: nucleus.v1.CreateFunctionRequest
+	(*ListRevisionsRequest)(nil),           // 37: nucleus.v1.ListRevisionsRequest
+	(*ListRevisionsResponse)(nil),          // 38: nucleus.v1.ListRevisionsResponse
+	(*AddFunctionRevisionRequest)(nil),     // 39: nucleus.v1.AddFunctionRevisionRequest
+	(*SetActiveRevisionRequest)(nil),       // 40: nucleus.v1.SetActiveRevisionRequest
+	(*UploadReservation)(nil),              // 41: nucleus.v1.UploadReservation
+	(*CompleteUploadStart)(nil),            // 42: nucleus.v1.CompleteUploadStart
+	(*CompleteUploadChunk)(nil),            // 43: nucleus.v1.CompleteUploadChunk
+	(*CompleteUploadFrame)(nil),            // 44: nucleus.v1.CompleteUploadFrame
+	(*ListObjectsRequest)(nil),             // 45: nucleus.v1.ListObjectsRequest
+	(*ListObjectsResponse)(nil),            // 46: nucleus.v1.ListObjectsResponse
+	(*GetObjectRequest)(nil),               // 47: nucleus.v1.GetObjectRequest
+	(*GetObjectMetadata)(nil),              // 48: nucleus.v1.GetObjectMetadata
+	(*GetObjectChunk)(nil),                 // 49: nucleus.v1.GetObjectChunk
+	(*GetObjectFrame)(nil),                 // 50: nucleus.v1.GetObjectFrame
+	(*DeleteObjectRequest)(nil),            // 51: nucleus.v1.DeleteObjectRequest
+	(*DownloadURL)(nil),                    // 52: nucleus.v1.DownloadURL
+	(*BucketPolicyRequest)(nil),            // 53: nucleus.v1.BucketPolicyRequest
+	(*BucketPolicyRule)(nil),               // 54: nucleus.v1.BucketPolicyRule
+	(*ReplaceBucketPoliciesRequest)(nil),   // 55: nucleus.v1.ReplaceBucketPoliciesRequest
+	(*BucketPolicySet)(nil),                // 56: nucleus.v1.BucketPolicySet
+	(*PlatformIdentity)(nil),               // 57: nucleus.v1.PlatformIdentity
+	(*PageRequest)(nil),                    // 58: nucleus.v1.PageRequest
+	(*ProjectPageRequest)(nil),             // 59: nucleus.v1.ProjectPageRequest
+	(*CreateProjectRequest)(nil),           // 60: nucleus.v1.CreateProjectRequest
+	(*Project)(nil),                        // 61: nucleus.v1.Project
+	(*ProjectPage)(nil),                    // 62: nucleus.v1.ProjectPage
+	(*ProjectUser)(nil),                    // 63: nucleus.v1.ProjectUser
+	(*UserPage)(nil),                       // 64: nucleus.v1.UserPage
+	(*InviteRequest)(nil),                  // 65: nucleus.v1.InviteRequest
+	(*Invitation)(nil),                     // 66: nucleus.v1.Invitation
+	(*UserRequest)(nil),                    // 67: nucleus.v1.UserRequest
+	(*Membership)(nil),                     // 68: nucleus.v1.Membership
+	(*MembershipPage)(nil),                 // 69: nucleus.v1.MembershipPage
+	(*RoleRequest)(nil),                    // 70: nucleus.v1.RoleRequest
+	(*Session)(nil),                        // 71: nucleus.v1.Session
+	(*SessionPage)(nil),                    // 72: nucleus.v1.SessionPage
+	(*SessionRequest)(nil),                 // 73: nucleus.v1.SessionRequest
+	(*PolicyRequest)(nil),                  // 74: nucleus.v1.PolicyRequest
+	(*PolicyRule)(nil),                     // 75: nucleus.v1.PolicyRule
+	(*InheritedPolicyRule)(nil),            // 76: nucleus.v1.InheritedPolicyRule
+	(*PolicySet)(nil),                      // 77: nucleus.v1.PolicySet
+	(*ReplacePolicyRequest)(nil),           // 78: nucleus.v1.ReplacePolicyRequest
+	(*PreviewPolicyRequest)(nil),           // 79: nucleus.v1.PreviewPolicyRequest
+	(*PolicyPreview)(nil),                  // 80: nucleus.v1.PolicyPreview
+	(*AuditEvent)(nil),                     // 81: nucleus.v1.AuditEvent
+	(*AuditPage)(nil),                      // 82: nucleus.v1.AuditPage
+	(*timestamppb.Timestamp)(nil),          // 83: google.protobuf.Timestamp
+	(*emptypb.Empty)(nil),                  // 84: google.protobuf.Empty
 }
 var file_nucleus_v1_database_proto_depIdxs = []int32{
-	62, // 0: nucleus.v1.Credentials.access_expires_at:type_name -> google.protobuf.Timestamp
-	62, // 1: nucleus.v1.Credentials.refresh_expires_at:type_name -> google.protobuf.Timestamp
-	62, // 2: nucleus.v1.Collection.created_at:type_name -> google.protobuf.Timestamp
-	62, // 3: nucleus.v1.Record.created_at:type_name -> google.protobuf.Timestamp
-	62, // 4: nucleus.v1.Record.updated_at:type_name -> google.protobuf.Timestamp
-	3,  // 5: nucleus.v1.ListCollectionsResponse.items:type_name -> nucleus.v1.Collection
-	4,  // 6: nucleus.v1.ListRecordsResponse.items:type_name -> nucleus.v1.Record
-	62, // 7: nucleus.v1.Bucket.created_at:type_name -> google.protobuf.Timestamp
-	62, // 8: nucleus.v1.Object.created_at:type_name -> google.protobuf.Timestamp
-	14, // 9: nucleus.v1.ListBucketsResponse.items:type_name -> nucleus.v1.Bucket
-	62, // 10: nucleus.v1.UploadReservation.expires_at:type_name -> google.protobuf.Timestamp
-	21, // 11: nucleus.v1.CompleteUploadFrame.start:type_name -> nucleus.v1.CompleteUploadStart
-	22, // 12: nucleus.v1.CompleteUploadFrame.chunk:type_name -> nucleus.v1.CompleteUploadChunk
-	15, // 13: nucleus.v1.ListObjectsResponse.items:type_name -> nucleus.v1.Object
-	15, // 14: nucleus.v1.GetObjectMetadata.object:type_name -> nucleus.v1.Object
-	27, // 15: nucleus.v1.GetObjectFrame.metadata:type_name -> nucleus.v1.GetObjectMetadata
-	28, // 16: nucleus.v1.GetObjectFrame.chunk:type_name -> nucleus.v1.GetObjectChunk
-	33, // 17: nucleus.v1.ReplaceBucketPoliciesRequest.rules:type_name -> nucleus.v1.BucketPolicyRule
-	33, // 18: nucleus.v1.BucketPolicySet.rules:type_name -> nucleus.v1.BucketPolicyRule
-	62, // 19: nucleus.v1.Project.created_at:type_name -> google.protobuf.Timestamp
-	40, // 20: nucleus.v1.ProjectPage.items:type_name -> nucleus.v1.Project
-	62, // 21: nucleus.v1.ProjectUser.created_at:type_name -> google.protobuf.Timestamp
-	62, // 22: nucleus.v1.ProjectUser.verified_at:type_name -> google.protobuf.Timestamp
-	42, // 23: nucleus.v1.UserPage.items:type_name -> nucleus.v1.ProjectUser
-	62, // 24: nucleus.v1.Invitation.expires_at:type_name -> google.protobuf.Timestamp
-	62, // 25: nucleus.v1.Membership.created_at:type_name -> google.protobuf.Timestamp
-	47, // 26: nucleus.v1.MembershipPage.items:type_name -> nucleus.v1.Membership
-	62, // 27: nucleus.v1.Session.created_at:type_name -> google.protobuf.Timestamp
-	62, // 28: nucleus.v1.Session.access_expires_at:type_name -> google.protobuf.Timestamp
-	62, // 29: nucleus.v1.Session.expires_at:type_name -> google.protobuf.Timestamp
-	62, // 30: nucleus.v1.Session.revoked_at:type_name -> google.protobuf.Timestamp
-	50, // 31: nucleus.v1.SessionPage.items:type_name -> nucleus.v1.Session
-	54, // 32: nucleus.v1.PolicySet.rules:type_name -> nucleus.v1.PolicyRule
-	55, // 33: nucleus.v1.PolicySet.inherited_rules:type_name -> nucleus.v1.InheritedPolicyRule
-	54, // 34: nucleus.v1.ReplacePolicyRequest.rules:type_name -> nucleus.v1.PolicyRule
-	62, // 35: nucleus.v1.AuditEvent.created_at:type_name -> google.protobuf.Timestamp
-	60, // 36: nucleus.v1.AuditPage.items:type_name -> nucleus.v1.AuditEvent
-	0,  // 37: nucleus.v1.AuthService.Login:input_type -> nucleus.v1.ProjectRequest
-	0,  // 38: nucleus.v1.AuthService.Refresh:input_type -> nucleus.v1.ProjectRequest
-	0,  // 39: nucleus.v1.AuthService.Logout:input_type -> nucleus.v1.ProjectRequest
-	0,  // 40: nucleus.v1.AuthService.GetMe:input_type -> nucleus.v1.ProjectRequest
-	63, // 41: nucleus.v1.AuthService.OperatorLogin:input_type -> google.protobuf.Empty
-	63, // 42: nucleus.v1.AuthService.OperatorRefresh:input_type -> google.protobuf.Empty
-	63, // 43: nucleus.v1.AuthService.OperatorLogout:input_type -> google.protobuf.Empty
-	63, // 44: nucleus.v1.AuthService.OperatorGetMe:input_type -> google.protobuf.Empty
-	63, // 45: nucleus.v1.AuthService.OperatorStepUp:input_type -> google.protobuf.Empty
-	0,  // 46: nucleus.v1.AuthService.StepUp:input_type -> nucleus.v1.ProjectRequest
-	0,  // 47: nucleus.v1.AuthService.CompleteInvitation:input_type -> nucleus.v1.ProjectRequest
-	6,  // 48: nucleus.v1.DatabaseService.ListCollections:input_type -> nucleus.v1.ListCollectionsRequest
-	5,  // 49: nucleus.v1.DatabaseService.CreateCollection:input_type -> nucleus.v1.CreateCollectionRequest
-	8,  // 50: nucleus.v1.DatabaseService.ListRecords:input_type -> nucleus.v1.ListRecordsRequest
-	10, // 51: nucleus.v1.DatabaseService.GetRecord:input_type -> nucleus.v1.GetRecordRequest
-	11, // 52: nucleus.v1.DatabaseService.CreateRecord:input_type -> nucleus.v1.CreateRecordRequest
-	12, // 53: nucleus.v1.DatabaseService.UpdateRecord:input_type -> nucleus.v1.UpdateRecordRequest
-	13, // 54: nucleus.v1.DatabaseService.DeleteRecord:input_type -> nucleus.v1.DeleteRecordRequest
-	16, // 55: nucleus.v1.StorageService.ListBuckets:input_type -> nucleus.v1.ListBucketsRequest
-	18, // 56: nucleus.v1.StorageService.CreateBucket:input_type -> nucleus.v1.CreateBucketRequest
-	19, // 57: nucleus.v1.StorageService.CreateUpload:input_type -> nucleus.v1.CreateUploadRequest
-	23, // 58: nucleus.v1.StorageService.CompleteUpload:input_type -> nucleus.v1.CompleteUploadFrame
-	24, // 59: nucleus.v1.StorageService.ListObjects:input_type -> nucleus.v1.ListObjectsRequest
-	26, // 60: nucleus.v1.StorageService.GetObject:input_type -> nucleus.v1.GetObjectRequest
-	30, // 61: nucleus.v1.StorageService.DeleteObject:input_type -> nucleus.v1.DeleteObjectRequest
-	26, // 62: nucleus.v1.StorageService.CreateDownloadURL:input_type -> nucleus.v1.GetObjectRequest
-	39, // 63: nucleus.v1.AdminService.CreateProject:input_type -> nucleus.v1.CreateProjectRequest
-	0,  // 64: nucleus.v1.AdminService.AdoptStarter:input_type -> nucleus.v1.ProjectRequest
-	37, // 65: nucleus.v1.AdminService.ListProjects:input_type -> nucleus.v1.PageRequest
-	38, // 66: nucleus.v1.AdminService.ListUsers:input_type -> nucleus.v1.ProjectPageRequest
-	44, // 67: nucleus.v1.AdminService.CreateInvitation:input_type -> nucleus.v1.InviteRequest
-	46, // 68: nucleus.v1.AdminService.DisableUser:input_type -> nucleus.v1.UserRequest
-	38, // 69: nucleus.v1.AdminService.ListMemberships:input_type -> nucleus.v1.ProjectPageRequest
-	49, // 70: nucleus.v1.AdminService.GrantRole:input_type -> nucleus.v1.RoleRequest
-	49, // 71: nucleus.v1.AdminService.RevokeRole:input_type -> nucleus.v1.RoleRequest
-	38, // 72: nucleus.v1.AdminService.ListSessions:input_type -> nucleus.v1.ProjectPageRequest
-	52, // 73: nucleus.v1.AdminService.RevokeSession:input_type -> nucleus.v1.SessionRequest
-	53, // 74: nucleus.v1.AdminService.ListPolicies:input_type -> nucleus.v1.PolicyRequest
-	57, // 75: nucleus.v1.AdminService.ReplacePolicy:input_type -> nucleus.v1.ReplacePolicyRequest
-	58, // 76: nucleus.v1.AdminService.PreviewPolicy:input_type -> nucleus.v1.PreviewPolicyRequest
-	38, // 77: nucleus.v1.AdminService.ListProjectAudit:input_type -> nucleus.v1.ProjectPageRequest
-	37, // 78: nucleus.v1.AdminService.ListPlatformAudit:input_type -> nucleus.v1.PageRequest
-	32, // 79: nucleus.v1.AdminService.ListBucketPolicies:input_type -> nucleus.v1.BucketPolicyRequest
-	34, // 80: nucleus.v1.AdminService.ReplaceBucketPolicies:input_type -> nucleus.v1.ReplaceBucketPoliciesRequest
-	1,  // 81: nucleus.v1.AuthService.Login:output_type -> nucleus.v1.Credentials
-	1,  // 82: nucleus.v1.AuthService.Refresh:output_type -> nucleus.v1.Credentials
-	63, // 83: nucleus.v1.AuthService.Logout:output_type -> google.protobuf.Empty
-	2,  // 84: nucleus.v1.AuthService.GetMe:output_type -> nucleus.v1.Identity
-	1,  // 85: nucleus.v1.AuthService.OperatorLogin:output_type -> nucleus.v1.Credentials
-	1,  // 86: nucleus.v1.AuthService.OperatorRefresh:output_type -> nucleus.v1.Credentials
-	63, // 87: nucleus.v1.AuthService.OperatorLogout:output_type -> google.protobuf.Empty
-	36, // 88: nucleus.v1.AuthService.OperatorGetMe:output_type -> nucleus.v1.PlatformIdentity
-	63, // 89: nucleus.v1.AuthService.OperatorStepUp:output_type -> google.protobuf.Empty
-	63, // 90: nucleus.v1.AuthService.StepUp:output_type -> google.protobuf.Empty
-	63, // 91: nucleus.v1.AuthService.CompleteInvitation:output_type -> google.protobuf.Empty
-	7,  // 92: nucleus.v1.DatabaseService.ListCollections:output_type -> nucleus.v1.ListCollectionsResponse
-	3,  // 93: nucleus.v1.DatabaseService.CreateCollection:output_type -> nucleus.v1.Collection
-	9,  // 94: nucleus.v1.DatabaseService.ListRecords:output_type -> nucleus.v1.ListRecordsResponse
-	4,  // 95: nucleus.v1.DatabaseService.GetRecord:output_type -> nucleus.v1.Record
-	4,  // 96: nucleus.v1.DatabaseService.CreateRecord:output_type -> nucleus.v1.Record
-	4,  // 97: nucleus.v1.DatabaseService.UpdateRecord:output_type -> nucleus.v1.Record
-	63, // 98: nucleus.v1.DatabaseService.DeleteRecord:output_type -> google.protobuf.Empty
-	17, // 99: nucleus.v1.StorageService.ListBuckets:output_type -> nucleus.v1.ListBucketsResponse
-	14, // 100: nucleus.v1.StorageService.CreateBucket:output_type -> nucleus.v1.Bucket
-	20, // 101: nucleus.v1.StorageService.CreateUpload:output_type -> nucleus.v1.UploadReservation
-	15, // 102: nucleus.v1.StorageService.CompleteUpload:output_type -> nucleus.v1.Object
-	25, // 103: nucleus.v1.StorageService.ListObjects:output_type -> nucleus.v1.ListObjectsResponse
-	29, // 104: nucleus.v1.StorageService.GetObject:output_type -> nucleus.v1.GetObjectFrame
-	63, // 105: nucleus.v1.StorageService.DeleteObject:output_type -> google.protobuf.Empty
-	31, // 106: nucleus.v1.StorageService.CreateDownloadURL:output_type -> nucleus.v1.DownloadURL
-	40, // 107: nucleus.v1.AdminService.CreateProject:output_type -> nucleus.v1.Project
-	40, // 108: nucleus.v1.AdminService.AdoptStarter:output_type -> nucleus.v1.Project
-	41, // 109: nucleus.v1.AdminService.ListProjects:output_type -> nucleus.v1.ProjectPage
-	43, // 110: nucleus.v1.AdminService.ListUsers:output_type -> nucleus.v1.UserPage
-	45, // 111: nucleus.v1.AdminService.CreateInvitation:output_type -> nucleus.v1.Invitation
-	63, // 112: nucleus.v1.AdminService.DisableUser:output_type -> google.protobuf.Empty
-	48, // 113: nucleus.v1.AdminService.ListMemberships:output_type -> nucleus.v1.MembershipPage
-	63, // 114: nucleus.v1.AdminService.GrantRole:output_type -> google.protobuf.Empty
-	63, // 115: nucleus.v1.AdminService.RevokeRole:output_type -> google.protobuf.Empty
-	51, // 116: nucleus.v1.AdminService.ListSessions:output_type -> nucleus.v1.SessionPage
-	63, // 117: nucleus.v1.AdminService.RevokeSession:output_type -> google.protobuf.Empty
-	56, // 118: nucleus.v1.AdminService.ListPolicies:output_type -> nucleus.v1.PolicySet
-	56, // 119: nucleus.v1.AdminService.ReplacePolicy:output_type -> nucleus.v1.PolicySet
-	59, // 120: nucleus.v1.AdminService.PreviewPolicy:output_type -> nucleus.v1.PolicyPreview
-	61, // 121: nucleus.v1.AdminService.ListProjectAudit:output_type -> nucleus.v1.AuditPage
-	61, // 122: nucleus.v1.AdminService.ListPlatformAudit:output_type -> nucleus.v1.AuditPage
-	35, // 123: nucleus.v1.AdminService.ListBucketPolicies:output_type -> nucleus.v1.BucketPolicySet
-	35, // 124: nucleus.v1.AdminService.ReplaceBucketPolicies:output_type -> nucleus.v1.BucketPolicySet
-	81, // [81:125] is the sub-list for method output_type
-	37, // [37:81] is the sub-list for method input_type
-	37, // [37:37] is the sub-list for extension type_name
-	37, // [37:37] is the sub-list for extension extendee
-	0,  // [0:37] is the sub-list for field type_name
+	83,  // 0: nucleus.v1.SecretMetadata.created_at:type_name -> google.protobuf.Timestamp
+	83,  // 1: nucleus.v1.SecretMetadata.updated_at:type_name -> google.protobuf.Timestamp
+	1,   // 2: nucleus.v1.ListSecretMetadataResponse.items:type_name -> nucleus.v1.SecretMetadata
+	83,  // 3: nucleus.v1.Credentials.access_expires_at:type_name -> google.protobuf.Timestamp
+	83,  // 4: nucleus.v1.Credentials.refresh_expires_at:type_name -> google.protobuf.Timestamp
+	83,  // 5: nucleus.v1.Credentials.login_challenge_expires_at:type_name -> google.protobuf.Timestamp
+	83,  // 6: nucleus.v1.Collection.created_at:type_name -> google.protobuf.Timestamp
+	83,  // 7: nucleus.v1.Record.created_at:type_name -> google.protobuf.Timestamp
+	83,  // 8: nucleus.v1.Record.updated_at:type_name -> google.protobuf.Timestamp
+	15,  // 9: nucleus.v1.ListCollectionsResponse.items:type_name -> nucleus.v1.Collection
+	16,  // 10: nucleus.v1.ListRecordsResponse.items:type_name -> nucleus.v1.Record
+	83,  // 11: nucleus.v1.Bucket.created_at:type_name -> google.protobuf.Timestamp
+	83,  // 12: nucleus.v1.Object.created_at:type_name -> google.protobuf.Timestamp
+	26,  // 13: nucleus.v1.ListBucketsResponse.items:type_name -> nucleus.v1.Bucket
+	83,  // 14: nucleus.v1.Function.created_at:type_name -> google.protobuf.Timestamp
+	83,  // 15: nucleus.v1.Function.updated_at:type_name -> google.protobuf.Timestamp
+	83,  // 16: nucleus.v1.FunctionRevision.created_at:type_name -> google.protobuf.Timestamp
+	32,  // 17: nucleus.v1.ListFunctionsResponse.items:type_name -> nucleus.v1.Function
+	33,  // 18: nucleus.v1.ListRevisionsResponse.items:type_name -> nucleus.v1.FunctionRevision
+	83,  // 19: nucleus.v1.UploadReservation.expires_at:type_name -> google.protobuf.Timestamp
+	42,  // 20: nucleus.v1.CompleteUploadFrame.start:type_name -> nucleus.v1.CompleteUploadStart
+	43,  // 21: nucleus.v1.CompleteUploadFrame.chunk:type_name -> nucleus.v1.CompleteUploadChunk
+	27,  // 22: nucleus.v1.ListObjectsResponse.items:type_name -> nucleus.v1.Object
+	27,  // 23: nucleus.v1.GetObjectMetadata.object:type_name -> nucleus.v1.Object
+	48,  // 24: nucleus.v1.GetObjectFrame.metadata:type_name -> nucleus.v1.GetObjectMetadata
+	49,  // 25: nucleus.v1.GetObjectFrame.chunk:type_name -> nucleus.v1.GetObjectChunk
+	54,  // 26: nucleus.v1.ReplaceBucketPoliciesRequest.rules:type_name -> nucleus.v1.BucketPolicyRule
+	54,  // 27: nucleus.v1.BucketPolicySet.rules:type_name -> nucleus.v1.BucketPolicyRule
+	83,  // 28: nucleus.v1.Project.created_at:type_name -> google.protobuf.Timestamp
+	61,  // 29: nucleus.v1.ProjectPage.items:type_name -> nucleus.v1.Project
+	83,  // 30: nucleus.v1.ProjectUser.created_at:type_name -> google.protobuf.Timestamp
+	83,  // 31: nucleus.v1.ProjectUser.verified_at:type_name -> google.protobuf.Timestamp
+	63,  // 32: nucleus.v1.UserPage.items:type_name -> nucleus.v1.ProjectUser
+	83,  // 33: nucleus.v1.Invitation.expires_at:type_name -> google.protobuf.Timestamp
+	83,  // 34: nucleus.v1.Membership.created_at:type_name -> google.protobuf.Timestamp
+	68,  // 35: nucleus.v1.MembershipPage.items:type_name -> nucleus.v1.Membership
+	83,  // 36: nucleus.v1.Session.created_at:type_name -> google.protobuf.Timestamp
+	83,  // 37: nucleus.v1.Session.access_expires_at:type_name -> google.protobuf.Timestamp
+	83,  // 38: nucleus.v1.Session.expires_at:type_name -> google.protobuf.Timestamp
+	83,  // 39: nucleus.v1.Session.revoked_at:type_name -> google.protobuf.Timestamp
+	71,  // 40: nucleus.v1.SessionPage.items:type_name -> nucleus.v1.Session
+	75,  // 41: nucleus.v1.PolicySet.rules:type_name -> nucleus.v1.PolicyRule
+	76,  // 42: nucleus.v1.PolicySet.inherited_rules:type_name -> nucleus.v1.InheritedPolicyRule
+	75,  // 43: nucleus.v1.ReplacePolicyRequest.rules:type_name -> nucleus.v1.PolicyRule
+	83,  // 44: nucleus.v1.AuditEvent.created_at:type_name -> google.protobuf.Timestamp
+	81,  // 45: nucleus.v1.AuditPage.items:type_name -> nucleus.v1.AuditEvent
+	0,   // 46: nucleus.v1.AuthService.Login:input_type -> nucleus.v1.ProjectRequest
+	0,   // 47: nucleus.v1.AuthService.Refresh:input_type -> nucleus.v1.ProjectRequest
+	0,   // 48: nucleus.v1.AuthService.Logout:input_type -> nucleus.v1.ProjectRequest
+	0,   // 49: nucleus.v1.AuthService.GetMe:input_type -> nucleus.v1.ProjectRequest
+	84,  // 50: nucleus.v1.AuthService.OperatorLogin:input_type -> google.protobuf.Empty
+	8,   // 51: nucleus.v1.AuthService.CompleteOperatorLogin:input_type -> nucleus.v1.OperatorLoginCompletion
+	9,   // 52: nucleus.v1.AuthService.BeginOperatorEnrollment:input_type -> nucleus.v1.OperatorChallenge
+	10,  // 53: nucleus.v1.AuthService.CompleteOperatorEnrollment:input_type -> nucleus.v1.OperatorEnrollmentConfirmation
+	84,  // 54: nucleus.v1.AuthService.OperatorRefresh:input_type -> google.protobuf.Empty
+	84,  // 55: nucleus.v1.AuthService.OperatorLogout:input_type -> google.protobuf.Empty
+	84,  // 56: nucleus.v1.AuthService.OperatorGetMe:input_type -> google.protobuf.Empty
+	84,  // 57: nucleus.v1.AuthService.OperatorStepUp:input_type -> google.protobuf.Empty
+	13,  // 58: nucleus.v1.AuthService.OperatorStepUpWithMFA:input_type -> nucleus.v1.OperatorStepUpRequest
+	13,  // 59: nucleus.v1.AuthService.RegenerateOperatorRecoveryCodes:input_type -> nucleus.v1.OperatorStepUpRequest
+	0,   // 60: nucleus.v1.AuthService.StepUp:input_type -> nucleus.v1.ProjectRequest
+	0,   // 61: nucleus.v1.AuthService.CompleteInvitation:input_type -> nucleus.v1.ProjectRequest
+	18,  // 62: nucleus.v1.DatabaseService.ListCollections:input_type -> nucleus.v1.ListCollectionsRequest
+	17,  // 63: nucleus.v1.DatabaseService.CreateCollection:input_type -> nucleus.v1.CreateCollectionRequest
+	20,  // 64: nucleus.v1.DatabaseService.ListRecords:input_type -> nucleus.v1.ListRecordsRequest
+	22,  // 65: nucleus.v1.DatabaseService.GetRecord:input_type -> nucleus.v1.GetRecordRequest
+	23,  // 66: nucleus.v1.DatabaseService.CreateRecord:input_type -> nucleus.v1.CreateRecordRequest
+	24,  // 67: nucleus.v1.DatabaseService.UpdateRecord:input_type -> nucleus.v1.UpdateRecordRequest
+	25,  // 68: nucleus.v1.DatabaseService.DeleteRecord:input_type -> nucleus.v1.DeleteRecordRequest
+	28,  // 69: nucleus.v1.StorageService.ListBuckets:input_type -> nucleus.v1.ListBucketsRequest
+	30,  // 70: nucleus.v1.StorageService.CreateBucket:input_type -> nucleus.v1.CreateBucketRequest
+	31,  // 71: nucleus.v1.StorageService.CreateUpload:input_type -> nucleus.v1.CreateUploadRequest
+	44,  // 72: nucleus.v1.StorageService.CompleteUpload:input_type -> nucleus.v1.CompleteUploadFrame
+	45,  // 73: nucleus.v1.StorageService.ListObjects:input_type -> nucleus.v1.ListObjectsRequest
+	47,  // 74: nucleus.v1.StorageService.GetObject:input_type -> nucleus.v1.GetObjectRequest
+	51,  // 75: nucleus.v1.StorageService.DeleteObject:input_type -> nucleus.v1.DeleteObjectRequest
+	47,  // 76: nucleus.v1.StorageService.CreateDownloadURL:input_type -> nucleus.v1.GetObjectRequest
+	34,  // 77: nucleus.v1.FunctionService.ListFunctions:input_type -> nucleus.v1.ListFunctionsRequest
+	36,  // 78: nucleus.v1.FunctionService.CreateFunction:input_type -> nucleus.v1.CreateFunctionRequest
+	37,  // 79: nucleus.v1.FunctionService.ListRevisions:input_type -> nucleus.v1.ListRevisionsRequest
+	39,  // 80: nucleus.v1.FunctionService.AddRevision:input_type -> nucleus.v1.AddFunctionRevisionRequest
+	40,  // 81: nucleus.v1.FunctionService.SetActiveRevision:input_type -> nucleus.v1.SetActiveRevisionRequest
+	2,   // 82: nucleus.v1.SecretService.ListMetadata:input_type -> nucleus.v1.ListSecretMetadataRequest
+	4,   // 83: nucleus.v1.SecretService.Create:input_type -> nucleus.v1.CreateSecretRequest
+	5,   // 84: nucleus.v1.SecretService.Rotate:input_type -> nucleus.v1.RotateSecretRequest
+	6,   // 85: nucleus.v1.SecretService.Revoke:input_type -> nucleus.v1.RevokeSecretRequest
+	60,  // 86: nucleus.v1.AdminService.CreateProject:input_type -> nucleus.v1.CreateProjectRequest
+	0,   // 87: nucleus.v1.AdminService.AdoptStarter:input_type -> nucleus.v1.ProjectRequest
+	58,  // 88: nucleus.v1.AdminService.ListProjects:input_type -> nucleus.v1.PageRequest
+	59,  // 89: nucleus.v1.AdminService.ListUsers:input_type -> nucleus.v1.ProjectPageRequest
+	65,  // 90: nucleus.v1.AdminService.CreateInvitation:input_type -> nucleus.v1.InviteRequest
+	67,  // 91: nucleus.v1.AdminService.DisableUser:input_type -> nucleus.v1.UserRequest
+	59,  // 92: nucleus.v1.AdminService.ListMemberships:input_type -> nucleus.v1.ProjectPageRequest
+	70,  // 93: nucleus.v1.AdminService.GrantRole:input_type -> nucleus.v1.RoleRequest
+	70,  // 94: nucleus.v1.AdminService.RevokeRole:input_type -> nucleus.v1.RoleRequest
+	59,  // 95: nucleus.v1.AdminService.ListSessions:input_type -> nucleus.v1.ProjectPageRequest
+	73,  // 96: nucleus.v1.AdminService.RevokeSession:input_type -> nucleus.v1.SessionRequest
+	74,  // 97: nucleus.v1.AdminService.ListPolicies:input_type -> nucleus.v1.PolicyRequest
+	78,  // 98: nucleus.v1.AdminService.ReplacePolicy:input_type -> nucleus.v1.ReplacePolicyRequest
+	79,  // 99: nucleus.v1.AdminService.PreviewPolicy:input_type -> nucleus.v1.PreviewPolicyRequest
+	59,  // 100: nucleus.v1.AdminService.ListProjectAudit:input_type -> nucleus.v1.ProjectPageRequest
+	58,  // 101: nucleus.v1.AdminService.ListPlatformAudit:input_type -> nucleus.v1.PageRequest
+	53,  // 102: nucleus.v1.AdminService.ListBucketPolicies:input_type -> nucleus.v1.BucketPolicyRequest
+	55,  // 103: nucleus.v1.AdminService.ReplaceBucketPolicies:input_type -> nucleus.v1.ReplaceBucketPoliciesRequest
+	7,   // 104: nucleus.v1.AuthService.Login:output_type -> nucleus.v1.Credentials
+	7,   // 105: nucleus.v1.AuthService.Refresh:output_type -> nucleus.v1.Credentials
+	84,  // 106: nucleus.v1.AuthService.Logout:output_type -> google.protobuf.Empty
+	14,  // 107: nucleus.v1.AuthService.GetMe:output_type -> nucleus.v1.Identity
+	7,   // 108: nucleus.v1.AuthService.OperatorLogin:output_type -> nucleus.v1.Credentials
+	7,   // 109: nucleus.v1.AuthService.CompleteOperatorLogin:output_type -> nucleus.v1.Credentials
+	11,  // 110: nucleus.v1.AuthService.BeginOperatorEnrollment:output_type -> nucleus.v1.OperatorProvisioning
+	7,   // 111: nucleus.v1.AuthService.CompleteOperatorEnrollment:output_type -> nucleus.v1.Credentials
+	7,   // 112: nucleus.v1.AuthService.OperatorRefresh:output_type -> nucleus.v1.Credentials
+	84,  // 113: nucleus.v1.AuthService.OperatorLogout:output_type -> google.protobuf.Empty
+	57,  // 114: nucleus.v1.AuthService.OperatorGetMe:output_type -> nucleus.v1.PlatformIdentity
+	84,  // 115: nucleus.v1.AuthService.OperatorStepUp:output_type -> google.protobuf.Empty
+	84,  // 116: nucleus.v1.AuthService.OperatorStepUpWithMFA:output_type -> google.protobuf.Empty
+	12,  // 117: nucleus.v1.AuthService.RegenerateOperatorRecoveryCodes:output_type -> nucleus.v1.OperatorRecoveryCodes
+	84,  // 118: nucleus.v1.AuthService.StepUp:output_type -> google.protobuf.Empty
+	84,  // 119: nucleus.v1.AuthService.CompleteInvitation:output_type -> google.protobuf.Empty
+	19,  // 120: nucleus.v1.DatabaseService.ListCollections:output_type -> nucleus.v1.ListCollectionsResponse
+	15,  // 121: nucleus.v1.DatabaseService.CreateCollection:output_type -> nucleus.v1.Collection
+	21,  // 122: nucleus.v1.DatabaseService.ListRecords:output_type -> nucleus.v1.ListRecordsResponse
+	16,  // 123: nucleus.v1.DatabaseService.GetRecord:output_type -> nucleus.v1.Record
+	16,  // 124: nucleus.v1.DatabaseService.CreateRecord:output_type -> nucleus.v1.Record
+	16,  // 125: nucleus.v1.DatabaseService.UpdateRecord:output_type -> nucleus.v1.Record
+	84,  // 126: nucleus.v1.DatabaseService.DeleteRecord:output_type -> google.protobuf.Empty
+	29,  // 127: nucleus.v1.StorageService.ListBuckets:output_type -> nucleus.v1.ListBucketsResponse
+	26,  // 128: nucleus.v1.StorageService.CreateBucket:output_type -> nucleus.v1.Bucket
+	41,  // 129: nucleus.v1.StorageService.CreateUpload:output_type -> nucleus.v1.UploadReservation
+	27,  // 130: nucleus.v1.StorageService.CompleteUpload:output_type -> nucleus.v1.Object
+	46,  // 131: nucleus.v1.StorageService.ListObjects:output_type -> nucleus.v1.ListObjectsResponse
+	50,  // 132: nucleus.v1.StorageService.GetObject:output_type -> nucleus.v1.GetObjectFrame
+	84,  // 133: nucleus.v1.StorageService.DeleteObject:output_type -> google.protobuf.Empty
+	52,  // 134: nucleus.v1.StorageService.CreateDownloadURL:output_type -> nucleus.v1.DownloadURL
+	35,  // 135: nucleus.v1.FunctionService.ListFunctions:output_type -> nucleus.v1.ListFunctionsResponse
+	32,  // 136: nucleus.v1.FunctionService.CreateFunction:output_type -> nucleus.v1.Function
+	38,  // 137: nucleus.v1.FunctionService.ListRevisions:output_type -> nucleus.v1.ListRevisionsResponse
+	33,  // 138: nucleus.v1.FunctionService.AddRevision:output_type -> nucleus.v1.FunctionRevision
+	32,  // 139: nucleus.v1.FunctionService.SetActiveRevision:output_type -> nucleus.v1.Function
+	3,   // 140: nucleus.v1.SecretService.ListMetadata:output_type -> nucleus.v1.ListSecretMetadataResponse
+	1,   // 141: nucleus.v1.SecretService.Create:output_type -> nucleus.v1.SecretMetadata
+	1,   // 142: nucleus.v1.SecretService.Rotate:output_type -> nucleus.v1.SecretMetadata
+	84,  // 143: nucleus.v1.SecretService.Revoke:output_type -> google.protobuf.Empty
+	61,  // 144: nucleus.v1.AdminService.CreateProject:output_type -> nucleus.v1.Project
+	61,  // 145: nucleus.v1.AdminService.AdoptStarter:output_type -> nucleus.v1.Project
+	62,  // 146: nucleus.v1.AdminService.ListProjects:output_type -> nucleus.v1.ProjectPage
+	64,  // 147: nucleus.v1.AdminService.ListUsers:output_type -> nucleus.v1.UserPage
+	66,  // 148: nucleus.v1.AdminService.CreateInvitation:output_type -> nucleus.v1.Invitation
+	84,  // 149: nucleus.v1.AdminService.DisableUser:output_type -> google.protobuf.Empty
+	69,  // 150: nucleus.v1.AdminService.ListMemberships:output_type -> nucleus.v1.MembershipPage
+	84,  // 151: nucleus.v1.AdminService.GrantRole:output_type -> google.protobuf.Empty
+	84,  // 152: nucleus.v1.AdminService.RevokeRole:output_type -> google.protobuf.Empty
+	72,  // 153: nucleus.v1.AdminService.ListSessions:output_type -> nucleus.v1.SessionPage
+	84,  // 154: nucleus.v1.AdminService.RevokeSession:output_type -> google.protobuf.Empty
+	77,  // 155: nucleus.v1.AdminService.ListPolicies:output_type -> nucleus.v1.PolicySet
+	77,  // 156: nucleus.v1.AdminService.ReplacePolicy:output_type -> nucleus.v1.PolicySet
+	80,  // 157: nucleus.v1.AdminService.PreviewPolicy:output_type -> nucleus.v1.PolicyPreview
+	82,  // 158: nucleus.v1.AdminService.ListProjectAudit:output_type -> nucleus.v1.AuditPage
+	82,  // 159: nucleus.v1.AdminService.ListPlatformAudit:output_type -> nucleus.v1.AuditPage
+	56,  // 160: nucleus.v1.AdminService.ListBucketPolicies:output_type -> nucleus.v1.BucketPolicySet
+	56,  // 161: nucleus.v1.AdminService.ReplaceBucketPolicies:output_type -> nucleus.v1.BucketPolicySet
+	104, // [104:162] is the sub-list for method output_type
+	46,  // [46:104] is the sub-list for method input_type
+	46,  // [46:46] is the sub-list for extension type_name
+	46,  // [46:46] is the sub-list for extension extendee
+	0,   // [0:46] is the sub-list for field type_name
 }
 
 func init() { file_nucleus_v1_database_proto_init() }
@@ -4603,43 +6047,44 @@ func file_nucleus_v1_database_proto_init() {
 	if File_nucleus_v1_database_proto != nil {
 		return
 	}
-	file_nucleus_v1_database_proto_msgTypes[6].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[7].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[8].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[9].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[12].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[13].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[16].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[17].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[2].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[18].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[19].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[20].OneofWrappers = []any{}
 	file_nucleus_v1_database_proto_msgTypes[21].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[23].OneofWrappers = []any{
+	file_nucleus_v1_database_proto_msgTypes[24].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[25].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[28].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[29].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[42].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[44].OneofWrappers = []any{
 		(*CompleteUploadFrame_Start)(nil),
 		(*CompleteUploadFrame_Chunk)(nil),
 	}
-	file_nucleus_v1_database_proto_msgTypes[24].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[25].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[29].OneofWrappers = []any{
+	file_nucleus_v1_database_proto_msgTypes[45].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[46].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[50].OneofWrappers = []any{
 		(*GetObjectFrame_Metadata)(nil),
 		(*GetObjectFrame_Chunk)(nil),
 	}
-	file_nucleus_v1_database_proto_msgTypes[34].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[37].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[38].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[41].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[43].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[48].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[51].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[57].OneofWrappers = []any{}
-	file_nucleus_v1_database_proto_msgTypes[61].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[55].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[58].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[59].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[62].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[64].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[69].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[72].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[78].OneofWrappers = []any{}
+	file_nucleus_v1_database_proto_msgTypes[82].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_nucleus_v1_database_proto_rawDesc), len(file_nucleus_v1_database_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   62,
+			NumMessages:   83,
 			NumExtensions: 0,
-			NumServices:   4,
+			NumServices:   6,
 		},
 		GoTypes:           file_nucleus_v1_database_proto_goTypes,
 		DependencyIndexes: file_nucleus_v1_database_proto_depIdxs,

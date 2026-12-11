@@ -19,8 +19,8 @@ type ProjectRoleDefinition struct {
 
 // Keep permission JSON sorted to compare equivalent legacy permission sets.
 var builtInProjectRoles = []ProjectRoleDefinition{
-	{ProjectOwnerRoleName, ProjectOwnerRoleName, `["audit.read","bucket.create","bucket.read","collection.create","collection.read","membership.manage","object.create","object.delete","object.read","policy.manage","record.delete","record.read","record.write","user.manage"]`},
-	{"administrator", "administrator", `["audit.read","bucket.create","bucket.read","collection.read","membership.manage","object.create","object.delete","object.read","policy.manage","user.manage"]`},
+	{ProjectOwnerRoleName, ProjectOwnerRoleName, `["audit.read","bucket.create","bucket.read","collection.create","collection.read","function.manage","membership.manage","object.create","object.delete","object.read","policy.manage","record.delete","record.read","record.write","secret.manage","user.manage"]`},
+	{"administrator", "administrator", `["audit.read","bucket.create","bucket.read","collection.read","function.manage","membership.manage","object.create","object.delete","object.read","policy.manage","secret.manage","user.manage"]`},
 	{"developer", "developer", `["bucket.read","collection.read"]`},
 	{"auditor", "auditor", `["audit.read"]`},
 	{"application-user", "application user", `["object.create","object.delete","object.read","record.delete","record.read","record.write"]`},

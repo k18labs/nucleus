@@ -33,7 +33,7 @@ func TestEnrollLoginAndPersistOnlyTokenHashes(t *testing.T) {
 	if _, err := service.EnrollOperator(ctx, token, "other@example.test", "another long passphrase"); !errors.Is(err, ErrInvalidEnrollment) {
 		t.Fatalf("EnrollOperator(reuse) error = %v, want ErrInvalidEnrollment", err)
 	}
-	credentials, err := service.AuthenticateOperator(ctx, "admin@example.test", "a long passphrase for tests")
+	credentials, err := authenticateOperatorForTest(t, ctx, service, "admin@example.test", "a long passphrase for tests")
 	if err != nil {
 		t.Fatalf("AuthenticateOperator() error = %v", err)
 	}
@@ -100,7 +100,7 @@ func TestRefreshRotatesAndReplayRevokesFamily(t *testing.T) {
 	db := openAuthDB(t)
 	service := newTestService(t, db)
 	principal := enrollTestOperator(t, service, db)
-	first, err := service.AuthenticateOperator(ctx, "admin@example.test", "a long passphrase for tests")
+	first, err := authenticateOperatorForTest(t, ctx, service, "admin@example.test", "a long passphrase for tests")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestSuccessfulLoginRehashesOldPasswordParameters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newService.AuthenticateOperator(ctx, "admin@example.test", "a long passphrase for tests"); err != nil {
+	if _, err := authenticateOperatorForTest(t, ctx, newService, "admin@example.test", "a long passphrase for tests"); err != nil {
 		t.Fatal(err)
 	}
 	var hash string
@@ -184,7 +184,7 @@ func TestConcurrentRefreshSerializesAndDetectsReplay(t *testing.T) {
 	db := openAuthDB(t)
 	service := newTestService(t, db)
 	enrollTestOperator(t, service, db)
-	credentials, err := service.AuthenticateOperator(ctx, "admin@example.test", "a long passphrase for tests")
+	credentials, err := authenticateOperatorForTest(t, ctx, service, "admin@example.test", "a long passphrase for tests")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestDisableOperatorRevokesAllSessions(t *testing.T) {
 	db := openAuthDB(t)
 	service := newTestService(t, db)
 	principal := enrollTestOperator(t, service, db)
-	credentials, err := service.AuthenticateOperator(ctx, "admin@example.test", "a long passphrase for tests")
+	credentials, err := authenticateOperatorForTest(t, ctx, service, "admin@example.test", "a long passphrase for tests")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ func TestResolveProjectScopeRequiresLiveMembershipAndAggregatesRoles(t *testing.
 	db := openAuthDB(t)
 	service := newTestService(t, db)
 	principal := enrollTestOperator(t, service, db)
-	credentials, err := service.AuthenticateOperator(ctx, "admin@example.test", "a long passphrase for tests")
+	credentials, err := authenticateOperatorForTest(t, ctx, service, "admin@example.test", "a long passphrase for tests")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -390,7 +390,7 @@ func defaultConfig() Config {
 			TicketLimit:       1024,
 			TicketsPerSession: 4,
 			MaxConnections:    256, MaxSubscriptionsPerConnection: 8, QueueEvents: 64,
-			MaxFrameBytes: 16 << 10, ReplayPageSize: 100, PollInterval: 250 * time.Millisecond,
+			MaxFrameBytes: 16 << 10, ReplayPageSize: 100, PollInterval: 50 * time.Millisecond,
 			Retention: 7 * 24 * time.Hour, TicketCleanupInterval: time.Minute, IdentityCheckInterval: 5 * time.Second,
 		},
 	}

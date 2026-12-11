@@ -25,16 +25,21 @@ import (
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/config"
 	"github.com/k18labs/nucleus/internal/database"
+	functionservice "github.com/k18labs/nucleus/internal/functions"
 	"github.com/k18labs/nucleus/internal/gateway"
 	grpcapi "github.com/k18labs/nucleus/internal/gateway/grpc"
 	"github.com/k18labs/nucleus/internal/gateway/rest"
 	wsadapter "github.com/k18labs/nucleus/internal/gateway/websocket"
+	"github.com/k18labs/nucleus/internal/observability"
+	"github.com/k18labs/nucleus/internal/operator_mfa"
 	"github.com/k18labs/nucleus/internal/outbox"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
 	"github.com/k18labs/nucleus/internal/persistence/postgres"
 	"github.com/k18labs/nucleus/internal/policy"
 	"github.com/k18labs/nucleus/internal/projects"
 	"github.com/k18labs/nucleus/internal/queues"
 	"github.com/k18labs/nucleus/internal/realtime"
+	"github.com/k18labs/nucleus/internal/secrets"
 	"github.com/k18labs/nucleus/internal/storage"
 	"github.com/k18labs/nucleus/internal/storage/local"
 	s3storage "github.com/k18labs/nucleus/internal/storage/s3"
@@ -123,28 +128,34 @@ func canonicalDatabasePath(path string) (string, error) {
 
 // App owns the standalone listeners, database, repositories, and instance lock.
 type App struct {
-	storageLock  *StorageLock
-	httpHandlers sync.RWMutex
-	blobs        storage.BlobStore
-	storage      *storage.Service
-	tickets      *realtime.Tickets
-	realtimeHub  *realtime.Hub
-	wsHandler    *wsadapter.Handler
-	hubCancel    context.CancelFunc
-	hubDone      chan struct{}
-	queues       *embeddedQueues
-	server       *http.Server
-	grpcServer   *grpc.Server
-	grpcListener net.Listener
-	listener     net.Listener
-	db           *sql.DB
-	projects     projects.Repository
-	lock         *DatabaseLock
-	postgresLock *postgresLocalLock
-	logger       *slog.Logger
-	ready        atomic.Bool
-	close        sync.Once
-	closeErr     error
+	storageLock           *StorageLock
+	httpHandlers          sync.RWMutex
+	blobs                 storage.BlobStore
+	storage               *storage.Service
+	secrets               *secrets.Service
+	tickets               *realtime.Tickets
+	realtimeHub           *realtime.Hub
+	wsHandler             *wsadapter.Handler
+	hubCancel             context.CancelFunc
+	hubDone               chan struct{}
+	storageRecoveryCancel context.CancelFunc
+	storageRecoveryDone   chan struct{}
+	queues                *embeddedQueues
+	api                   *rest.Handler
+	operatorMFA           *operator_mfa.Service
+	server                *http.Server
+	grpcServer            *grpc.Server
+	grpcListener          net.Listener
+	listener              net.Listener
+	db                    *sql.DB
+	repositories          *dbx.DB
+	projects              projects.Repository
+	lock                  *DatabaseLock
+	postgresLock          *postgresLocalLock
+	logger                *slog.Logger
+	ready                 atomic.Bool
+	close                 sync.Once
+	closeErr              error
 }
 
 // Start validates the listeners, opens and migrates the configured database,
@@ -180,6 +191,12 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	grpcTLS, err := cfg.Server.ListenerTLS(cfg.Server.GRPCListen)
 	if err != nil {
 		return nil, err
+	}
+	// Validate installation secret material before migrations or storage
+	// recovery can make any changes to the configured state.
+	keyring, err := secrets.LoadKeyring(cfg.Security.KeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load secret keyring: %w", err)
 	}
 	lock, err := LockSQLiteDatabase(cfg.Database)
 	if err != nil {
@@ -290,8 +307,16 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		ReservationTTL:       cfg.Limits.StorageReservationTTL,
 	}
 	repositoryDB := db.Repositories()
+	secretService, err := secrets.NewService(repositoryDB, keyring)
+	if err != nil {
+		return nil, fmt.Errorf("initialize secret service: %w", err)
+	}
 	policies := policy.NewSQLiteRepository(repositoryDB)
-	files, err := storage.NewService(storage.NewSQLiteRepository(repositoryDB, limits), blobs, policies, audit.NewRepository(repositoryDB), limits, publicOrigin)
+	storageRepository := storage.NewSQLiteRepository(repositoryDB, limits)
+	if repositoryDB.Dialect() == dbx.Postgres {
+		storageRepository = storage.NewPostgresRepository(repositoryDB, limits)
+	}
+	files, err := storage.NewService(storageRepository, blobs, policies, audit.NewRepository(repositoryDB), limits, publicOrigin)
 	if err != nil {
 		return nil, err
 	}
@@ -314,6 +339,11 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	if err != nil {
 		return nil, err
 	}
+	operatorMFAService := operator_mfa.NewService(keyring, nil)
+	functionService, err := functionservice.NewService(repositoryDB, authService)
+	if err != nil {
+		return nil, fmt.Errorf("initialize function service: %w", err)
+	}
 	dataService := database.NewService(database.NewSQLiteRepository(repositoryDB), policies)
 	tickets, err := realtime.NewTickets(authService, realtime.TicketConfig{TTL: cfg.Realtime.TicketTTL, GlobalLimit: cfg.Realtime.TicketLimit, PerSessionLimit: cfg.Realtime.TicketsPerSession})
 	if err != nil {
@@ -333,6 +363,20 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	}
 	administration := admin.NewService(repositoryDB, authService)
 	api := rest.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, administration, publicOrigin, files)
+	metrics := observability.New()
+	metrics.ObserveHTTP("GET", http.StatusOK, 0)
+	metrics.SetRuntimeSources(db.pool, realtimeHub)
+	repositoryDB.SetTransactionObserver(metrics.ObserveTransaction)
+	queueRepo, err := queues.NewRepository(repositoryDB, cfg.Queues.ProjectConcurrencyLimit)
+	if err != nil {
+		return nil, fmt.Errorf("initialize queue metrics repository: %w", err)
+	}
+	metrics.SetQueueSource(queueRepo)
+	metrics.SetStorageSource(storageRepository)
+	api.SetMetrics(metrics)
+	api.SetOperatorMFA(operatorMFAService)
+	api.SetSecrets(secretService)
+	api.SetFunctions(functionService)
 	api.SetRealtimeTickets(tickets)
 	var embedded *embeddedQueues
 	if cfg.Database.Driver == config.DatabaseSQLite && !handlers.Empty() {
@@ -344,6 +388,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		if err != nil {
 			return nil, fmt.Errorf("initialize embedded queues: %w", err)
 		}
+		metrics.SetWorkerSource(embedded)
 		defer func() {
 			if cleanupDB {
 				_ = embedded.stop()
@@ -368,12 +413,15 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	if tlsConfig != nil {
 		listener = tls.NewListener(listener, tlsConfig)
 	}
-	grpcServer := grpcapi.New(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, grpcTLS, logger, administration, publicOrigin, files)
+	grpcServer := grpcapi.NewWithServicesAndMetrics(authService, dataService, cursors, limiter, cfg.Limits.RequestBytes, grpcTLS, logger, administration, publicOrigin, files, functionService, secretService, metrics, operatorMFAService)
 	app := &App{
 		queues:       embedded,
+		api:          api,
+		operatorMFA:  operatorMFAService,
 		storageLock:  storageLock,
 		blobs:        blobs,
 		storage:      files,
+		secrets:      secretService,
 		tickets:      tickets,
 		realtimeHub:  realtimeHub,
 		wsHandler:    wsHandler,
@@ -381,6 +429,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		grpcListener: grpcListener,
 		grpcServer:   grpcServer,
 		db:           db.pool,
+		repositories: repositoryDB,
 		projects:     catalog,
 		lock:         lock,
 		postgresLock: pgLock,
@@ -389,6 +438,7 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 	mux := http.NewServeMux()
 	mux.Handle("/console/", console.Handler())
 	mux.Handle("/v1/realtime", wsHandler)
+	mux.Handle("/metrics", api)
 	mux.Handle("/v1/", api)
 	mux.HandleFunc("/health/live", healthHandler(func() bool { return true }))
 	mux.HandleFunc("/health/ready", healthHandler(app.acceptingRequests))
@@ -440,6 +490,13 @@ func start(ctx context.Context, cfg config.Config, logger *slog.Logger, limiter 
 		default:
 		}
 	}
+	recoveryCtx, recoveryCancel := context.WithCancel(context.Background())
+	app.storageRecoveryCancel = recoveryCancel
+	app.storageRecoveryDone = make(chan struct{})
+	go func() {
+		defer close(app.storageRecoveryDone)
+		runStorageDeletionRecovery(recoveryCtx, catalog, files, logger)
+	}()
 	app.ready.Store(true)
 	cleanupBlobs = false
 	cleanupDB = false
@@ -552,18 +609,32 @@ func (a *App) Close() error {
 		if a.hubCancel != nil {
 			a.hubCancel()
 		}
-		if a.hubDone != nil {
+		if a.storageRecoveryCancel != nil {
+			a.storageRecoveryCancel()
+		}
+		if a.storageRecoveryDone != nil {
 			select {
-			case <-a.hubDone:
+			case <-a.storageRecoveryDone:
 			case <-shutdownCtx.Done():
 			}
 		}
 		var realtimeErr error
+		if a.hubDone != nil {
+			select {
+			case <-a.hubDone:
+			case <-shutdownCtx.Done():
+				realtimeErr = errors.Join(realtimeErr, fmt.Errorf("wait for realtime dispatcher: %w", shutdownCtx.Err()))
+			}
+		}
 		if a.realtimeHub != nil {
-			realtimeErr = errors.Join(realtimeErr, a.realtimeHub.Close(shutdownCtx))
+			if err := a.realtimeHub.Close(shutdownCtx); err != nil {
+				realtimeErr = errors.Join(realtimeErr, fmt.Errorf("close realtime hub: %w", err))
+			}
 		}
 		if a.wsHandler != nil {
-			realtimeErr = errors.Join(realtimeErr, a.wsHandler.Close(shutdownCtx))
+			if err := a.wsHandler.Close(shutdownCtx); err != nil {
+				realtimeErr = errors.Join(realtimeErr, fmt.Errorf("close WebSocket handlers: %w", err))
+			}
 		}
 		grpcStopped := make(chan struct{})
 		go func() {
@@ -572,25 +643,28 @@ func (a *App) Close() error {
 		}()
 		shutdownErr := a.server.Shutdown(shutdownCtx)
 		if shutdownErr != nil {
-			shutdownErr = errors.Join(shutdownErr, a.server.Close())
+			shutdownErr = errors.Join(fmt.Errorf("shutdown HTTP server: %w", shutdownErr), a.server.Close())
 		}
 		select {
 		case <-grpcStopped:
 		case <-shutdownCtx.Done():
+			shutdownErr = errors.Join(shutdownErr, fmt.Errorf("stop gRPC server gracefully: %w", shutdownCtx.Err()))
 			a.grpcServer.Stop()
 			<-grpcStopped
 		}
 		listenerErr := errors.Join(closeListener(a.listener), closeListener(a.grpcListener))
 		var queueErr error
 		if a.queues != nil {
-			queueErr = a.queues.stop()
+			if err := a.queues.stop(); err != nil {
+				queueErr = fmt.Errorf("stop embedded queues: %w", err)
+			}
 		}
 		// A forced HTTP close cancels requests but can return while a handler
 		// is finishing compensation. Wait until those handlers release their readers.
 		a.httpHandlers.Lock()
 		blobErr := errors.Join(a.blobs.Close(), a.storageLock.Close())
 		postgresLockErr := a.postgresLock.Close()
-		dbErr := a.db.Close()
+		dbErr := errors.Join(a.repositories.CloseStatements(), a.db.Close())
 		a.httpHandlers.Unlock()
 		lockErr := a.lock.Close()
 		a.closeErr = errors.Join(realtimeErr, queueErr, shutdownErr, listenerErr, blobErr, postgresLockErr, dbErr, lockErr)

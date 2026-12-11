@@ -11,10 +11,11 @@ import (
 )
 
 type Page struct {
-	Query  PageQuery
-	Filter *policy.Expression
-	After  time.Time
-	ID     string
+	Query   PageQuery
+	Filter  *policy.Expression
+	After   time.Time
+	SortKey string
+	ID      string
 }
 
 // Page binds a list request to its authenticated principal, project and resource.
@@ -39,12 +40,23 @@ func (c *Cursors) Page(scope identity.ProjectScope, path string, limit *int64, c
 	p.Query = PageQuery{Project: scope.ProjectID(), Principal: string(principal.Type()) + "/" + principal.ID(), Path: path, FilterHash: hex.EncodeToString(sum[:]), Limit: size}
 	if cursor != nil {
 		var err error
-		p.After, p.ID, err = c.Decode(*cursor, p.Query, time.Now())
+		p.After, p.SortKey, p.ID, err = c.DecodePosition(*cursor, p.Query, time.Now())
 		if err != nil {
 			return p, database.ErrInvalid
 		}
 	}
 	return p, nil
+}
+
+func (c *Cursors) NextKey(p Page, key, id string, more bool) (*string, error) {
+	if !more {
+		return nil, nil
+	}
+	token, err := c.EncodeKey(p.Query, key, id, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	return &token, nil
 }
 
 func (c *Cursors) Next(p Page, at time.Time, id string, more bool) (*string, error) {

@@ -16,6 +16,7 @@ import (
 	"github.com/k18labs/nucleus/internal/config"
 	"github.com/k18labs/nucleus/internal/core"
 	"github.com/k18labs/nucleus/internal/persistence/sqlite"
+	"github.com/k18labs/nucleus/internal/secrets"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -31,10 +32,19 @@ type fixture struct {
 // Public listeners serve every assertion. SQL only provisions the test identities,
 // policy changes and fixtures for operations without a public administrative API.
 func startFixture(t testing.TB) *fixture {
+	return startFixtureWithPollInterval(t, config.Default().Realtime.PollInterval)
+}
+
+func startFixtureWithPollInterval(t testing.TB, realtimePollInterval time.Duration) *fixture {
 	t.Helper()
 	cfg := config.Default()
+	cfg.Realtime.PollInterval = realtimePollInterval
 	cfg.Storage.Path = filepath.Join(t.TempDir(), "objects")
 	cfg.Database.Path = filepath.Join(t.TempDir(), "test.db")
+	cfg.Security.KeyFile = filepath.Join(t.TempDir(), "keys", "master.key")
+	if _, err := secrets.EnsureKeyring(cfg.Security.KeyFile, nil); err != nil {
+		t.Fatal(err)
+	}
 	cfg.Server.Listen, cfg.Server.GRPCListen = "127.0.0.1:0", "127.0.0.1:0"
 	app, err := core.Start(t.Context(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {

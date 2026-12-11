@@ -15,12 +15,85 @@ export interface ProjectRequest {
   projectId: string;
 }
 
+export interface SecretMetadata {
+  id: string;
+  projectId: string;
+  name: string;
+  activeVersion: bigint;
+  createdAt: Timestamp | undefined;
+  updatedAt: Timestamp | undefined;
+}
+
+export interface ListSecretMetadataRequest {
+  projectId: string;
+  limit?: bigint | undefined;
+  cursor: string;
+}
+
+export interface ListSecretMetadataResponse {
+  items: SecretMetadata[];
+  nextCursor: string;
+}
+
+export interface CreateSecretRequest {
+  projectId: string;
+  name: string;
+  value: Uint8Array;
+}
+
+export interface RotateSecretRequest {
+  projectId: string;
+  secretId: string;
+  value: Uint8Array;
+}
+
+export interface RevokeSecretRequest {
+  projectId: string;
+  secretId: string;
+}
+
 export interface Credentials {
   accessToken: string;
   refreshToken: string;
   accessExpiresAt: Timestamp | undefined;
   refreshExpiresAt: Timestamp | undefined;
   tokenType: string;
+  /** When true, fields 1-5 are empty and login_challenge is restricted to MFA. */
+  mfaRequired: boolean;
+  mfaEnrollmentRequired: boolean;
+  loginChallenge: string;
+  loginChallengeExpiresAt:
+    | Timestamp
+    | undefined;
+  /** Populated only in the one-time initial enrollment response. */
+  recoveryCodes: string[];
+}
+
+export interface OperatorLoginCompletion {
+  challengeToken: string;
+  code: string;
+}
+
+export interface OperatorChallenge {
+  challengeToken: string;
+}
+
+export interface OperatorEnrollmentConfirmation {
+  challengeToken: string;
+  code: string;
+}
+
+export interface OperatorProvisioning {
+  provisioningUri: string;
+}
+
+export interface OperatorRecoveryCodes {
+  codes: string[];
+}
+
+export interface OperatorStepUpRequest {
+  password: string;
+  code: string;
 }
 
 export interface Identity {
@@ -155,6 +228,63 @@ export interface CreateUploadRequest {
   projectId: string;
   bucketId: string;
   expectedSize: bigint;
+}
+
+export interface FunctionMessage {
+  id: string;
+  projectId: string;
+  name: string;
+  activeRevisionId: string;
+  createdAt: Timestamp | undefined;
+  updatedAt: Timestamp | undefined;
+}
+
+export interface FunctionRevision {
+  id: string;
+  functionId: string;
+  version: bigint;
+  artifactDigest: string;
+  manifestJson: Uint8Array;
+  createdAt: Timestamp | undefined;
+}
+
+export interface ListFunctionsRequest {
+  projectId: string;
+  limit: number;
+}
+
+export interface ListFunctionsResponse {
+  items: FunctionMessage[];
+}
+
+export interface CreateFunctionRequest {
+  projectId: string;
+  name: string;
+  artifact: Uint8Array;
+  manifestJson: Uint8Array;
+}
+
+export interface ListRevisionsRequest {
+  projectId: string;
+  functionId: string;
+  limit: number;
+}
+
+export interface ListRevisionsResponse {
+  items: FunctionRevision[];
+}
+
+export interface AddFunctionRevisionRequest {
+  projectId: string;
+  functionId: string;
+  artifact: Uint8Array;
+  manifestJson: Uint8Array;
+}
+
+export interface SetActiveRevisionRequest {
+  projectId: string;
+  functionId: string;
+  revisionId: string;
 }
 
 export interface UploadReservation {

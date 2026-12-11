@@ -121,6 +121,12 @@
     },
     "version": "v1.29.0"
   },
+  "github.com/boombuler/barcode": {
+    "notices": {
+      "LICENSE": "36d2e94c565d51a5146d729e6be6a3d26168d473d97c94011b13700e82c622e4"
+    },
+    "version": "v1.0.1-0.20190219062509-6c824513bacc"
+  },
   "github.com/coder/websocket": {
     "notices": {
       "LICENSE.txt": "cc0975a5f6305145bdd7b41ce9479632fdac3870e6ac4281f28017f18c767c4e"
@@ -181,6 +187,13 @@
     },
     "version": "v1.1.0"
   },
+  "github.com/pquerna/otp": {
+    "notices": {
+      "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "NOTICE": "6aa75b508da9d9d1686352aa5f36bb5f926958c826cfccdf64ad721de4d125c1"
+    },
+    "version": "v1.5.0"
+  },
   "github.com/remyoudompheng/bigfft": {
     "notices": {
       "LICENSE": "dd26a7abddd02e2d0aba97805b31f248ef7835d9e10da289b22e3b8ab78b324d"
@@ -197,7 +210,7 @@
     "notices": {
       "LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
     },
-    "version": "v0.63.0"
+    "version": "v0.64.0"
   },
   "golang.org/x/sync": {
     "notices": {

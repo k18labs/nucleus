@@ -34,11 +34,22 @@ type countingOutbox struct {
 type countingAuthHub struct {
 	authHub
 	validations atomic.Int64
+	combined    atomic.Int64
 }
 
 func (a *countingAuthHub) ValidateAccess(ctx context.Context, token string) (auth.AuthenticatedPrincipal, error) {
 	a.validations.Add(1)
 	return a.authHub.ValidateAccess(ctx, token)
+}
+
+func (a *countingAuthHub) ValidateAccessAndResolveProjectScope(ctx context.Context, token, projectID string) (auth.AuthenticatedPrincipal, identity.ProjectScope, error) {
+	a.combined.Add(1)
+	principal, err := a.authHub.ValidateAccess(ctx, token)
+	if err != nil {
+		return auth.AuthenticatedPrincipal{}, identity.ProjectScope{}, err
+	}
+	scope, err := a.authHub.ResolveProjectScope(ctx, principal, projectID)
+	return principal, scope, err
 }
 
 type failOncePolicyRepository struct {
@@ -176,7 +187,7 @@ func readMessage(t testing.TB, c *Connection) Message {
 	return Message{}
 }
 
-func TestHubPollsOneBoundedPagePerSubscriptionAndFansOutInOrder(t *testing.T) {
+func TestHubPollsOneBoundedPagePerCursorAndFansOutInOrder(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.MaxConnections = 24
 	cfg.MaxSubscriptionsPerConnection = 1
@@ -199,8 +210,8 @@ func TestHubPollsOneBoundedPagePerSubscriptionAndFansOutInOrder(t *testing.T) {
 	if err := h.hub.poll(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.events.listAfterCalls.Load(); got != clients {
-		t.Fatalf("ListAfter queries=%d for %d same-project clients, want one per subscription", got, clients)
+	if got := h.events.listAfterCalls.Load(); got != 1 {
+		t.Fatalf("ReadReplayPage queries=%d for %d same-project subscriptions at one cursor; want 1", got, clients)
 	}
 	if got := h.hub.Stats(); got.QueuedEvents != clients {
 		t.Fatalf("queued event stat=%d, want %d", got.QueuedEvents, clients)
@@ -217,8 +228,8 @@ func TestHubPollsOneBoundedPagePerSubscriptionAndFansOutInOrder(t *testing.T) {
 	if err := h.hub.poll(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.events.listAfterCalls.Load(); got != clients*2 {
-		t.Fatalf("ListAfter queries after second bounded page=%d, want %d", got, clients*2)
+	if got := h.events.listAfterCalls.Load(); got != 2 {
+		t.Fatalf("ReadReplayPage queries after second bounded page=%d, want 2 total", got)
 	}
 	for i, c := range connections {
 		m2 := readMessage(t, c)
@@ -2520,17 +2531,17 @@ func TestRetentionCleanupDoesNotBlockRealtimePolling(t *testing.T) {
 		t.Fatal("retention worker did not start")
 	}
 	priorPages := blocking.listAfterCalls.Load()
-	priorValidations := countingAuth.validations.Load()
+	priorValidations := countingAuth.combined.Load()
 	fresh := h.record(t, "after-prune-barrier")
 	freshEvent := h.append(t, fresh, outbox.EventRecordCreated)
 	deadline := time.Now().Add(time.Second)
-	for (blocking.listAfterCalls.Load() <= priorPages || countingAuth.validations.Load() <= priorValidations) && time.Now().Before(deadline) {
+	for (blocking.listAfterCalls.Load() <= priorPages || countingAuth.combined.Load() <= priorValidations) && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if blocking.listAfterCalls.Load() <= priorPages {
 		t.Fatal("fresh poll did not run while retention prune was blocked")
 	}
-	if countingAuth.validations.Load() <= priorValidations {
+	if countingAuth.combined.Load() <= priorValidations {
 		t.Fatal("identity refresh did not run while retention prune was blocked")
 	}
 	msg := readMessage(t, c)

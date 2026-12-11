@@ -1,9 +1,15 @@
 package core
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha1"
+	"encoding/base32"
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,7 +19,10 @@ import (
 
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/bootstrap"
+	"github.com/k18labs/nucleus/internal/gateway"
+	"github.com/k18labs/nucleus/internal/operator_mfa"
 	"github.com/k18labs/nucleus/internal/persistence/dbx"
+	"github.com/k18labs/nucleus/internal/secrets"
 )
 
 // Start an isolated real HTTP application with temporary SQLite storage. The
@@ -26,7 +35,7 @@ func TestConsoleChromium(t *testing.T) {
 	// installations. Each runs with the production per-IP credential budget.
 	for _, group := range []struct{ name, flag, pattern string }{
 		{"workflow", "--grep", "@workflow"}, {"proof", "--grep", "@proof"}, {"adoption", "--grep", "@adoption"},
-		{"locking", "--grep", "@locking"}, {"realtime", "--grep", "@realtime"}, {"interface", "--grep-invert", "@workflow|@proof|@adoption|@locking|@realtime"},
+		{"locking", "--grep", "@locking"}, {"realtime", "--grep", "@realtime"}, {"mfa", "--grep", "@mfa"}, {"interface", "--grep-invert", "@workflow|@proof|@adoption|@locking|@realtime|@mfa"},
 	} {
 		t.Run(group.name, func(t *testing.T) { runConsoleBrowser(t, group.flag, group.pattern) })
 	}
@@ -65,7 +74,15 @@ func runConsoleBrowser(t *testing.T, flag, pattern string) {
 		}
 	}
 	cfg.Server.PublicURL = origin
-	app, err := Start(t.Context(), cfg, discardLogger())
+	// Each simulated request advances the isolated fixture clock so a browser
+	// workflow can exercise multiple protected actions without sleeping for
+	// real production rate-limit windows.
+	limiterTime := time.Now()
+	limiter := gateway.NewCredentialLimiter(func() time.Time {
+		limiterTime = limiterTime.Add(time.Minute)
+		return limiterTime
+	})
+	app, err := start(t.Context(), cfg, discardLogger(), limiter, builtInQueueHandlers())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,6 +101,9 @@ func runConsoleBrowser(t *testing.T, flag, pattern string) {
 		t.Fatal(err)
 	}
 	roles := []string{"operator", "auditor"}
+	var operatorSeed, auditorSeed string
+	var operatorRecovery, auditorRecovery []string
+	var initialOperator auth.Credentials
 	if starter != "" {
 		// Use the local init credential to enroll the first operator, as the
 		// CLI does after it reads a password from the operator's terminal.
@@ -98,10 +118,25 @@ func runConsoleBrowser(t *testing.T, flag, pattern string) {
 		if _, err := service.EnrollOperator(t.Context(), raw, "operator@example.test", pass); err != nil {
 			t.Fatal(err)
 		}
+		keyring, err := secrets.LoadKeyring(cfg.Security.KeyFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app.operatorMFA = operator_mfa.NewService(keyring, nil)
+		operatorSeed, operatorRecovery, initialOperator = enrollConsoleMFA(t, app, dbx.New(app.db, dbx.SQLite), pw, "operator@example.test", pass)
 		roles = nil
 	}
 	for _, role := range roles {
 		if _, err := app.db.Exec(`INSERT INTO operators(id,normalized_email,password_hash,status,created_at,platform_role) VALUES (?,?,?,'active',?,?)`, role, role+"@example.test", hash, time.Now().UTC().Format(time.RFC3339Nano), role); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if starter == "" && pattern != "@mfa" {
+		operatorSeed, operatorRecovery, initialOperator = enrollConsoleMFA(t, app, dbx.New(app.db, dbx.SQLite), pw, "operator@example.test", pass)
+		auditorSeed, auditorRecovery, _ = enrollConsoleMFA(t, app, dbx.New(app.db, dbx.SQLite), pw, "auditor@example.test", pass)
+	}
+	if initialOperator.AccessToken != "" {
+		if _, err := app.db.Exec(`UPDATE sessions SET revoked_at=? WHERE id=?`, time.Now().UTC().Format(time.RFC3339Nano), initialOperator.SessionID); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -111,11 +146,62 @@ func runConsoleBrowser(t *testing.T, flag, pattern string) {
 	cmd.Dir = root
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	cmd.Env = append(os.Environ(), "NUCLEUS_TEST_ORIGIN="+origin, "NUCLEUS_TEST_PASSWORD="+pass, "NUCLEUS_TEST_STARTER_ID="+starter)
+	operatorCodes, _ := json.Marshal(operatorRecovery)
+	auditorCodes, _ := json.Marshal(auditorRecovery)
+	cmd.Env = append(os.Environ(), "NUCLEUS_TEST_ORIGIN="+origin, "NUCLEUS_TEST_PASSWORD="+pass, "NUCLEUS_TEST_STARTER_ID="+starter, "NUCLEUS_TEST_OPERATOR_SEED="+operatorSeed, "NUCLEUS_TEST_AUDITOR_SEED="+auditorSeed, "NUCLEUS_TEST_OPERATOR_RECOVERY="+string(operatorCodes), "NUCLEUS_TEST_AUDITOR_RECOVERY="+string(auditorCodes))
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
 	if starter != "" && !strings.Contains(localCLI("doctor"), "Starter project ID (adopted): "+starter) {
 		t.Fatal("doctor did not observe the adopted reservation")
 	}
+}
+
+func enrollConsoleMFA(t *testing.T, app *App, db *dbx.DB, passwords *auth.PasswordManager, email, password string) (string, []string, auth.Credentials) {
+	t.Helper()
+	login, err := auth.NewService(db, passwords)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := login.AuthenticateOperatorWithMFA(t.Context(), email, password, app.operatorMFA)
+	if err != nil || result.Challenge == nil {
+		t.Fatalf("start test MFA enrollment: %#v %v", result, err)
+	}
+	uri, err := login.BeginOperatorEnrollment(t.Context(), app.operatorMFA, result.Challenge.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := parsed.Query().Get("secret")
+	code := consoleTOTP(secret, time.Now())
+	completed, err := login.CompleteOperatorEnrollment(t.Context(), app.operatorMFA, result.Challenge.Token, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Native().ExecContext(t.Context(), `UPDATE sessions SET revoked_at=? WHERE id=?`, time.Now().UTC().Format(time.RFC3339Nano), completed.Credentials.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	return secret, completed.RecoveryCodes, *completed.Credentials
+}
+
+func consoleTOTP(secret string, now time.Time) string {
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(secret))
+	if err != nil {
+		panic(err)
+	}
+	var counter [8]byte
+	step := uint64(now.Unix() / 30)
+	for i := 7; i >= 0; i-- {
+		counter[i] = byte(step)
+		step >>= 8
+	}
+	h := hmac.New(sha1.New, key)
+	_, _ = h.Write(counter[:])
+	sum := h.Sum(nil)
+	offset := sum[len(sum)-1] & 15
+	n := (uint32(sum[offset]&127) << 24) | (uint32(sum[offset+1]) << 16) | (uint32(sum[offset+2]) << 8) | uint32(sum[offset+3])
+	return fmt.Sprintf("%06d", n%1_000_000)
 }

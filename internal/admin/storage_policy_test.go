@@ -3,6 +3,7 @@ package admin_test
 import (
 	"encoding/json"
 	"errors"
+	"github.com/k18labs/nucleus/internal/testauth"
 	"testing"
 
 	"github.com/k18labs/nucleus/internal/admin"
@@ -16,7 +17,7 @@ func TestBucketPolicySessionAndVersion(t *testing.T) {
 	ctx := t.Context()
 	execSQL(t, db, "INSERT INTO buckets VALUES (?,'bucket','files',42,1,'now')", owner.ProjectID())
 	rules := []admin.BucketPolicyRule{{Action: "object.read", Effect: policy.EffectAllow, Expression: json.RawMessage(`{"op":"true"}`)}}
-	credentials, err := login.AuthenticateOperator(ctx, "project-creator@example.test", "a long test passphrase")
+	credentials, err := testauth.AuthenticateOperator(ctx, login, "project-creator@example.test", "a long test passphrase")
 	if err != nil {
 		t.Fatal(err)
 	}

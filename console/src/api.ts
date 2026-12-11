@@ -124,20 +124,68 @@ const probeUnlocked = (signal: AbortSignal) =>
   request<Probe>("/v1/auth/browser/csrf", "GET", undefined, {}, signal);
 export const probe = (signal = AbortSignal.timeout(30_000)) =>
   inBrowserSessionLock(signal, () => probeUnlocked(signal), "shared");
-export function signIn(email: string, password: string, project?: string) {
+export type OperatorMFAFlow = {
+  enrollmentRequired: boolean;
+  challengeExpiresAt: string;
+  beginEnrollment: () => Promise<{ provisioning_uri: string }>;
+  confirmEnrollment: (code: string) => Promise<{ recovery_codes: string[] }>;
+  completeLogin: (code: string) => Promise<void>;
+};
+export function signIn(
+  email: string,
+  password: string,
+  project?: string,
+  onMFA?: (flow: OperatorMFAFlow) => Promise<void>,
+) {
   const signal = AbortSignal.timeout(30_000);
   return inBrowserSessionLock(signal, async () => {
     const state = await probeUnlocked(signal);
     // Another tab may have signed in while this form waited. The caller
     // reloads the active workspace in either case.
     if (state.session_id) return;
-    await request(
+    const result = await request<{
+      challenge_expires_at?: string;
+      enrollment_required?: boolean;
+    }>(
       sessionRoot(project) + (project ? "" : "/session"),
       "POST",
       { email, password },
       { "X-Nucleus-CSRF": state.csrf_token },
       signal,
     );
+    if (!project && result.challenge_expires_at) {
+      if (!onMFA) throw new Error("Operator MFA verification is required.");
+      const csrf = { "X-Nucleus-CSRF": state.csrf_token };
+      await onMFA({
+        enrollmentRequired: !!result.enrollment_required,
+        challengeExpiresAt: result.challenge_expires_at,
+        beginEnrollment: () =>
+          request(
+            "/v1/auth/browser/operator/enrollment/begin",
+            "POST",
+            {},
+            csrf,
+            signal,
+          ),
+        confirmEnrollment: (code) =>
+          request(
+            "/v1/auth/browser/operator/enrollment/confirm",
+            "POST",
+            { code },
+            csrf,
+            signal,
+          ),
+        completeLogin: async (code) => {
+          await request(
+            "/v1/auth/browser/operator/session/complete",
+            "POST",
+            { code },
+            csrf,
+            signal,
+          );
+        },
+      });
+    }
   });
 }
 export type Project = { id: string; name: string; slug: string };
@@ -281,13 +329,22 @@ export class Client {
       }
     });
   }
-  async confirm(password: string) {
+  async confirm(password: string, factorCode = "") {
     const current = await this.current();
     const headers = {
       "X-Nucleus-Session": this.session.session_id,
       "X-Nucleus-CSRF": current.csrf_token,
     };
-    if (!current.recent_password || password) {
+    if (!this.project) {
+      if (!password || !factorCode)
+        throw new Error("Enter your password and TOTP or recovery code.");
+      await request(
+        sessionRoot(this.project) + "/step-up",
+        "POST",
+        { password, code: factorCode },
+        headers,
+      );
+    } else if (!current.recent_password || password) {
       if (!password)
         throw new Error(
           "Password verification expired. Enter your password to continue.",

@@ -20,17 +20,22 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AuthService_Login_FullMethodName              = "/nucleus.v1.AuthService/Login"
-	AuthService_Refresh_FullMethodName            = "/nucleus.v1.AuthService/Refresh"
-	AuthService_Logout_FullMethodName             = "/nucleus.v1.AuthService/Logout"
-	AuthService_GetMe_FullMethodName              = "/nucleus.v1.AuthService/GetMe"
-	AuthService_OperatorLogin_FullMethodName      = "/nucleus.v1.AuthService/OperatorLogin"
-	AuthService_OperatorRefresh_FullMethodName    = "/nucleus.v1.AuthService/OperatorRefresh"
-	AuthService_OperatorLogout_FullMethodName     = "/nucleus.v1.AuthService/OperatorLogout"
-	AuthService_OperatorGetMe_FullMethodName      = "/nucleus.v1.AuthService/OperatorGetMe"
-	AuthService_OperatorStepUp_FullMethodName     = "/nucleus.v1.AuthService/OperatorStepUp"
-	AuthService_StepUp_FullMethodName             = "/nucleus.v1.AuthService/StepUp"
-	AuthService_CompleteInvitation_FullMethodName = "/nucleus.v1.AuthService/CompleteInvitation"
+	AuthService_Login_FullMethodName                           = "/nucleus.v1.AuthService/Login"
+	AuthService_Refresh_FullMethodName                         = "/nucleus.v1.AuthService/Refresh"
+	AuthService_Logout_FullMethodName                          = "/nucleus.v1.AuthService/Logout"
+	AuthService_GetMe_FullMethodName                           = "/nucleus.v1.AuthService/GetMe"
+	AuthService_OperatorLogin_FullMethodName                   = "/nucleus.v1.AuthService/OperatorLogin"
+	AuthService_CompleteOperatorLogin_FullMethodName           = "/nucleus.v1.AuthService/CompleteOperatorLogin"
+	AuthService_BeginOperatorEnrollment_FullMethodName         = "/nucleus.v1.AuthService/BeginOperatorEnrollment"
+	AuthService_CompleteOperatorEnrollment_FullMethodName      = "/nucleus.v1.AuthService/CompleteOperatorEnrollment"
+	AuthService_OperatorRefresh_FullMethodName                 = "/nucleus.v1.AuthService/OperatorRefresh"
+	AuthService_OperatorLogout_FullMethodName                  = "/nucleus.v1.AuthService/OperatorLogout"
+	AuthService_OperatorGetMe_FullMethodName                   = "/nucleus.v1.AuthService/OperatorGetMe"
+	AuthService_OperatorStepUp_FullMethodName                  = "/nucleus.v1.AuthService/OperatorStepUp"
+	AuthService_OperatorStepUpWithMFA_FullMethodName           = "/nucleus.v1.AuthService/OperatorStepUpWithMFA"
+	AuthService_RegenerateOperatorRecoveryCodes_FullMethodName = "/nucleus.v1.AuthService/RegenerateOperatorRecoveryCodes"
+	AuthService_StepUp_FullMethodName                          = "/nucleus.v1.AuthService/StepUp"
+	AuthService_CompleteInvitation_FullMethodName              = "/nucleus.v1.AuthService/CompleteInvitation"
 )
 
 // AuthServiceClient is the client API for AuthService service.
@@ -45,11 +50,16 @@ type AuthServiceClient interface {
 	Logout(ctx context.Context, in *ProjectRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	GetMe(ctx context.Context, in *ProjectRequest, opts ...grpc.CallOption) (*Identity, error)
 	OperatorLogin(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*Credentials, error)
+	CompleteOperatorLogin(ctx context.Context, in *OperatorLoginCompletion, opts ...grpc.CallOption) (*Credentials, error)
+	BeginOperatorEnrollment(ctx context.Context, in *OperatorChallenge, opts ...grpc.CallOption) (*OperatorProvisioning, error)
+	CompleteOperatorEnrollment(ctx context.Context, in *OperatorEnrollmentConfirmation, opts ...grpc.CallOption) (*Credentials, error)
 	OperatorRefresh(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*Credentials, error)
 	OperatorLogout(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	OperatorGetMe(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*PlatformIdentity, error)
 	// Use the access bearer and one nucleus-password-bin metadata entry.
 	OperatorStepUp(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	OperatorStepUpWithMFA(ctx context.Context, in *OperatorStepUpRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	RegenerateOperatorRecoveryCodes(ctx context.Context, in *OperatorStepUpRequest, opts ...grpc.CallOption) (*OperatorRecoveryCodes, error)
 	StepUp(ctx context.Context, in *ProjectRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// Invitation bearer and nucleus-password-bin metadata.
 	CompleteInvitation(ctx context.Context, in *ProjectRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
@@ -113,6 +123,36 @@ func (c *authServiceClient) OperatorLogin(ctx context.Context, in *emptypb.Empty
 	return out, nil
 }
 
+func (c *authServiceClient) CompleteOperatorLogin(ctx context.Context, in *OperatorLoginCompletion, opts ...grpc.CallOption) (*Credentials, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Credentials)
+	err := c.cc.Invoke(ctx, AuthService_CompleteOperatorLogin_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) BeginOperatorEnrollment(ctx context.Context, in *OperatorChallenge, opts ...grpc.CallOption) (*OperatorProvisioning, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(OperatorProvisioning)
+	err := c.cc.Invoke(ctx, AuthService_BeginOperatorEnrollment_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) CompleteOperatorEnrollment(ctx context.Context, in *OperatorEnrollmentConfirmation, opts ...grpc.CallOption) (*Credentials, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Credentials)
+	err := c.cc.Invoke(ctx, AuthService_CompleteOperatorEnrollment_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *authServiceClient) OperatorRefresh(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*Credentials, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(Credentials)
@@ -153,6 +193,26 @@ func (c *authServiceClient) OperatorStepUp(ctx context.Context, in *emptypb.Empt
 	return out, nil
 }
 
+func (c *authServiceClient) OperatorStepUpWithMFA(ctx context.Context, in *OperatorStepUpRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, AuthService_OperatorStepUpWithMFA_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) RegenerateOperatorRecoveryCodes(ctx context.Context, in *OperatorStepUpRequest, opts ...grpc.CallOption) (*OperatorRecoveryCodes, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(OperatorRecoveryCodes)
+	err := c.cc.Invoke(ctx, AuthService_RegenerateOperatorRecoveryCodes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *authServiceClient) StepUp(ctx context.Context, in *ProjectRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(emptypb.Empty)
@@ -185,11 +245,16 @@ type AuthServiceServer interface {
 	Logout(context.Context, *ProjectRequest) (*emptypb.Empty, error)
 	GetMe(context.Context, *ProjectRequest) (*Identity, error)
 	OperatorLogin(context.Context, *emptypb.Empty) (*Credentials, error)
+	CompleteOperatorLogin(context.Context, *OperatorLoginCompletion) (*Credentials, error)
+	BeginOperatorEnrollment(context.Context, *OperatorChallenge) (*OperatorProvisioning, error)
+	CompleteOperatorEnrollment(context.Context, *OperatorEnrollmentConfirmation) (*Credentials, error)
 	OperatorRefresh(context.Context, *emptypb.Empty) (*Credentials, error)
 	OperatorLogout(context.Context, *emptypb.Empty) (*emptypb.Empty, error)
 	OperatorGetMe(context.Context, *emptypb.Empty) (*PlatformIdentity, error)
 	// Use the access bearer and one nucleus-password-bin metadata entry.
 	OperatorStepUp(context.Context, *emptypb.Empty) (*emptypb.Empty, error)
+	OperatorStepUpWithMFA(context.Context, *OperatorStepUpRequest) (*emptypb.Empty, error)
+	RegenerateOperatorRecoveryCodes(context.Context, *OperatorStepUpRequest) (*OperatorRecoveryCodes, error)
 	StepUp(context.Context, *ProjectRequest) (*emptypb.Empty, error)
 	// Invitation bearer and nucleus-password-bin metadata.
 	CompleteInvitation(context.Context, *ProjectRequest) (*emptypb.Empty, error)
@@ -218,6 +283,15 @@ func (UnimplementedAuthServiceServer) GetMe(context.Context, *ProjectRequest) (*
 func (UnimplementedAuthServiceServer) OperatorLogin(context.Context, *emptypb.Empty) (*Credentials, error) {
 	return nil, status.Error(codes.Unimplemented, "method OperatorLogin not implemented")
 }
+func (UnimplementedAuthServiceServer) CompleteOperatorLogin(context.Context, *OperatorLoginCompletion) (*Credentials, error) {
+	return nil, status.Error(codes.Unimplemented, "method CompleteOperatorLogin not implemented")
+}
+func (UnimplementedAuthServiceServer) BeginOperatorEnrollment(context.Context, *OperatorChallenge) (*OperatorProvisioning, error) {
+	return nil, status.Error(codes.Unimplemented, "method BeginOperatorEnrollment not implemented")
+}
+func (UnimplementedAuthServiceServer) CompleteOperatorEnrollment(context.Context, *OperatorEnrollmentConfirmation) (*Credentials, error) {
+	return nil, status.Error(codes.Unimplemented, "method CompleteOperatorEnrollment not implemented")
+}
 func (UnimplementedAuthServiceServer) OperatorRefresh(context.Context, *emptypb.Empty) (*Credentials, error) {
 	return nil, status.Error(codes.Unimplemented, "method OperatorRefresh not implemented")
 }
@@ -229,6 +303,12 @@ func (UnimplementedAuthServiceServer) OperatorGetMe(context.Context, *emptypb.Em
 }
 func (UnimplementedAuthServiceServer) OperatorStepUp(context.Context, *emptypb.Empty) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method OperatorStepUp not implemented")
+}
+func (UnimplementedAuthServiceServer) OperatorStepUpWithMFA(context.Context, *OperatorStepUpRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method OperatorStepUpWithMFA not implemented")
+}
+func (UnimplementedAuthServiceServer) RegenerateOperatorRecoveryCodes(context.Context, *OperatorStepUpRequest) (*OperatorRecoveryCodes, error) {
+	return nil, status.Error(codes.Unimplemented, "method RegenerateOperatorRecoveryCodes not implemented")
 }
 func (UnimplementedAuthServiceServer) StepUp(context.Context, *ProjectRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method StepUp not implemented")
@@ -347,6 +427,60 @@ func _AuthService_OperatorLogin_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AuthService_CompleteOperatorLogin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(OperatorLoginCompletion)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).CompleteOperatorLogin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_CompleteOperatorLogin_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).CompleteOperatorLogin(ctx, req.(*OperatorLoginCompletion))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_BeginOperatorEnrollment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(OperatorChallenge)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).BeginOperatorEnrollment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_BeginOperatorEnrollment_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).BeginOperatorEnrollment(ctx, req.(*OperatorChallenge))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_CompleteOperatorEnrollment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(OperatorEnrollmentConfirmation)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).CompleteOperatorEnrollment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_CompleteOperatorEnrollment_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).CompleteOperatorEnrollment(ctx, req.(*OperatorEnrollmentConfirmation))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AuthService_OperatorRefresh_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(emptypb.Empty)
 	if err := dec(in); err != nil {
@@ -419,6 +553,42 @@ func _AuthService_OperatorStepUp_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AuthService_OperatorStepUpWithMFA_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(OperatorStepUpRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).OperatorStepUpWithMFA(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_OperatorStepUpWithMFA_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).OperatorStepUpWithMFA(ctx, req.(*OperatorStepUpRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_RegenerateOperatorRecoveryCodes_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(OperatorStepUpRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).RegenerateOperatorRecoveryCodes(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_RegenerateOperatorRecoveryCodes_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).RegenerateOperatorRecoveryCodes(ctx, req.(*OperatorStepUpRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AuthService_StepUp_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ProjectRequest)
 	if err := dec(in); err != nil {
@@ -483,6 +653,18 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _AuthService_OperatorLogin_Handler,
 		},
 		{
+			MethodName: "CompleteOperatorLogin",
+			Handler:    _AuthService_CompleteOperatorLogin_Handler,
+		},
+		{
+			MethodName: "BeginOperatorEnrollment",
+			Handler:    _AuthService_BeginOperatorEnrollment_Handler,
+		},
+		{
+			MethodName: "CompleteOperatorEnrollment",
+			Handler:    _AuthService_CompleteOperatorEnrollment_Handler,
+		},
+		{
 			MethodName: "OperatorRefresh",
 			Handler:    _AuthService_OperatorRefresh_Handler,
 		},
@@ -497,6 +679,14 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "OperatorStepUp",
 			Handler:    _AuthService_OperatorStepUp_Handler,
+		},
+		{
+			MethodName: "OperatorStepUpWithMFA",
+			Handler:    _AuthService_OperatorStepUpWithMFA_Handler,
+		},
+		{
+			MethodName: "RegenerateOperatorRecoveryCodes",
+			Handler:    _AuthService_RegenerateOperatorRecoveryCodes_Handler,
 		},
 		{
 			MethodName: "StepUp",
@@ -1203,6 +1393,482 @@ var StorageService_ServiceDesc = grpc.ServiceDesc{
 			ServerStreams: true,
 		},
 	},
+	Metadata: "nucleus/v1/database.proto",
+}
+
+const (
+	FunctionService_ListFunctions_FullMethodName     = "/nucleus.v1.FunctionService/ListFunctions"
+	FunctionService_CreateFunction_FullMethodName    = "/nucleus.v1.FunctionService/CreateFunction"
+	FunctionService_ListRevisions_FullMethodName     = "/nucleus.v1.FunctionService/ListRevisions"
+	FunctionService_AddRevision_FullMethodName       = "/nucleus.v1.FunctionService/AddRevision"
+	FunctionService_SetActiveRevision_FullMethodName = "/nucleus.v1.FunctionService/SetActiveRevision"
+)
+
+// FunctionServiceClient is the client API for FunctionService service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+type FunctionServiceClient interface {
+	ListFunctions(ctx context.Context, in *ListFunctionsRequest, opts ...grpc.CallOption) (*ListFunctionsResponse, error)
+	CreateFunction(ctx context.Context, in *CreateFunctionRequest, opts ...grpc.CallOption) (*Function, error)
+	ListRevisions(ctx context.Context, in *ListRevisionsRequest, opts ...grpc.CallOption) (*ListRevisionsResponse, error)
+	AddRevision(ctx context.Context, in *AddFunctionRevisionRequest, opts ...grpc.CallOption) (*FunctionRevision, error)
+	SetActiveRevision(ctx context.Context, in *SetActiveRevisionRequest, opts ...grpc.CallOption) (*Function, error)
+}
+
+type functionServiceClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewFunctionServiceClient(cc grpc.ClientConnInterface) FunctionServiceClient {
+	return &functionServiceClient{cc}
+}
+
+func (c *functionServiceClient) ListFunctions(ctx context.Context, in *ListFunctionsRequest, opts ...grpc.CallOption) (*ListFunctionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListFunctionsResponse)
+	err := c.cc.Invoke(ctx, FunctionService_ListFunctions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *functionServiceClient) CreateFunction(ctx context.Context, in *CreateFunctionRequest, opts ...grpc.CallOption) (*Function, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Function)
+	err := c.cc.Invoke(ctx, FunctionService_CreateFunction_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *functionServiceClient) ListRevisions(ctx context.Context, in *ListRevisionsRequest, opts ...grpc.CallOption) (*ListRevisionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListRevisionsResponse)
+	err := c.cc.Invoke(ctx, FunctionService_ListRevisions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *functionServiceClient) AddRevision(ctx context.Context, in *AddFunctionRevisionRequest, opts ...grpc.CallOption) (*FunctionRevision, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FunctionRevision)
+	err := c.cc.Invoke(ctx, FunctionService_AddRevision_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *functionServiceClient) SetActiveRevision(ctx context.Context, in *SetActiveRevisionRequest, opts ...grpc.CallOption) (*Function, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Function)
+	err := c.cc.Invoke(ctx, FunctionService_SetActiveRevision_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// FunctionServiceServer is the server API for FunctionService service.
+// All implementations must embed UnimplementedFunctionServiceServer
+// for forward compatibility.
+type FunctionServiceServer interface {
+	ListFunctions(context.Context, *ListFunctionsRequest) (*ListFunctionsResponse, error)
+	CreateFunction(context.Context, *CreateFunctionRequest) (*Function, error)
+	ListRevisions(context.Context, *ListRevisionsRequest) (*ListRevisionsResponse, error)
+	AddRevision(context.Context, *AddFunctionRevisionRequest) (*FunctionRevision, error)
+	SetActiveRevision(context.Context, *SetActiveRevisionRequest) (*Function, error)
+	mustEmbedUnimplementedFunctionServiceServer()
+}
+
+// UnimplementedFunctionServiceServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedFunctionServiceServer struct{}
+
+func (UnimplementedFunctionServiceServer) ListFunctions(context.Context, *ListFunctionsRequest) (*ListFunctionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListFunctions not implemented")
+}
+func (UnimplementedFunctionServiceServer) CreateFunction(context.Context, *CreateFunctionRequest) (*Function, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateFunction not implemented")
+}
+func (UnimplementedFunctionServiceServer) ListRevisions(context.Context, *ListRevisionsRequest) (*ListRevisionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListRevisions not implemented")
+}
+func (UnimplementedFunctionServiceServer) AddRevision(context.Context, *AddFunctionRevisionRequest) (*FunctionRevision, error) {
+	return nil, status.Error(codes.Unimplemented, "method AddRevision not implemented")
+}
+func (UnimplementedFunctionServiceServer) SetActiveRevision(context.Context, *SetActiveRevisionRequest) (*Function, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetActiveRevision not implemented")
+}
+func (UnimplementedFunctionServiceServer) mustEmbedUnimplementedFunctionServiceServer() {}
+func (UnimplementedFunctionServiceServer) testEmbeddedByValue()                         {}
+
+// UnsafeFunctionServiceServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to FunctionServiceServer will
+// result in compilation errors.
+type UnsafeFunctionServiceServer interface {
+	mustEmbedUnimplementedFunctionServiceServer()
+}
+
+func RegisterFunctionServiceServer(s grpc.ServiceRegistrar, srv FunctionServiceServer) {
+	// If the following call panics, it indicates UnimplementedFunctionServiceServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&FunctionService_ServiceDesc, srv)
+}
+
+func _FunctionService_ListFunctions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListFunctionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FunctionServiceServer).ListFunctions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FunctionService_ListFunctions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FunctionServiceServer).ListFunctions(ctx, req.(*ListFunctionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _FunctionService_CreateFunction_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateFunctionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FunctionServiceServer).CreateFunction(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FunctionService_CreateFunction_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FunctionServiceServer).CreateFunction(ctx, req.(*CreateFunctionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _FunctionService_ListRevisions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListRevisionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FunctionServiceServer).ListRevisions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FunctionService_ListRevisions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FunctionServiceServer).ListRevisions(ctx, req.(*ListRevisionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _FunctionService_AddRevision_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AddFunctionRevisionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FunctionServiceServer).AddRevision(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FunctionService_AddRevision_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FunctionServiceServer).AddRevision(ctx, req.(*AddFunctionRevisionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _FunctionService_SetActiveRevision_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetActiveRevisionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FunctionServiceServer).SetActiveRevision(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FunctionService_SetActiveRevision_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FunctionServiceServer).SetActiveRevision(ctx, req.(*SetActiveRevisionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// FunctionService_ServiceDesc is the grpc.ServiceDesc for FunctionService service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var FunctionService_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "nucleus.v1.FunctionService",
+	HandlerType: (*FunctionServiceServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "ListFunctions",
+			Handler:    _FunctionService_ListFunctions_Handler,
+		},
+		{
+			MethodName: "CreateFunction",
+			Handler:    _FunctionService_CreateFunction_Handler,
+		},
+		{
+			MethodName: "ListRevisions",
+			Handler:    _FunctionService_ListRevisions_Handler,
+		},
+		{
+			MethodName: "AddRevision",
+			Handler:    _FunctionService_AddRevision_Handler,
+		},
+		{
+			MethodName: "SetActiveRevision",
+			Handler:    _FunctionService_SetActiveRevision_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
+	Metadata: "nucleus/v1/database.proto",
+}
+
+const (
+	SecretService_ListMetadata_FullMethodName = "/nucleus.v1.SecretService/ListMetadata"
+	SecretService_Create_FullMethodName       = "/nucleus.v1.SecretService/Create"
+	SecretService_Rotate_FullMethodName       = "/nucleus.v1.SecretService/Rotate"
+	SecretService_Revoke_FullMethodName       = "/nucleus.v1.SecretService/Revoke"
+)
+
+// SecretServiceClient is the client API for SecretService service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// SecretService returns metadata only. Secret values are never readable over
+// this administrative API; creation and rotation submit a new value.
+type SecretServiceClient interface {
+	ListMetadata(ctx context.Context, in *ListSecretMetadataRequest, opts ...grpc.CallOption) (*ListSecretMetadataResponse, error)
+	Create(ctx context.Context, in *CreateSecretRequest, opts ...grpc.CallOption) (*SecretMetadata, error)
+	Rotate(ctx context.Context, in *RotateSecretRequest, opts ...grpc.CallOption) (*SecretMetadata, error)
+	Revoke(ctx context.Context, in *RevokeSecretRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+}
+
+type secretServiceClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewSecretServiceClient(cc grpc.ClientConnInterface) SecretServiceClient {
+	return &secretServiceClient{cc}
+}
+
+func (c *secretServiceClient) ListMetadata(ctx context.Context, in *ListSecretMetadataRequest, opts ...grpc.CallOption) (*ListSecretMetadataResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListSecretMetadataResponse)
+	err := c.cc.Invoke(ctx, SecretService_ListMetadata_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *secretServiceClient) Create(ctx context.Context, in *CreateSecretRequest, opts ...grpc.CallOption) (*SecretMetadata, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SecretMetadata)
+	err := c.cc.Invoke(ctx, SecretService_Create_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *secretServiceClient) Rotate(ctx context.Context, in *RotateSecretRequest, opts ...grpc.CallOption) (*SecretMetadata, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SecretMetadata)
+	err := c.cc.Invoke(ctx, SecretService_Rotate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *secretServiceClient) Revoke(ctx context.Context, in *RevokeSecretRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, SecretService_Revoke_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SecretServiceServer is the server API for SecretService service.
+// All implementations must embed UnimplementedSecretServiceServer
+// for forward compatibility.
+//
+// SecretService returns metadata only. Secret values are never readable over
+// this administrative API; creation and rotation submit a new value.
+type SecretServiceServer interface {
+	ListMetadata(context.Context, *ListSecretMetadataRequest) (*ListSecretMetadataResponse, error)
+	Create(context.Context, *CreateSecretRequest) (*SecretMetadata, error)
+	Rotate(context.Context, *RotateSecretRequest) (*SecretMetadata, error)
+	Revoke(context.Context, *RevokeSecretRequest) (*emptypb.Empty, error)
+	mustEmbedUnimplementedSecretServiceServer()
+}
+
+// UnimplementedSecretServiceServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedSecretServiceServer struct{}
+
+func (UnimplementedSecretServiceServer) ListMetadata(context.Context, *ListSecretMetadataRequest) (*ListSecretMetadataResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListMetadata not implemented")
+}
+func (UnimplementedSecretServiceServer) Create(context.Context, *CreateSecretRequest) (*SecretMetadata, error) {
+	return nil, status.Error(codes.Unimplemented, "method Create not implemented")
+}
+func (UnimplementedSecretServiceServer) Rotate(context.Context, *RotateSecretRequest) (*SecretMetadata, error) {
+	return nil, status.Error(codes.Unimplemented, "method Rotate not implemented")
+}
+func (UnimplementedSecretServiceServer) Revoke(context.Context, *RevokeSecretRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method Revoke not implemented")
+}
+func (UnimplementedSecretServiceServer) mustEmbedUnimplementedSecretServiceServer() {}
+func (UnimplementedSecretServiceServer) testEmbeddedByValue()                       {}
+
+// UnsafeSecretServiceServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to SecretServiceServer will
+// result in compilation errors.
+type UnsafeSecretServiceServer interface {
+	mustEmbedUnimplementedSecretServiceServer()
+}
+
+func RegisterSecretServiceServer(s grpc.ServiceRegistrar, srv SecretServiceServer) {
+	// If the following call panics, it indicates UnimplementedSecretServiceServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&SecretService_ServiceDesc, srv)
+}
+
+func _SecretService_ListMetadata_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListSecretMetadataRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SecretServiceServer).ListMetadata(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SecretService_ListMetadata_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SecretServiceServer).ListMetadata(ctx, req.(*ListSecretMetadataRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SecretService_Create_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateSecretRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SecretServiceServer).Create(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SecretService_Create_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SecretServiceServer).Create(ctx, req.(*CreateSecretRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SecretService_Rotate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RotateSecretRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SecretServiceServer).Rotate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SecretService_Rotate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SecretServiceServer).Rotate(ctx, req.(*RotateSecretRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SecretService_Revoke_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeSecretRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SecretServiceServer).Revoke(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SecretService_Revoke_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SecretServiceServer).Revoke(ctx, req.(*RevokeSecretRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// SecretService_ServiceDesc is the grpc.ServiceDesc for SecretService service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var SecretService_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "nucleus.v1.SecretService",
+	HandlerType: (*SecretServiceServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "ListMetadata",
+			Handler:    _SecretService_ListMetadata_Handler,
+		},
+		{
+			MethodName: "Create",
+			Handler:    _SecretService_Create_Handler,
+		},
+		{
+			MethodName: "Rotate",
+			Handler:    _SecretService_Rotate_Handler,
+		},
+		{
+			MethodName: "Revoke",
+			Handler:    _SecretService_Revoke_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
 	Metadata: "nucleus/v1/database.proto",
 }
 

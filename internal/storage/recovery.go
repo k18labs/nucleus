@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/k18labs/nucleus/internal/identity"
 )
@@ -43,6 +44,34 @@ func (s *Service) RecoverProjectUploads(ctx context.Context, scope identity.Proj
 			after = u.ID
 		}
 		if len(items) < MaxListLimit {
+			return nil
+		}
+	}
+}
+
+// RecoverProjectObjectDeletions retries committed metadata deletions whose
+// blob removal did not complete, retaining each journal entry until removal
+// and journal acknowledgement both succeed.
+func (s *Service) RecoverProjectObjectDeletions(ctx context.Context, scope identity.ProjectScope) error {
+	if !scope.Valid() || scope.Principal().Type() != identity.PrincipalService {
+		return ErrDenied
+	}
+	after := ""
+	for {
+		ids, err := s.repo.ListDeleteRecovery(ctx, scope, after, MaxListLimit)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := s.blobs.Remove(ctx, BlobKey{ProjectID: scope.ProjectID(), ID: id}); err != nil {
+				return fmt.Errorf("remove deleted object bytes: %w", err)
+			}
+			if err := s.repo.CompleteDeleteRecovery(ctx, scope, id); err != nil {
+				return err
+			}
+			after = id
+		}
+		if len(ids) < MaxListLimit {
 			return nil
 		}
 	}

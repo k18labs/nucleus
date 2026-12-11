@@ -57,12 +57,12 @@ func TestRealtimeOutboxMigrationChecksumAndConstraints(t *testing.T) {
 			t.Errorf("outbox accepted invalid row %v", args)
 		}
 	}
-	if _, err := db.Exec(`DELETE FROM projects WHERE id='project-a'`); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec(`DELETE FROM projects WHERE id='project-a'`); err == nil {
+		t.Fatal("raw project deletion succeeded before the lifecycle is implemented")
 	}
 	var remaining int
-	if err := db.QueryRow(`SELECT count(*) FROM outbox WHERE project_id='project-a'`).Scan(&remaining); err != nil || remaining != 0 {
-		t.Fatalf("outbox rows after project deletion = %d, %v", remaining, err)
+	if err := db.QueryRow(`SELECT count(*) FROM outbox WHERE project_id='project-a'`).Scan(&remaining); err != nil || remaining != 1 {
+		t.Fatalf("outbox rows after rejected project deletion = %d, %v", remaining, err)
 	}
 }
 

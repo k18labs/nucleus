@@ -2,14 +2,24 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
+	"github.com/k18labs/nucleus/internal/policy"
+	"github.com/k18labs/nucleus/internal/projects"
 	"github.com/k18labs/nucleus/internal/storage"
+	"github.com/k18labs/nucleus/internal/storage/local"
 )
 
 func TestRestartRecoversPublicationBeforeMetadataCommit(t *testing.T) {
@@ -127,6 +137,134 @@ func TestRestartRecoversPublicationBeforeMetadataCommit(t *testing.T) {
 		t.Fatal(state, err)
 	}
 
+}
+
+func TestStartupRetriesJournaledObjectDeletion(t *testing.T) {
+	ctx := context.Background()
+	cfg := testConfig(t)
+	app, err := Start(ctx, cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := app.projects.Create(ctx, "Delete recovery", "delete-recovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor, err := identity.NewPrincipal("operator", identity.PrincipalOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := identity.NewProjectScope(actor, project.ID, "owner", []string{"bucket.create", "object.create", "object.delete"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket, err := app.storage.CreateBucket(ctx, scope, "files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload, err := app.storage.CreateUpload(ctx, scope, bucket.ID, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	object, err := app.storage.CompleteUpload(ctx, scope, bucket.ID, upload.ID, "", nil, strings.NewReader("yes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	failing, err := local.New(cfg.Storage.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped := &failOnceDeleteStore{BlobStore: failing, fail: true}
+	repositoryDB := dbx.New(app.db, dbx.SQLite)
+	limits := storage.Limits{
+		MaxObjectBytes: cfg.Limits.StorageMaxObjectBytes, BucketQuotaBytes: cfg.Limits.StorageBucketQuotaBytes,
+		ProjectQuotaBytes: cfg.Limits.StorageProjectQuotaBytes, MaxConcurrentUploads: cfg.Limits.StorageMaxConcurrentUploads,
+		ReservationTTL: cfg.Limits.StorageReservationTTL,
+	}
+	service, err := storage.NewService(storage.NewSQLiteRepository(repositoryDB, limits), wrapped, policy.NewSQLiteRepository(repositoryDB), audit.NewRepository(repositoryDB), limits, "https://example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.DeleteObject(ctx, scope, bucket.ID, object.ID); err == nil {
+		t.Fatal("injected blob removal failure was hidden")
+	}
+	key := storage.BlobKey{ProjectID: scope.ProjectID(), ID: object.BlobID}
+	if err := app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	app, err = Start(ctx, cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	if _, err := app.blobs.Open(ctx, key); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("startup retained deleted object bytes: %v", err)
+	}
+	var pending int
+	if err := app.db.QueryRowContext(ctx, `SELECT count(*) FROM storage_delete_recovery WHERE project_id=?`, scope.ProjectID()).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("startup recovery journal entries = %d, %v", pending, err)
+	}
+}
+
+type failOnceDeleteStore struct {
+	storage.BlobStore
+	fail bool
+}
+
+func (s *failOnceDeleteStore) Remove(ctx context.Context, key storage.BlobKey) error {
+	if s.fail {
+		s.fail = false
+		return errors.New("injected blob deletion failure")
+	}
+	return s.BlobStore.Remove(ctx, key)
+}
+
+func TestPeriodicDeletionRecoveryStopsOnCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runStorageDeletionRecovery(ctx, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("periodic storage recovery did not stop after cancellation")
+	}
+}
+
+func TestPeriodicDeletionRecoveryRetriesAfterFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	ticker := time.NewTicker(5 * time.Millisecond)
+	done := make(chan struct{})
+	var calls atomic.Int32
+	go func() {
+		defer close(done)
+		runPeriodicStorageDeletionRecovery(ctx, ticker, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), func(context.Context, projects.Repository, *storage.Service) error {
+			if calls.Add(1) == 1 {
+				return errors.New("injected recovery failure")
+			}
+			cancel()
+			return nil
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("periodic storage recovery did not retry and stop")
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("recovery attempts = %d, want retry after first failure", got)
+	}
+}
+
+func TestRecoverObjectDeletionsPagesProjectCatalog(t *testing.T) {
+	f := newRESTFixture(t)
+	if err := recoverObjectDeletions(t.Context(), f.app.projects, f.app.storage); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRecoveryRemovalFailureKeepsReservation(t *testing.T) {

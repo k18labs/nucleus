@@ -56,6 +56,42 @@ test("reads continue through empty pages carrying the exact cursor and filter", 
   assert.deepEqual(rows, [{ id: "visible" }]);
   assert.equal(count, 2);
 });
+test("secret iterator follows authenticated REST continuation pages", async (t) => {
+  let count = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(init.method, "GET");
+    assert.equal(url.searchParams.get("limit"), "1");
+    if (count++ === 0) {
+      assert.equal(url.searchParams.has("cursor"), false);
+      return Response.json({ items: [{ id: "one" }], next_cursor: "opaque +/=" });
+    }
+    assert.equal(url.searchParams.get("cursor"), "opaque +/=");
+    return Response.json({ items: [{ id: "two" }], next_cursor: null });
+  });
+  const items = await Array.fromAsync(client().secrets({ limit: 1 }));
+  assert.deepEqual(items, [{ id: "one" }, { id: "two" }]);
+  assert.equal(count, 2);
+});
+test("browser project client does not expose operator-only function writes", async (t) => {
+  Object.defineProperty(globalThis, "location", {
+    configurable: true,
+    value: new URL("https://nucleus.example/"),
+  });
+  t.after(() => delete globalThis.location);
+  const client = createBrowserClient({ projectId: "p" });
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const path = new URL(url).pathname;
+    requests.push({ path, init });
+    if (path === "/v1/auth/browser/csrf")
+      return Response.json({ project_id: "p", session_id: "session", csrf_token: "csrf", access_current: true });
+    return Response.json({ project_id: "p", session_id: "session", csrf_token: "csrf", access_current: true });
+  });
+  await client.restore();
+  assert.equal("createFunction" in client, false);
+  assert.equal("listFunctionRevisions" in client, false);
+  assert.deepEqual(requests.map((r) => r.path), ["/v1/auth/browser/csrf"]);
+});
 test("concurrent clients serialize refresh in their shared provider", async (t) => {
   const tokens = new MemoryTokenProvider();
   const a = client(stale, tokens),

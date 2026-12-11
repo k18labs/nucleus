@@ -10,7 +10,7 @@ services:
       RUSTFS_ADDRESS: ":9000"
       RUSTFS_CONSOLE_ENABLE: "false"
     ports:
-      - "127.0.0.1:${S3_TEST_PORT:-59000}:9000"
+      - "127.0.0.1::9000"
     volumes:
       - data:/data
     healthcheck:

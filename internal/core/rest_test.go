@@ -74,8 +74,11 @@ func (f *restFixture) exec(q string, args ...any) {
 
 func (f *restFixture) request(method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if strings.Contains(path, "/auth/operator/") || strings.Contains(path, "/auth/browser/operator/") {
+		req.RemoteAddr = "192.0.2.44:4567"
+	}
 	req.Header.Set("Content-Type", "application/json")
-	if f.token != "" {
+	if f.token != "" && (headers == nil || headers["Authorization"] == "") {
 		req.Header.Set("Authorization", "Bearer "+f.token)
 	}
 	for k, v := range headers {

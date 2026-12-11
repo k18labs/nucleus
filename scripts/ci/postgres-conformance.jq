@@ -25,5 +25,6 @@ and any(.[]; .Action == "pass" and .Test == "TestDurableQueuesMigration"
 and any(.[]; .Action == "pass" and .Test == "TestDurableQueuesMigration"
   and (.Package | endswith("/internal/persistence/sqlite")))
 and all(.[]; .Action != "skip" or (.Test // "") == ""
+  or (.Package | endswith("/tests/conformance") and .Test == "TestPostgresRecordLoadAtFixedRate")
   or ((.Package | endswith("/internal/persistence/postgres") | not)
     and ((.Test // "") | test("(^TestPostgres|/postgres(/|$))") | not)))

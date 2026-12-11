@@ -69,6 +69,31 @@ func testLimits() Limits {
 	return Limits{MaxObjectBytes: 6, BucketQuotaBytes: 9, ProjectQuotaBytes: 12, MaxConcurrentUploads: 4, ReservationTTL: time.Minute}
 }
 
+func TestStorageStatsAggregatesCommittedAndReservedUsage(t *testing.T) {
+	limits := testLimits()
+	_, repo, first, _ := storageFixture(t, limits)
+	bucket := createBucket(t, repo, first, "metrics")
+	upload := reserve(t, repo, first, bucket.ID, 5)
+	stats, err := repo.StorageStats(t.Context(), testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.CommittedBytes != 0 || stats.ReservedBytes != 5 || stats.QuotaBytes != limits.ProjectQuotaBytes*2 {
+		t.Fatalf("reserved storage metrics = %+v", stats)
+	}
+	object := ObjectCompletion{ObjectKey: "one", BlobID: upload.ID, Size: 5, ContentType: "application/octet-stream", PolicyVersion: bucket.PolicyVersion}
+	if _, err := repo.CompleteUpload(t.Context(), first, bucket.ID, upload.ID, object, testAudit); err != nil {
+		t.Fatal(err)
+	}
+	stats, err = repo.StorageStats(t.Context(), testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.CommittedBytes != 5 || stats.ReservedBytes != 0 || stats.QuotaBytes != limits.ProjectQuotaBytes*2 {
+		t.Fatalf("committed storage metrics = %+v", stats)
+	}
+}
+
 func createBucket(t *testing.T, repo Repository, scope identity.ProjectScope, name string) Bucket {
 	t.Helper()
 	bucket, err := repo.CreateBucket(t.Context(), scope, name, testNow, testAudit)
@@ -160,6 +185,26 @@ func TestStorageRepositoryScopesMetadataAndNames(t *testing.T) {
 		}
 		if deleted, err := repo.DeleteObject(ctx, a, bucket.ID, object.ID, testAudit); err != nil || deleted != object {
 			t.Fatalf("delete metadata: %+v, %v", deleted, err)
+		}
+		pending, err := repo.ListDeleteRecovery(ctx, a, "", MaxListLimit)
+		if err != nil || len(pending) != 1 || pending[0] != object.BlobID {
+			t.Fatalf("delete recovery journal = %v, %v", pending, err)
+		}
+		if err := repo.CompleteDeleteRecovery(ctx, b, object.BlobID); err != nil {
+			t.Fatalf("foreign project acknowledgement should be an idempotent no-op: %v", err)
+		}
+		if err := repo.CompleteDeleteRecovery(ctx, a, "invalid"); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("invalid recovery blob ID: %v", err)
+		}
+		if err := repo.CompleteDeleteRecovery(ctx, a, object.BlobID); err != nil {
+			t.Fatalf("complete deletion recovery: %v", err)
+		}
+		if err := repo.CompleteDeleteRecovery(ctx, a, object.BlobID); err != nil {
+			t.Fatalf("concurrent/retried acknowledgement: %v", err)
+		}
+		pending, err = repo.ListDeleteRecovery(ctx, a, "", MaxListLimit)
+		if err != nil || len(pending) != 0 {
+			t.Fatalf("cleared delete recovery journal = %v, %v", pending, err)
 		}
 		if _, err := repo.GetObject(ctx, a, bucket.ID, object.ID); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("deleted object lookup: %v", err)

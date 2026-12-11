@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestPublicOriginMatchesBrowserSerialization(t *testing.T) {
 	for input, want := range map[string]string{
@@ -19,5 +22,22 @@ func TestPublicOriginMatchesBrowserSerialization(t *testing.T) {
 		if got, err := (ServerConfig{PublicURL: input}).PublicOrigin(); err == nil {
 			t.Errorf("accepted %s as %s", input, got)
 		}
+	}
+}
+
+func TestPublicOriginBoundsInputBeforeIDNA(t *testing.T) {
+	base := "https://x/"
+	validLengthInput := base + strings.Repeat("a", maxPublicURLBytes-len(base))
+	if len(validLengthInput) != maxPublicURLBytes {
+		t.Fatalf("test input length = %d, want %d", len(validLengthInput), maxPublicURLBytes)
+	}
+	if _, err := (ServerConfig{PublicURL: validLengthInput}).PublicOrigin(); err == nil {
+		// The bound allows parsing to proceed; the oversized DNS label must be
+		// rejected by host validation rather than by an input-length shortcut.
+		t.Fatal("accepted a hostname with an invalid oversized DNS label")
+	}
+	tooLongInput := validLengthInput + "a"
+	if _, err := (ServerConfig{PublicURL: tooLongInput}).PublicOrigin(); err == nil {
+		t.Fatalf("accepted public URL with %d bytes, limit is %d", len(tooLongInput), maxPublicURLBytes)
 	}
 }

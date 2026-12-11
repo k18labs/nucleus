@@ -3,6 +3,8 @@ import { originOf, segment, signalFor, transport, type Call } from "./http.js";
 import { NucleusError, type CallOptions, type Credentials } from "./types.js";
 import { storageAPI, storageLimit } from "./storage.js";
 import { realtimeAPI } from "./realtime.js";
+import { secretsAPI } from "./secrets.js";
+import { functionsAPI } from "./functions.js";
 
 export interface TokenProvider {
   read(scope: string): Credentials | null | Promise<Credentials | null>;
@@ -128,10 +130,14 @@ export function createNodeClient({
       headers: { ...r.headers, Authorization: "Bearer " + c.access_token },
     });
   };
+  const stepUp = (password: string, o?: CallOptions) =>
+    call<void>({ path: base + "/step-up", method: "POST", body: { password }, signal: signalFor(o) });
   return {
     ...projectAPI(projectId, call),
     ...storageAPI(projectId, call, storageLimit(maxStorageUploadBytes)),
     ...realtimeAPI(projectId, origin, call),
+    ...secretsAPI(projectId, call),
+    ...functionsAPI(projectId, call, stepUp),
     login(email: string, password: string, o?: CallOptions) {
       const signal = signalFor(o);
       return run(signal, async () => {
@@ -151,12 +157,7 @@ export function createNodeClient({
       });
     },
     stepUp(password: string, o?: CallOptions) {
-      return call<void>({
-        path: base + "/step-up",
-        method: "POST",
-        body: { password },
-        signal: signalFor(o),
-      });
+      return stepUp(password, o);
     },
     completeInvitation(token: string, password: string, o?: CallOptions) {
       return send<void>({

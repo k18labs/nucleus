@@ -75,8 +75,8 @@ func TestRecoverInterruptedPublicationAfterReopen(t *testing.T) {
 		limits := storage.Limits{MaxObjectBytes: 4, BucketQuotaBytes: 8, ProjectQuotaBytes: 8, MaxConcurrentUploads: 2, ReservationTTL: time.Minute}
 		build := func(blobs storage.BlobStore) (*storage.Service, storage.Repository) {
 			t.Helper()
-			repo := storage.NewSQLiteRepository(db, limits)
-			svc, err := storage.NewService(repo, blobs, policy.NewSQLiteRepository(db), audit.NewRepository(db), limits, "https://example.test")
+			repo := repositoryForDialect(db, dialect, limits)
+			svc, err := storage.NewService(repo, blobs, policy.NewRepository(db), audit.NewRepository(db), limits, "https://example.test")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -163,8 +163,8 @@ func TestRecoveryDoesNotRemoveBlobCompletedAfterScan(t *testing.T) {
 			t.Fatal("could not open race test blob store")
 		}
 		t.Cleanup(func() { _ = blobs.Close() })
-		repo := storage.NewSQLiteRepository(db, limits)
-		policies, auditRepo := policy.NewSQLiteRepository(db), audit.NewRepository(db)
+		repo := repositoryForDialect(db, dialect, limits)
+		policies, auditRepo := policy.NewRepository(db), audit.NewRepository(db)
 		service, err := storage.NewService(repo, blobs, policies, auditRepo, limits, "https://example.test")
 		if err != nil {
 			t.Fatal("could not construct completion service")
@@ -211,6 +211,13 @@ func TestRecoveryDoesNotRemoveBlobCompletedAfterScan(t *testing.T) {
 			t.Fatalf("completed object bytes = %q, object = %+v, error = %v", got, object, err)
 		}
 	})
+}
+
+func repositoryForDialect(db *dbx.DB, dialect dbx.Dialect, limits storage.Limits) storage.Repository {
+	if dialect == dbx.Postgres {
+		return storage.NewPostgresRepository(db, limits)
+	}
+	return storage.NewSQLiteRepository(db, limits)
 }
 
 func TestRecoveryRetriesByteRemovalAfterReservationRelease(t *testing.T) {

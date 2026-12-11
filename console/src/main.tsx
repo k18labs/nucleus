@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Client,
@@ -6,6 +6,7 @@ import {
   projectPath,
   request,
   signIn,
+  type OperatorMFAFlow,
   type Page,
   type Project,
 } from "./api";
@@ -46,52 +47,150 @@ function Brand() {
 function SignIn({
   done,
   initialProject = "",
+  initialError = "",
 }: {
   done: () => void;
   initialProject?: string;
+  initialError?: string;
 }) {
-  const [kind, setKind] = useState(initialProject ? "project" : "operator");
+  const [kind, setKind] = useState(initialProject ? "project" : "operator"),
+    [stage, setStage] = useState<"password" | "loading" | "verify" | "enroll" | "recovery">("password"),
+    [error, setError] = useState(initialError),
+    [provisioningURI, setProvisioningURI] = useState(""),
+    [challengeExpiresAt, setChallengeExpiresAt] = useState(""),
+    [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const proofAction = useRef<((code: string) => Promise<void>) | null>(null),
+    acknowledge = useRef<(() => void) | null>(null),
+    cancel = useRef<(() => void) | null>(null);
+  async function collectMFA(flow: OperatorMFAFlow) {
+    setError("");
+    setChallengeExpiresAt(flow.challengeExpiresAt);
+    await new Promise<void>((resolve, reject) => {
+      cancel.current = () => reject(new Error("Sign-in was canceled. Start again."));
+      if (!flow.enrollmentRequired) {
+        setStage("verify");
+        proofAction.current = async (code) => {
+          try {
+            await flow.completeLogin(code);
+            proofAction.current = null;
+            cancel.current = null;
+            setStage("password");
+            resolve();
+          } catch (e) {
+            setError(message(e));
+          }
+        };
+        return;
+      }
+      setStage("loading");
+      flow
+        .beginEnrollment()
+        .then(({ provisioning_uri }) => {
+          setProvisioningURI(provisioning_uri);
+          setStage("enroll");
+        })
+        .catch(reject);
+      proofAction.current = async (code) => {
+        try {
+          const result = await flow.confirmEnrollment(code);
+          setProvisioningURI("");
+          setRecoveryCodes(result.recovery_codes);
+          setStage("recovery");
+          acknowledge.current = () => {
+            setRecoveryCodes([]);
+            proofAction.current = null;
+            cancel.current = null;
+            acknowledge.current = null;
+            setStage("password");
+            resolve();
+          };
+        } catch (e) {
+          setError(message(e));
+        }
+      };
+    });
+  }
+  async function submitCode(form: FormData) {
+    const action = proofAction.current;
+    if (!action) throw new Error("The MFA challenge is unavailable. Start again.");
+    await action(val(form, "code"));
+  }
   return (
     <main className="entry">
       <Brand />
       <div className="entry-card">
-        <h1>Sign in</h1>
-        <Form
-          label="Sign in"
-          action="Sign in"
-          submit={async (f) => {
-            const project = kind === "project" ? val(f, "project") : undefined;
-            await signIn(val(f, "email"), val(f, "password"), project);
-            done();
-          }}
-        >
-          <label>
-            Account type
-            <select value={kind} onChange={(e) => setKind(e.target.value)}>
-              <option value="operator">Platform operator</option>
-              <option value="project">Project user</option>
-            </select>
-          </label>
-          {kind === "project" && (
-            <Field
-              label="Project ID"
-              name="project"
-              defaultValue={initialProject}
-            />
-          )}
-          <Field
-            label="Email"
-            name="email"
-            type="email"
-            autoComplete="username"
-          />
-          <Field
-            label="Password"
-            name="password"
-            type="password"
-            autoComplete="current-password"
-          />
-        </Form>
+        {stage === "password" ? (
+          <>
+            <h1>Sign in</h1>
+            <Notice error={error} />
+            <Form
+              label="Sign in"
+              action="Sign in"
+              submit={async (f) => {
+                try {
+                  const project = kind === "project" ? val(f, "project") : undefined;
+                  if (!project) sessionStorage.setItem("nucleus.console.pending-login.v1", "1");
+                  await signIn(val(f, "email"), val(f, "password"), project, collectMFA);
+                  sessionStorage.removeItem("nucleus.console.pending-login.v1");
+                  done();
+                } catch (e) {
+                  sessionStorage.removeItem("nucleus.console.pending-login.v1");
+                  setError(message(e));
+                  setStage("password");
+                }
+              }}
+            >
+              <label>
+                Account type
+                <select value={kind} onChange={(e) => setKind(e.target.value)}>
+                  <option value="operator">Platform operator</option>
+                  <option value="project">Project user</option>
+                </select>
+              </label>
+              {kind === "project" && (
+                <Field label="Project ID" name="project" defaultValue={initialProject} />
+              )}
+              <Field label="Email" name="email" type="email" autoComplete="username" />
+              <Field label="Password" name="password" type="password" autoComplete="current-password" />
+            </Form>
+          </>
+        ) : stage === "loading" ? (
+          <>
+            <h1>Set up authenticator</h1>
+            <p role="status">Preparing a one-time authenticator setup…</p>
+          </>
+        ) : stage === "verify" ? (
+          <>
+            <h1>Verify your identity</h1>
+            <p>Enter a TOTP code or an unused recovery code.</p>
+            <p>Challenge expires at {new Date(challengeExpiresAt).toLocaleTimeString()}.</p>
+            <Notice error={error} />
+            <Form label="Verify your identity" action="Verify" submit={submitCode}>
+              <Field label="TOTP or recovery code" name="code" autoComplete="one-time-code" />
+            </Form>
+            <button className="tertiary" onClick={() => cancel.current?.()}>Start over</button>
+          </>
+        ) : stage === "enroll" ? (
+          <>
+            <h1>Set up authenticator</h1>
+            <p>Add this TOTP account to an authenticator app. The setup link and key are shown once.</p>
+            <p><code>{provisioningURI}</code></p>
+            <p>Manual setup key: <code>{new URL(provisioningURI).searchParams.get("secret")}</code></p>
+            <p>Challenge expires at {new Date(challengeExpiresAt).toLocaleTimeString()}.</p>
+            <Notice error={error} />
+            <Form label="Confirm authenticator" action="Confirm setup" submit={submitCode}>
+              <Field label="Authenticator code" name="code" autoComplete="one-time-code" />
+            </Form>
+            <button className="tertiary" onClick={() => cancel.current?.()}>Start over</button>
+          </>
+        ) : (
+          <>
+            <h1>Save recovery codes</h1>
+            <p>These codes are shown once. Store them somewhere safe before continuing.</p>
+            <ul className="recovery-codes">{recoveryCodes.map((code) => <li key={code}><code>{code}</code></li>)}</ul>
+            <button className="primary" onClick={() => acknowledge.current?.()}>I saved my recovery codes</button>
+          </>
+        )}
       </div>
     </main>
   );
@@ -252,7 +351,7 @@ function Overview({
             label={dialog}
             action={dialog}
             submit={async (f) => {
-              const write = await client.confirm(val(f, "proof"));
+              const write = await client.confirm(val(f, "proof"), val(f, "factor_code"));
               const p =
                 dialog === "Create project"
                   ? await write<Project>("/v1/projects", "POST", {
@@ -535,7 +634,15 @@ function Workspace({ client, reset }: { client: Client; reset: () => void }) {
 function App() {
   const [client, setClient] = useState<Client | null>(),
     [generation, reload] = useState(0),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    [initialLoginError, setInitialLoginError] = useState("");
+  useEffect(() => {
+    const raw = sessionStorage.getItem("nucleus.console.login.error.v1");
+    if (raw) {
+      sessionStorage.removeItem("nucleus.console.login.error.v1");
+      setInitialLoginError(raw);
+    }
+  }, []);
   const reset = () => {
     setClient(undefined);
     setError("");
@@ -554,6 +661,10 @@ function App() {
                 )
               : null,
           );
+        if (!controller.signal.aborted && p.session_id && sessionStorage.getItem("nucleus.console.pending-login.v1")) {
+          sessionStorage.removeItem("nucleus.console.pending-login.v1");
+          location.reload();
+        }
       })
       .catch((e) => {
         if (!controller.signal.aborted) setError(message(e));
@@ -597,6 +708,7 @@ function App() {
   ) : (
     <SignIn
       done={accountChanged}
+      initialError={initialLoginError}
       initialProject={new URLSearchParams(location.search).get("project") || ""}
     />
   );

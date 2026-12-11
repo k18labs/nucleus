@@ -55,6 +55,18 @@ func credentialsResponse(ctx context.Context, c auth.Credentials, err error) (*v
 	return &v1.Credentials{AccessToken: c.AccessToken, RefreshToken: c.RefreshToken, AccessExpiresAt: timestamppb.New(c.AccessExpiresAt), RefreshExpiresAt: timestamppb.New(c.ExpiresAt), TokenType: "Bearer"}, nil
 }
 
+func credentialsResponseWithRecovery(ctx context.Context, result auth.OperatorLoginResult) (*v1.Credentials, error) {
+	if result.Credentials == nil {
+		return nil, auth.ErrInvalidOperatorChallenge
+	}
+	response, err := credentialsResponse(ctx, *result.Credentials, nil)
+	if err != nil {
+		return nil, err
+	}
+	response.RecoveryCodes = append([]string(nil), result.RecoveryCodes...)
+	return response, nil
+}
+
 func (s *service) Logout(ctx context.Context, r *v1.ProjectRequest) (*emptypb.Empty, error) {
 	return s.logoutAccess(ctx, r.GetProjectId())
 }

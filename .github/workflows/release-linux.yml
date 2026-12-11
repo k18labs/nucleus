@@ -1,0 +1,347 @@
+name: Linux release artifacts
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  validate-tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Require stable SemVer before starting the release job
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 scripts/ci/release-version.py "$TAG"
+      - name: Require successful CI for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG_COMMIT: ${{ github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${TAG_COMMIT}&status=completed&per_page=100" \
+            | jq -s 'map(.workflow_runs // []) | add' \
+            | jq -e --arg sha "$TAG_COMMIT" --arg branch "$DEFAULT_BRANCH" '
+            [.[] | select(.head_sha == $sha and .name == "Standalone checks" and .event == "push" and .head_branch == $branch)]
+            | any(.conclusion == "success")
+          ' >/dev/null
+  build-release:
+    needs: validate-tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:17.12-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
+        env:
+          POSTGRES_DB: nucleus_test
+          POSTGRES_USER: nucleus_test
+          POSTGRES_PASSWORD: nucleus_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U nucleus_test -d nucleus_test"
+          --health-interval 2s --health-timeout 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: '1.27.5'
+      - name: Verify release tag
+        env:
+          TAG: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/release-version.py "$TAG"
+          test "$(git describe --tags --exact-match HEAD)" = "$TAG"
+          git fetch --no-tags origin "$DEFAULT_BRANCH"
+          git merge-base --is-ancestor HEAD "origin/$DEFAULT_BRANCH"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+      - name: Run Go test suite
+        env:
+          POSTGRES_TEST_DSN: postgres://nucleus_test:nucleus_test@127.0.0.1:5432/nucleus_test?sslmode=disable
+          POSTGRES_TEST_REQUIRED: '1'
+          POSTGRES_TEST_VERSION_NUM: '170012'
+        run: |
+          set -euo pipefail
+          mapfile -d '' go_files < <(find . -type f -name '*.go' -not -path './vendor/*' -not -path './.git/*' -print0)
+          test -z "$(gofmt -l "${go_files[@]}")"
+          go mod verify
+          go build ./...
+          go vet ./...
+          log="$RUNNER_TEMP/postgres-release-tests.jsonl"
+          go test -mod=readonly -json -count=1 ./... | tee "$log"
+          jq -e -s -f scripts/ci/postgres-conformance.jq "$log"
+          go test -race -count=1 ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+          python3 scripts/ci/go-licenses.py
+      - name: Verify release workflow contracts
+        run: python3 -m unittest scripts/ci/test_release_version.py scripts/ci/test_release_workflow.py -v
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26.12.1'
+          cache: npm
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.13'
+      - run: npm ci --ignore-scripts
+      - run: npm audit --audit-level=high
+      - run: npm run check:licenses
+      - run: npm run test:sdk
+      - run: npm run test:sdk-consumer
+      - run: npm exec -- playwright install --with-deps chromium
+      - run: npm run test:console
+      - run: npm run test:sdk-live
+      - run: npm run test:fresh
+      - name: Install pinned API compatibility tools
+        run: |
+          set -euo pipefail
+          bash scripts/ci/contract-tools.sh "$RUNNER_TEMP/contracts"
+          echo "$RUNNER_TEMP/contracts/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/contracts/bin:$PATH"
+          export GOBIN="$(go env GOPATH)/bin"
+          mkdir -p "$GOBIN"
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+          echo "$GOBIN" >> "$GITHUB_PATH"
+          export PATH="$GOBIN:$PATH"
+      - name: Check API and migration compatibility against previous release
+        env:
+          TAG: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          previous=""
+          while IFS= read -r candidate; do
+            if [[ "$candidate" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && "$candidate" != "$TAG" ]]; then
+              previous="$candidate"
+              break
+            fi
+          done < <(git tag --merged "$TAG" --sort=-version:refname)
+          if [[ -n "$previous" ]]; then
+            baseline="$(git rev-list -n 1 "$previous")"
+          else
+            echo "No previous semantic release tag: compatibility has no prior release contract."
+            baseline=""
+          fi
+          if [[ -n "$baseline" ]]; then
+            python3 scripts/ci/compatibility.py "$baseline" "$DEFAULT_BRANCH"
+          fi
+          bash scripts/ci/generate.sh
+          git diff --exit-code
+          test -z "$(git ls-files --others --exclude-standard)"
+      - name: Run RustFS conformance gate
+        env:
+          S3_TEST_ACCESS_KEY: nucleus-ci-access
+          S3_TEST_SECRET_KEY: nucleus-ci-secret-0123456789
+          COMPOSE_PROJECT_NAME: nucleus-release-s3-${{ github.run_id }}-${{ github.run_attempt }}
+          POSTGRES_TEST_DSN: postgres://nucleus_test:nucleus_test@127.0.0.1:5432/nucleus_test?sslmode=disable
+          POSTGRES_TEST_VERSION_NUM: '170012'
+        run: |
+          set -euo pipefail
+          docker compose -p "$COMPOSE_PROJECT_NAME" -f build/s3-test.compose.yaml up -d --wait
+          trap 'docker compose -p "$COMPOSE_PROJECT_NAME" -f build/s3-test.compose.yaml down --volumes --remove-orphans' EXIT
+          docker compose -p "$COMPOSE_PROJECT_NAME" -f build/s3-test.compose.yaml port rustfs 9000 | sed 's/.*://' > "$RUNNER_TEMP/nucleus-s3-port"
+          export S3_TEST_ENDPOINT="http://127.0.0.1:$(cat "$RUNNER_TEMP/nucleus-s3-port")"
+          export POSTGRES_TEST_REQUIRED=1
+          go test -race -count=1 ./internal/storage/s3 -run '^TestRustFS|^TestRustFSStorageServiceAcceptance$'
+          go test -count=1 ./internal/core -run '^TestS3ServeStartsWithRustFS$'
+          go test -count=1 ./internal/core -run '^TestS3PostgresServeRestartsWithRustFS$'
+      - name: Create SBOM output directory
+        run: mkdir -p dist
+      - name: Generate SPDX SBOM
+        uses: anchore/sbom-action@28d71544de8eaf1b958d335707167c5f783590ad # v0.22.2
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/nucleus-source.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+      - name: Build Linux release archives
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            stage="$(mktemp -d)"
+            trap 'rm -rf "$stage"' EXIT
+            export GOOS=linux GOARCH="$arch" CGO_ENABLED=0
+            go build -trimpath -buildvcs=true -ldflags "-X main.version=$TAG" -o "$stage/nucleus" ./cmd/nucleus
+            cp LICENSE README.md "$stage/"
+            tar --sort=name --mtime="@$(git log -1 --format=%ct HEAD)" --owner=0 --group=0 --numeric-owner -C "$stage" -cf - . | gzip -n > "dist/nucleus_${TAG}_linux_${arch}.tar.gz"
+            rm -rf "$stage"
+            trap - EXIT
+          done
+      - name: Build and inspect non-root OCI-compatible images
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            image="k18labs/nucleus:${TAG}-${arch}"
+            docker buildx build \
+              --platform "linux/${arch}" \
+              --build-arg "NUCLEUS_VERSION=${TAG}" \
+              --tag "$image" \
+              --output "type=docker,dest=dist/nucleus_${TAG}_linux_${arch}.docker.tar" .
+            docker load --input "dist/nucleus_${TAG}_linux_${arch}.docker.tar"
+            test "$(docker image inspect --format '{{.Config.User}}' "$image")" = "65532:65532"
+          done
+          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m "k18labs/nucleus:${TAG}-amd64" version
+          volume="nucleus-release-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-amd64"
+          docker volume create "$volume" >/dev/null
+          trap 'docker volume rm "$volume" >/dev/null 2>&1 || true' EXIT
+          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+            --mount "source=${volume},target=/var/lib/nucleus" \
+            "k18labs/nucleus:${TAG}-amd64" init --config /var/lib/nucleus/nucleus.toml
+          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+            --mount "source=${volume},target=/var/lib/nucleus" \
+            "k18labs/nucleus:${TAG}-amd64" doctor --config /var/lib/nucleus/nucleus.toml
+          docker volume rm "$volume" >/dev/null
+          trap - EXIT
+      - name: Generate amd64 OCI image SBOM
+        uses: anchore/sbom-action@28d71544de8eaf1b958d335707167c5f783590ad # v0.22.2
+        with:
+          image: k18labs/nucleus:${{ github.ref_name }}-amd64
+          format: spdx-json
+          output-file: dist/nucleus-${{ github.ref_name }}-linux-amd64.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+      - name: Generate arm64 OCI image SBOM
+        uses: anchore/sbom-action@28d71544de8eaf1b958d335707167c5f783590ad # v0.22.2
+        with:
+          image: k18labs/nucleus:${{ github.ref_name }}-arm64
+          format: spdx-json
+          output-file: dist/nucleus-${{ github.ref_name }}-linux-arm64.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+      - name: Create release checksums
+        run: |
+          set -euo pipefail
+          test -s dist/nucleus-source.spdx.json
+          test -s "dist/nucleus-${GITHUB_REF_NAME}-linux-amd64.spdx.json"
+          test -s "dist/nucleus-${GITHUB_REF_NAME}-linux-arm64.spdx.json"
+          test "$(find dist -maxdepth 1 -type f -name 'nucleus_*.tar.gz' | wc -l)" -eq 2
+          test "$(find dist -maxdepth 1 -type f -name 'nucleus_*.docker.tar' | wc -l)" -eq 2
+          test "$(find dist -maxdepth 1 -type f -name 'nucleus-*.spdx.json' | wc -l)" -eq 3
+          (cd dist && sha256sum nucleus_*.tar.gz nucleus_*.docker.tar nucleus-*.spdx.json > SHA256SUMS)
+          (cd dist && sha256sum --check SHA256SUMS)
+      - name: Upload unsigned release payloads
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nucleus-release-${{ github.ref_name }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+  publish-release:
+    needs: [validate-tag, build-release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Verify release tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+      - name: Download unsigned release payloads
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nucleus-release-${{ github.ref_name }}
+          path: dist/
+      - name: Verify release payloads
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          test -s dist/SHA256SUMS
+          test "$(find dist -maxdepth 1 -type f -name 'nucleus_*.tar.gz' | wc -l)" -eq 2
+          test "$(find dist -maxdepth 1 -type f -name 'nucleus_*.docker.tar' | wc -l)" -eq 2
+          test "$(find dist -maxdepth 1 -type f -name 'nucleus-*.spdx.json' | wc -l)" -eq 3
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 8
+          test -z "$(find dist -mindepth 1 ! -type f -print -quit)"
+          test -z "$(find dist -mindepth 1 -type l -print -quit)"
+          expected="$RUNNER_TEMP/expected-release-files"
+          actual="$RUNNER_TEMP/actual-release-files"
+          actual_sums="$RUNNER_TEMP/actual-checksum-files"
+          printf '%s\n' \
+            "nucleus_${TAG}_linux_amd64.tar.gz" \
+            "nucleus_${TAG}_linux_arm64.tar.gz" \
+            "nucleus_${TAG}_linux_amd64.docker.tar" \
+            "nucleus_${TAG}_linux_arm64.docker.tar" \
+            "nucleus-${TAG}-linux-amd64.spdx.json" \
+            "nucleus-${TAG}-linux-arm64.spdx.json" \
+            "nucleus-source.spdx.json" \
+            | sort > "$expected"
+          find dist -mindepth 1 -maxdepth 1 -type f -printf '%f\n' \
+            | grep -v '^SHA256SUMS$' | sort > "$actual"
+          diff -u "$expected" "$actual"
+          if grep -Ev '^[0-9a-f]{64}  [A-Za-z0-9._-]+$' dist/SHA256SUMS; then
+            echo 'checksum manifest contains an invalid line' >&2
+            exit 1
+          fi
+          test "$(wc -l < dist/SHA256SUMS)" -eq 7
+          awk '{print $2}' dist/SHA256SUMS | sed 's/^\*//' | sort > "$actual_sums"
+          diff -u "$expected" "$actual_sums"
+          while IFS= read -r asset; do test -s "dist/$asset"; done < "$expected"
+          (cd dist && sha256sum --check SHA256SUMS)
+      - name: Install cosign
+        uses: sigstore/cosign-installer@d7543c93d881b35a8faa02e8e3605f69b7a1ce62 # v3.10.0
+      - name: Sign release payloads with keyless Sigstore signatures
+        run: |
+          set -euo pipefail
+          for asset in dist/*.tar.gz dist/*.docker.tar dist/*.spdx.json dist/SHA256SUMS; do
+            test -s "$asset"
+            cosign sign-blob --yes --bundle "${asset}.sigstore.json" "$asset"
+            test -s "${asset}.sigstore.json"
+          done
+          test "$(find dist -maxdepth 1 -type f -name '*.sigstore.json' | wc -l)" -eq 8
+      - name: Attest release archives
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+        with:
+          subject-path: 'dist/*.tar.gz'
+      - name: Attest OCI-compatible image archives
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+        with:
+          subject-path: 'dist/*.docker.tar'
+      - name: Attest source dependency SBOM for Linux binary archives
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+        with:
+          subject-path: 'dist/*.tar.gz'
+          sbom-path: dist/nucleus-source.spdx.json
+      - name: Attest amd64 image SBOM
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+        with:
+          subject-path: 'dist/nucleus_*_linux_amd64.docker.tar'
+          sbom-path: dist/nucleus-${{ github.ref_name }}-linux-amd64.spdx.json
+      - name: Attest arm64 image SBOM
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+        with:
+          subject-path: 'dist/nucleus_*_linux_arm64.docker.tar'
+          sbom-path: dist/nucleus-${{ github.ref_name }}-linux-arm64.spdx.json
+      - name: Create draft GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/* --draft --verify-tag --generate-notes

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	v1 "github.com/k18labs/nucleus/api/proto/nucleus/v1"
+	"github.com/pquerna/otp"
+	"github.com/pquerna/otp/totp"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
@@ -25,6 +27,39 @@ func grpcProof(ctx context.Context) context.Context {
 	return metadata.AppendToOutgoingContext(ctx, "nucleus-password-bin", "a long test password")
 }
 
+type enrolledGRPCOperator struct {
+	*v1.Credentials
+	OperatorSecret string
+}
+
+func enrollGRPCOperator(t *testing.T, ctx context.Context, client v1.AuthServiceClient, challenge *v1.Credentials) (*enrolledGRPCOperator, error) {
+	t.Helper()
+	provision, err := client.BeginOperatorEnrollment(ctx, &v1.OperatorChallenge{ChallengeToken: challenge.LoginChallenge})
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := url.Parse(provision.ProvisioningUri)
+	if err != nil {
+		return nil, err
+	}
+	secret := parsed.Query().Get("secret")
+	code := generateOperatorCode(t, secret, time.Now().UTC(), 1)
+	credentials, err := client.CompleteOperatorEnrollment(ctx, &v1.OperatorEnrollmentConfirmation{ChallengeToken: challenge.LoginChallenge, Code: code})
+	if err != nil {
+		return nil, err
+	}
+	return &enrolledGRPCOperator{Credentials: credentials, OperatorSecret: secret}, nil
+}
+
+func generateOperatorCode(t *testing.T, secret string, now time.Time, skew uint) string {
+	t.Helper()
+	code, err := totp.GenerateCodeCustom(secret, now, totp.ValidateOpts{Period: 30, Skew: skew, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code
+}
+
 func TestAdminGRPCAndRESTSessionProofParity(t *testing.T) {
 	f := adminFixture(t)
 	conn := grpcClient(t, f)
@@ -33,6 +68,11 @@ func TestAdminGRPCAndRESTSessionProofParity(t *testing.T) {
 	empty := &emptypb.Empty{}
 	auditor, err := login.OperatorLogin(grpcBasic(ctx, "auditor@example.test"), empty)
 	requireCode(t, err, codes.OK)
+	auditorEnrollment, err := enrollGRPCOperator(t, ctx, login, auditor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditor = auditorEnrollment.Credentials
 	readOnly := grpcBearer(ctx, auditor.AccessToken)
 	_, err = adm.CreateProject(readOnly, &v1.CreateProjectRequest{Name: "Blocked", Slug: "blocked"})
 	requireCode(t, err, codes.PermissionDenied)
@@ -47,6 +87,11 @@ func TestAdminGRPCAndRESTSessionProofParity(t *testing.T) {
 	}
 	owner, err := login.OperatorLogin(grpcBasic(ctx, "operator@example.test"), empty)
 	requireCode(t, err, codes.OK)
+	ownerEnrollment, err := enrollGRPCOperator(t, ctx, login, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner = ownerEnrollment.Credentials
 	ownerCtx := grpcBearer(ctx, owner.AccessToken)
 	_, err = adm.ListUsers(ownerCtx, &v1.ProjectPageRequest{ProjectId: "alpha"})
 	requireCode(t, err, codes.NotFound)
@@ -176,7 +221,8 @@ func TestAdminGRPCAndRESTSessionProofParity(t *testing.T) {
 	rotatedCtx := grpcBearer(ctx, rotated.AccessToken)
 	_, err = adm.ReplacePolicy(rotatedCtx, replace)
 	requireCode(t, err, codes.PermissionDenied)
-	_, err = login.OperatorStepUp(grpcProof(rotatedCtx), empty)
+	stepCode := generateOperatorCode(t, ownerEnrollment.OperatorSecret, time.Now().UTC().Add(30*time.Second), 0)
+	_, err = login.OperatorStepUpWithMFA(rotatedCtx, &v1.OperatorStepUpRequest{Password: "a long test password", Code: stepCode})
 	requireCode(t, err, codes.OK)
 	f.token = rotated.AccessToken
 	f.call("PUT", policyPath, `{"expected_version":1,"rules":[]}`, nil, 200, "")

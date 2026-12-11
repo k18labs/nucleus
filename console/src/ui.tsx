@@ -233,6 +233,25 @@ export function List<T>({
 }
 export function Password({ client }: { client: Client }) {
   const state = useResource((s) => client.current(s), [client]);
+  if (!client.project)
+    return (
+      <>
+        <Field
+          label="Confirm your password"
+          name="proof"
+          type="password"
+          autoComplete="current-password"
+        />
+        <Field
+          label="Authenticator code or recovery code"
+          name="factor_code"
+          autoComplete="one-time-code"
+        />
+        {state.value?.recent_password && (
+          <p role="status">Password verified for this session.</p>
+        )}
+      </>
+    );
   const field = (
     <Field
       label="Confirm your password"

@@ -14,11 +14,16 @@ service AuthService {
   rpc Logout(ProjectRequest) returns (google.protobuf.Empty);
   rpc GetMe(ProjectRequest) returns (Identity);
   rpc OperatorLogin(google.protobuf.Empty) returns (Credentials);
+  rpc CompleteOperatorLogin(OperatorLoginCompletion) returns (Credentials);
+  rpc BeginOperatorEnrollment(OperatorChallenge) returns (OperatorProvisioning);
+  rpc CompleteOperatorEnrollment(OperatorEnrollmentConfirmation) returns (Credentials);
   rpc OperatorRefresh(google.protobuf.Empty) returns (Credentials);
   rpc OperatorLogout(google.protobuf.Empty) returns (google.protobuf.Empty);
   rpc OperatorGetMe(google.protobuf.Empty) returns (PlatformIdentity);
   // Use the access bearer and one nucleus-password-bin metadata entry.
   rpc OperatorStepUp(google.protobuf.Empty) returns (google.protobuf.Empty);
+  rpc OperatorStepUpWithMFA(OperatorStepUpRequest) returns (google.protobuf.Empty);
+  rpc RegenerateOperatorRecoveryCodes(OperatorStepUpRequest) returns (OperatorRecoveryCodes);
   rpc StepUp(ProjectRequest) returns (google.protobuf.Empty);
   // Invitation bearer and nucleus-password-bin metadata.
   rpc CompleteInvitation(ProjectRequest) returns (google.protobuf.Empty);
@@ -45,8 +50,57 @@ service StorageService {
   rpc CreateDownloadURL(GetObjectRequest) returns (DownloadURL);
 }
 
+service FunctionService {
+  rpc ListFunctions(ListFunctionsRequest) returns (ListFunctionsResponse);
+  rpc CreateFunction(CreateFunctionRequest) returns (Function);
+  rpc ListRevisions(ListRevisionsRequest) returns (ListRevisionsResponse);
+  rpc AddRevision(AddFunctionRevisionRequest) returns (FunctionRevision);
+  rpc SetActiveRevision(SetActiveRevisionRequest) returns (Function);
+}
+
+// SecretService returns metadata only. Secret values are never readable over
+// this administrative API; creation and rotation submit a new value.
+service SecretService {
+  rpc ListMetadata(ListSecretMetadataRequest) returns (ListSecretMetadataResponse);
+  rpc Create(CreateSecretRequest) returns (SecretMetadata);
+  rpc Rotate(RotateSecretRequest) returns (SecretMetadata);
+  rpc Revoke(RevokeSecretRequest) returns (google.protobuf.Empty);
+}
+
 message ProjectRequest {
   string project_id = 1;
+}
+
+message SecretMetadata {
+  string id = 1;
+  string project_id = 2;
+  string name = 3;
+  int64 active_version = 4;
+  google.protobuf.Timestamp created_at = 5;
+  google.protobuf.Timestamp updated_at = 6;
+}
+message ListSecretMetadataRequest {
+  string project_id = 1;
+  optional int64 limit = 2;
+  string cursor = 3;
+}
+message ListSecretMetadataResponse {
+  repeated SecretMetadata items = 1;
+  string next_cursor = 2;
+}
+message CreateSecretRequest {
+  string project_id = 1;
+  string name = 2;
+  bytes value = 3;
+}
+message RotateSecretRequest {
+  string project_id = 1;
+  string secret_id = 2;
+  bytes value = 3;
+}
+message RevokeSecretRequest {
+  string project_id = 1;
+  string secret_id = 2;
 }
 
 message Credentials {
@@ -55,6 +109,40 @@ message Credentials {
   google.protobuf.Timestamp access_expires_at = 3;
   google.protobuf.Timestamp refresh_expires_at = 4;
   string token_type = 5;
+  // When true, fields 1-5 are empty and login_challenge is restricted to MFA.
+  bool mfa_required = 6;
+  bool mfa_enrollment_required = 7;
+  string login_challenge = 8;
+  google.protobuf.Timestamp login_challenge_expires_at = 9;
+  // Populated only in the one-time initial enrollment response.
+  repeated string recovery_codes = 10;
+}
+
+message OperatorLoginCompletion {
+  string challenge_token = 1;
+  string code = 2;
+}
+
+message OperatorChallenge {
+  string challenge_token = 1;
+}
+
+message OperatorEnrollmentConfirmation {
+  string challenge_token = 1;
+  string code = 2;
+}
+
+message OperatorProvisioning {
+  string provisioning_uri = 1;
+}
+
+message OperatorRecoveryCodes {
+  repeated string codes = 1;
+}
+
+message OperatorStepUpRequest {
+  string password = 1;
+  string code = 2;
 }
 
 message Identity {
@@ -188,6 +276,30 @@ message ListBucketsRequest { string project_id = 1; optional int64 limit = 2; op
 message ListBucketsResponse { repeated Bucket items = 1; optional string next_cursor = 2; }
 message CreateBucketRequest { string project_id = 1; string name = 2; }
 message CreateUploadRequest { string project_id = 1; string bucket_id = 2; int64 expected_size = 3; }
+
+message Function {
+  string id = 1;
+  string project_id = 2;
+  string name = 3;
+  string active_revision_id = 4;
+  google.protobuf.Timestamp created_at = 5;
+  google.protobuf.Timestamp updated_at = 6;
+}
+message FunctionRevision {
+  string id = 1;
+  string function_id = 2;
+  int64 version = 3;
+  string artifact_digest = 4;
+  bytes manifest_json = 5;
+  google.protobuf.Timestamp created_at = 6;
+}
+message ListFunctionsRequest { string project_id = 1; int32 limit = 2; }
+message ListFunctionsResponse { repeated Function items = 1; }
+message CreateFunctionRequest { string project_id = 1; string name = 2; bytes artifact = 3; bytes manifest_json = 4; }
+message ListRevisionsRequest { string project_id = 1; string function_id = 2; int32 limit = 3; }
+message ListRevisionsResponse { repeated FunctionRevision items = 1; }
+message AddFunctionRevisionRequest { string project_id = 1; string function_id = 2; bytes artifact = 3; bytes manifest_json = 4; }
+message SetActiveRevisionRequest { string project_id = 1; string function_id = 2; string revision_id = 3; }
 message UploadReservation { string id = 1; string bucket_id = 2; int64 expected_size = 3; google.protobuf.Timestamp expires_at = 4; }
 message CompleteUploadStart {
   string project_id = 1;

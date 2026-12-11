@@ -42,6 +42,20 @@ Run `go test -count=1 ./...` for the table, `npm run test:console` for real-brow
 
 The [v0.4 standalone benchmark](../../docs/performance/v0.4-standalone.md) reports measured record read and update batch means for this milestone.
 
+## Opt-in fixed-rate service measurement
+
+`TestRecordLoadAtFixedRate` sends authorized REST and gRPC point reads and conditional writes at a configured rate, and reports achieved requests/s, expected/scheduled/omitted request slots, and nearest-rank latency percentiles. Its absolute open-loop scheduler records latency from the target timestamp, including scheduler queue delay. It is skipped during ordinary test runs. Run it with `NUCLEUS_RUN_LOADTEST=1`, optionally setting `NUCLEUS_LOAD_SECONDS` (default 10, maximum 300) and `NUCLEUS_LOAD_RPS` (default 100, maximum 10,000). At the default 100 requests/s it uses ten workers; it uses a warm loopback service and SQLite, independent rows per worker, and 1-KiB payloads. For v1.0 methodology, constraints and current observations, see the [Docker Desktop Linux performance report](../../docs/performance/v1.0-docker-desktop-linux.md). These development-container measurements are not reference-host acceptance results.
+
+`TestPostgresRecordLoadAtFixedRate` runs the same four HTTP/gRPC read/write workloads against PostgreSQL. Set `NUCLEUS_RUN_POSTGRES_LOADTEST=1`, `POSTGRES_TEST_DSN` and `POSTGRES_TEST_REQUIRED=1`; it provisions and drops an isolated schema and uses UUID project/user IDs. It shares `NUCLEUS_LOAD_SECONDS` and `NUCLEUS_LOAD_RPS`. This is an opt-in local benchmark, not part of the normal CI suite.
+
+Both Go load tests check the section 22 p95 threshold (10 ms for reads, 25 ms for writes) and that the absolute scheduler did not skip request slots or fall below 99% of target offered rate; a workload outside either check fails. Output separates offered rate over the schedule window from completed throughput including drain time. This gate is opt-in so ordinary unit/conformance runs remain bounded. PostgreSQL requires the configured disposable integration database. Use at least 10-second runs for diagnostic samples; a one-second run is a functional smoke test only and is sensitive to process and host startup costs.
+
+`TestRealtimeDeliveryAtFixedRate` exercises the design section 22 target of 100 events/s and 100 WebSocket subscribers. It opens authenticated subscriptions, schedules record creation at a fixed rate, acknowledges every event, and measures both schedule-to-frame and persisted-event-created-to-frame delay using the outbox timestamp. It reports both sets of p50/p95/p99, source rate, and fully delivered frame rate; event-created p95 must meet 250 ms and achieved source rate must remain at or above 99 events/s. A missed event fails the test. It is skipped in ordinary test runs. Set `NUCLEUS_RUN_REALTIME_LOADTEST=1`; optionally set `NUCLEUS_REALTIME_LOAD_SECONDS` (default 10, maximum 30) and `NUCLEUS_REALTIME_POLL_INTERVAL` (default 50ms, minimum 10ms) to measure configured polling intervals. Use a 10-second run for measurements; one second is only a functional smoke test. Developer workstation results are preliminary and do not replace reference-host validation.
+
+```console
+NUCLEUS_RUN_REALTIME_LOADTEST=1 NUCLEUS_REALTIME_LOAD_SECONDS=10 go test ./tests/conformance -run '^TestRealtimeDeliveryAtFixedRate$' -count=1 -v
+```
+
 ## Measured v0.3 development baseline
 
 The command below measures sequential authenticated reads and updates to one warm SQLite row containing a 1,024-byte text field. Each client and server runs in the Go benchmark process over loopback TCP. Each operation includes access validation, scope and policy lookup, SQLite work, serialization and client decoding. Setup, login and a warm-up call are outside the timer. A conditional update increments the version and the next operation uses the returned value.

@@ -7,7 +7,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -17,8 +19,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k18labs/nucleus/internal/backup"
 	"github.com/k18labs/nucleus/internal/config"
 	nucleussqlite "github.com/k18labs/nucleus/internal/persistence/sqlite"
+	"github.com/k18labs/nucleus/internal/secrets"
+	"github.com/k18labs/nucleus/internal/storage/local"
 )
 
 func TestRunHelpVersionAndUnknownCommand(t *testing.T) {
@@ -47,6 +52,262 @@ func TestRunHelpVersionAndUnknownCommand(t *testing.T) {
 	}
 	if stdout.Len() != 0 || !strings.Contains(stderr.String(), "unknown command") {
 		t.Fatalf("unknown stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+}
+
+func TestRunSecretsRotateCreatesDurableCheckpoint(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "nucleus.toml")
+	var stdout, stderr bytes.Buffer
+	if code := Run(context.Background(), []string{"init", "--config", configPath}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("init code=%d stderr=%q", code, stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{"secrets", "rotate", "--config", configPath}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("secrets rotate code=%d stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "old key retained") {
+		t.Fatalf("secrets rotate stdout=%q", stdout.String())
+	}
+	db, err := nucleussqlite.Open(context.Background(), filepath.Join(root, "data", "nucleus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var from, to string
+	var completed any
+	if err := db.QueryRow(`SELECT from_key_id,to_key_id,completed_at FROM secret_key_rotation WHERE slot=1`).Scan(&from, &to, &completed); err != nil || from == "" || to == "" || completed == nil {
+		t.Fatalf("rotation checkpoint from=%q to=%q completed=%v err=%v", from, to, completed, err)
+	}
+}
+
+func TestRunBackupCreatesAndVerifiesSQLiteLocalBundle(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "nucleus.toml")
+	var stdout, stderr bytes.Buffer
+	if code := Run(context.Background(), []string{"init", "--config", configPath}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("init code=%d stderr=%q", code, stderr.String())
+	}
+	storageRoot := filepath.Join(root, "data", "objects")
+	store, err := local.New(storageRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(root, "backup-2026-12-10")
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{"backup", "--config", configPath, "--output", destination}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("backup code=%d stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "backup: ok; encrypted; 0 objects") {
+		t.Fatalf("backup output=%q", stdout.String())
+	}
+	if !backup.DirectorySyncSupported() && !strings.Contains(stderr.String(), "does not flush backup directory metadata") {
+		t.Fatalf("Windows backup durability warning missing: %q", stderr.String())
+	}
+	stdout.Reset()
+	if code := Run(context.Background(), []string{"backup", "verify", "--config", configPath, "--path", destination}, strings.NewReader(""), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "backup verify: ok; key id") {
+		t.Fatalf("backup verify code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	restored := filepath.Join(root, "restored")
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{"restore", "--config", configPath, "--backup", destination, "--output", restored}, strings.NewReader(""), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "restore: verified; key id") {
+		t.Fatalf("restore code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if !backup.DirectorySyncSupported() && !strings.Contains(stderr.String(), "does not flush backup directory metadata") {
+		t.Fatalf("Windows restore durability warning missing: %q", stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(restored, "database.sqlite")); err != nil {
+		t.Fatalf("restored database missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(restored, "restore-verified.json")); err != nil {
+		t.Fatalf("restore receipt missing: %v", err)
+	}
+	// Keep the installation keyring in its separately managed location and
+	// point a fresh configuration at the restored database and object store.
+	restoredConfig := filepath.Join(root, "recovered.toml")
+	configContents, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quoteTOMLPath := func(path string) string {
+		encoded, marshalErr := json.Marshal(filepath.ToSlash(path))
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		return string(encoded)
+	}
+	recoveredConfig := strings.Replace(string(configContents), `"./data/nucleus.db"`, quoteTOMLPath(filepath.Join(restored, "database.sqlite")), 1)
+	recoveredConfig = strings.Replace(recoveredConfig, `"./data/objects"`, quoteTOMLPath(filepath.Join(restored, "storage")), 1)
+	if err := os.WriteFile(restoredConfig, []byte(recoveredConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{"doctor", "--config", restoredConfig}, strings.NewReader(""), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "doctor: ok (database=sqlite)") {
+		t.Fatalf("doctor rejected recovered installation: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{"backup", "--config", configPath, "--plaintext", "--output", filepath.Join(storageRoot, "nested-backup")}, strings.NewReader(""), &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "outside the database and local storage roots") {
+		t.Fatalf("nested backup code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestRootUsageDocumentsEncryptedBackupDefault(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := Run(context.Background(), []string{"help"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("help code=%d stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Backups are encrypted by default") || !strings.Contains(stdout.String(), "backup --plaintext") {
+		t.Fatalf("help does not explain backup mode: %q", stdout.String())
+	}
+}
+
+func TestRunEncryptedBackupVerifyAndRestore(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	configPath := filepath.Join(root, "nucleus.toml")
+	var stdout, stderr bytes.Buffer
+	if code := Run(ctx, []string{"init", "--config", configPath}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("init code=%d stderr=%q", code, stderr.String())
+	}
+	storageRoot := filepath.Join(root, "data", "objects")
+	store, err := local.New(storageRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(root, "encrypted")
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(ctx, []string{"backup", "--config", configPath, "--output", bundle}, strings.NewReader(""), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "encrypted") {
+		t.Fatalf("encrypted backup code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(ctx, []string{"backup", "verify", "--path", bundle}, strings.NewReader(""), &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "--config is required") {
+		t.Fatalf("encrypted verify without config code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(ctx, []string{"backup", "verify", "--config", configPath, "--path", bundle}, strings.NewReader(""), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "key id") {
+		t.Fatalf("encrypted verify code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	restored := filepath.Join(root, "restored")
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(ctx, []string{"restore", "--config", configPath, "--backup", bundle, "--output", restored}, strings.NewReader(""), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "key id") {
+		t.Fatalf("encrypted restore code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(restored, "restore-verified.json")); err != nil {
+		t.Fatalf("encrypted restore receipt missing: %v", err)
+	}
+	unknownConfig := filepath.Join(root, "unrelated.toml")
+	unknownKeyPath := filepath.Join(root, "unrelated", "master.json")
+	if _, err := secrets.EnsureKeyring(unknownKeyPath, bytes.NewReader(bytes.Repeat([]byte{0x71}, 44))); err != nil {
+		t.Fatal("create unrelated keyring:", err)
+	}
+	configBytes, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPathJSON, err := json.Marshal(filepath.ToSlash(unknownKeyPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedConfig := bytes.Replace(configBytes, []byte(`"./keys/master.key"`), keyPathJSON, 1)
+	if bytes.Equal(updatedConfig, configBytes) {
+		t.Fatal("test config did not contain the expected key path")
+	}
+	if err := os.WriteFile(unknownConfig, updatedConfig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unknownRestore := filepath.Join(root, "unknown-key-restore")
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(ctx, []string{"restore", "--config", unknownConfig, "--backup", bundle, "--output", unknownRestore}, strings.NewReader(""), &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "key ID is not present") {
+		t.Fatalf("restore with unrelated keyring code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if _, err := os.Lstat(unknownRestore); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unrelated-key restore created destination: %v", err)
+	}
+}
+
+func TestRunBackupPlaintextRequiresExplicitOptOut(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	configPath := filepath.Join(root, "nucleus.toml")
+	var stdout, stderr bytes.Buffer
+	if code := Run(ctx, []string{"init", "--config", configPath}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("init code=%d stderr=%q", code, stderr.String())
+	}
+	store, err := local.New(filepath.Join(root, "data", "objects"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(root, "plaintext-v1")
+	if code := Run(ctx, []string{"backup", "--config", configPath, "--plaintext", "--output", destination}, strings.NewReader(""), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "backup: ok; 0 objects") || strings.Contains(stdout.String(), "encrypted") || !strings.Contains(stderr.String(), "plaintext backup; database records and object bytes are not confidential") {
+		t.Fatalf("plaintext backup code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if code := Run(ctx, []string{"backup", "--config", configPath, "--encrypt", "--plaintext", "--output", filepath.Join(root, "conflicting")}, strings.NewReader(""), &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "cannot be used together") {
+		t.Fatalf("conflicting backup modes code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if code := Run(ctx, []string{"backup", "--config", configPath, "--encrypt=false", "--output", filepath.Join(root, "implicit-plaintext")}, strings.NewReader(""), &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "requires the explicit --plaintext option") {
+		t.Fatalf("implicit plaintext code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestRunBackupPruneOnlyRemovesVerifiedBundles(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	configPath := filepath.Join(root, "nucleus.toml")
+	var stdout, stderr bytes.Buffer
+	if code := Run(ctx, []string{"init", "--config", configPath}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("init code=%d stderr=%q", code, stderr.String())
+	}
+	store, err := local.New(filepath.Join(root, "data", "objects"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	backupRoot := filepath.Join(root, "backups")
+	if err := os.Mkdir(backupRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"one", "two", "three"} {
+		if code := Run(ctx, []string{"backup", "--config", configPath, "--plaintext", "--output", filepath.Join(backupRoot, name)}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+			t.Fatalf("backup %s code=%d stderr=%q", name, code, stderr.String())
+		}
+	}
+	stdout.Reset()
+	if code := Run(ctx, []string{"backup", "prune", "--directory", backupRoot, "--keep", "2"}, strings.NewReader(""), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "removed 1 verified bundles") {
+		t.Fatalf("prune code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	entries, err := os.ReadDir(backupRoot)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("retained entries=%d err=%v", len(entries), err)
+	}
+	if err := os.WriteFile(filepath.Join(backupRoot, "unrelated.txt"), []byte("preserve"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := Run(ctx, []string{"backup", "prune", "--directory", backupRoot, "--keep", "1"}, strings.NewReader(""), &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "non-bundle entry") {
+		t.Fatalf("prune with unrelated entry code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if data, err := os.ReadFile(filepath.Join(backupRoot, "unrelated.txt")); err != nil || string(data) != "preserve" {
+		t.Fatalf("unrelated file changed: %q err=%v", data, err)
 	}
 }
 
@@ -199,10 +460,82 @@ func TestRunMigrateAndDoctor(t *testing.T) {
 	}
 }
 
+func TestRunMigratePlanIsReadOnlyAndListsPending(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "nucleus.toml")
+	if err := config.WriteDefaultFile(configPath); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(root, "data", "nucleus.db")
+	var stdout, stderr bytes.Buffer
+	if code := Run(context.Background(), []string{"migrate", "plan", "--config", configPath}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("plan of missing database code=%d stderr=%q", code, stderr.String())
+	}
+	if _, err := os.Stat(dbPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("plan created missing database: stat error=%v", err)
+	}
+	if !strings.Contains(stdout.String(), "database does not exist") {
+		t.Fatalf("missing database plan output=%q", stdout.String())
+	}
+	if code := Run(context.Background(), []string{"init", "--config", configPath}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("init code=%d stderr=%q", code, stderr.String())
+	}
+	if code := Run(context.Background(), []string{"migrate", "plan", "--config", configPath}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("plan code=%d stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "migrate plan: up to date (database=sqlite)") {
+		t.Fatalf("migrated database plan output=%q", stdout.String())
+	}
+	db, err := nucleussqlite.OpenReadOnly(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var latest int
+	if err := db.QueryRowContext(context.Background(), "SELECT max(version) FROM schema_migrations").Scan(&latest); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+	writable, err := nucleussqlite.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writable.ExecContext(context.Background(), "DELETE FROM schema_migrations WHERE version=?", latest); err != nil {
+		writable.Close()
+		t.Fatal(err)
+	}
+	if err := writable.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	if code := Run(context.Background(), []string{"migrate", "plan", "--config", configPath}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("pending plan code=%d stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "migrate plan: 1 pending") || !strings.Contains(stdout.String(), "0031_storage_delete_recovery.sql") {
+		t.Fatalf("pending plan output=%q", stdout.String())
+	}
+	db, err = nucleussqlite.OpenReadOnly(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var afterPlan int
+	if err := db.QueryRowContext(context.Background(), "SELECT max(version) FROM schema_migrations").Scan(&afterPlan); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if afterPlan != latest-1 {
+		t.Fatalf("plan changed migration catalog max version from %d to %d", latest-1, afterPlan)
+	}
+}
+
 func TestRunServeStopsCleanlyOnCancellation(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "nucleus.toml")
-	if err := config.WriteDefaultFile(configPath); err != nil {
-		t.Fatalf("WriteDefaultFile() error = %v", err)
+	var initStdout, initStderr bytes.Buffer
+	if code := Run(context.Background(), []string{"init", "--config", configPath}, strings.NewReader(""), &initStdout, &initStderr); code != 0 {
+		t.Fatalf("init code = %d, stderr=%q", code, initStderr.String())
 	}
 	contents, err := os.ReadFile(configPath)
 	if err != nil {

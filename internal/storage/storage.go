@@ -36,6 +36,14 @@ type Limits struct {
 	ReservationTTL       time.Duration
 }
 
+// QuotaStats is the aggregate installation storage usage. It contains no
+// project, bucket, or object identifiers and is suitable for operator metrics.
+type QuotaStats struct {
+	CommittedBytes int64
+	ReservedBytes  int64
+	QuotaBytes     int64
+}
+
 type Bucket struct {
 	ProjectID     string
 	ID            string
@@ -103,6 +111,7 @@ type ObjectCompletion struct {
 // An empty afterID starts at the first entry. Reservation creation and
 // completion evaluate time once they can write.
 type Repository interface {
+	StorageStats(context.Context, time.Time) (QuotaStats, error)
 	CreateBucket(ctx context.Context, scope identity.ProjectScope, name string, now time.Time, metadata audit.Metadata) (Bucket, error)
 	ListVisibleBuckets(ctx context.Context, scope identity.ProjectScope, afterID string, limit int, exceptions []string, wildcard bool) ([]Bucket, error)
 	GetBucket(ctx context.Context, scope identity.ProjectScope, bucketID string) (Bucket, error)
@@ -112,6 +121,8 @@ type Repository interface {
 	GetObject(ctx context.Context, scope identity.ProjectScope, bucketID, objectID string) (Object, error)
 	ListObjects(ctx context.Context, scope identity.ProjectScope, bucketID, afterID string, limit int) ([]Object, error)
 	DeleteObject(ctx context.Context, scope identity.ProjectScope, bucketID, objectID string, metadata audit.Metadata) (Object, error)
+	ListDeleteRecovery(ctx context.Context, scope identity.ProjectScope, afterBlobID string, limit int) ([]string, error)
+	CompleteDeleteRecovery(ctx context.Context, scope identity.ProjectScope, blobID string) error
 
 	ReserveUpload(ctx context.Context, scope identity.ProjectScope, bucketID string, expectedSize int64, metadata audit.Metadata) (Upload, error)
 	ListRecoverableUploads(ctx context.Context, scope identity.ProjectScope, afterID string, limit int) ([]Upload, error)

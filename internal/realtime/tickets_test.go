@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/k18labs/nucleus/internal/testauth"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,7 +65,7 @@ func newTicketFixture(t testing.TB) ticketFixture {
 	if _, err := authService.EnrollOperator(ctx, string(bootstrapToken), "owner@example.test", ticketPassword); err != nil {
 		t.Fatal(err)
 	}
-	credentials, err := authService.AuthenticateOperator(ctx, "owner@example.test", ticketPassword)
+	credentials, err := testauth.AuthenticateOperator(ctx, authService, "owner@example.test", ticketPassword)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +275,7 @@ func TestTicketCapsGlobalAndPerSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	credentials, err := f.auth.AuthenticateOperator(t.Context(), "owner@example.test", ticketPassword)
+	credentials, err := testauth.AuthenticateOperator(t.Context(), f.auth, "owner@example.test", ticketPassword)
 	if err != nil {
 		t.Fatal(err)
 	}

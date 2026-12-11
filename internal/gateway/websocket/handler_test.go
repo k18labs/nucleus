@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/k18labs/nucleus/internal/testauth"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -75,7 +76,7 @@ func newWireFixtureWithQueue(t *testing.T, queue int) *wireFixture {
 	if _, err := login.EnrollOperator(ctx, string(bootstrapToken), "wire@example.test", "a long passphrase for websocket tests"); err != nil {
 		t.Fatal(err)
 	}
-	credentials, err := login.AuthenticateOperator(ctx, "wire@example.test", "a long passphrase for websocket tests")
+	credentials, err := testauth.AuthenticateOperator(ctx, login, "wire@example.test", "a long passphrase for websocket tests")
 	if err != nil {
 		t.Fatal(err)
 	}

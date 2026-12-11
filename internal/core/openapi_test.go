@@ -5,13 +5,24 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	v1 "github.com/k18labs/nucleus/api/proto/nucleus/v1"
+	"github.com/k18labs/nucleus/internal/auth"
+	"github.com/k18labs/nucleus/internal/operator_mfa"
+	"github.com/k18labs/nucleus/internal/persistence/dbx"
+	"github.com/k18labs/nucleus/internal/secrets"
+	"github.com/pquerna/otp"
+	"github.com/pquerna/otp/totp"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"go.yaml.in/yaml/v3"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 // Read the checked-in contract and validate actual response documents from
@@ -42,6 +53,43 @@ type contractOperation struct {
 	RequestBody contractResponse `yaml:"requestBody"`
 }
 
+func seedContractOperator(t *testing.T, f *restFixture) {
+	t.Helper()
+	manager, err := auth.NewPasswordManager(auth.PasswordParams{MemoryKiB: 8192, Iterations: 1, Threads: 1}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := manager.Hash(t.Context(), "a long test password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`INSERT INTO operators(id,normalized_email,password_hash,status,created_at,platform_role) VALUES('contract-operator','contract-operator@example.test',?,'active','2026-12-10T00:00:00Z','operator')`, hash)
+}
+
+func grpcEnrollContractOperator(t *testing.T, f *restFixture) (string, string) {
+	t.Helper()
+	conn := grpcClient(t, f)
+	client := v1.NewAuthServiceClient(conn)
+	ctx := t.Context()
+	basic := base64.StdEncoding.EncodeToString([]byte("contract-operator@example.test:a long test password"))
+	challenge, err := client.OperatorLogin(metadata.AppendToOutgoingContext(ctx, "authorization", "Basic "+basic), &emptypb.Empty{})
+	requireCode(t, err, 0)
+	provision, err := client.BeginOperatorEnrollment(ctx, &v1.OperatorChallenge{ChallengeToken: challenge.LoginChallenge})
+	requireCode(t, err, 0)
+	parsed, err := url.Parse(provision.ProvisioningUri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := parsed.Query().Get("secret")
+	code, err := totp.GenerateCodeCustom(secret, time.Now().UTC(), totp.ValidateOpts{Period: 30, Skew: 1, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials, err := client.CompleteOperatorEnrollment(ctx, &v1.OperatorEnrollmentConfirmation{ChallengeToken: challenge.LoginChallenge, Code: code})
+	requireCode(t, err, 0)
+	return credentials.AccessToken, secret
+}
+
 type contract struct {
 	compiler   *jsonschema.Compiler
 	OpenAPI    string
@@ -50,6 +98,15 @@ type contract struct {
 		Responses  map[string]contractResponse
 		Parameters map[string]contractParameter
 	}
+}
+
+func contractMFAHeaders(f *restFixture) map[string]string {
+	keyring, err := secrets.LoadKeyring(f.cfg.Security.KeyFile)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.app.api.SetOperatorMFA(operator_mfa.NewService(keyring, nil))
+	return nil
 }
 
 func loadContract(t *testing.T) *contract {
@@ -155,18 +212,140 @@ func TestHealthProbesRejectUndocumentedMethods(t *testing.T) {
 func TestOpenAPIResponsesMatchServedRoutes(t *testing.T) {
 	c := loadContract(t)
 	f := newRESTFixture(t)
+	seedContractOperator(t, f)
+	keyring, err := secrets.LoadKeyring(f.cfg.Security.KeyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.app.api.SetOperatorMFA(operator_mfa.NewService(keyring, nil))
+	operatorLogin := f.call("POST", "/v1/auth/operator/login", `{"email":"contract-operator@example.test","password":"a long test password"}`, nil, 200, "")
+	c.check(t, contractSchema{Ref: "#/components/schemas/OperatorLoginResult"}, operatorLogin)
+	operatorChallenge := operatorLogin["challenge_token"].(string)
+	if err := c.schema(t, contractSchema{Ref: "#/components/schemas/OperatorLoginResult"}).Validate(map[string]any{
+		"access_token": "access", "refresh_token": "refresh", "access_expires_at": time.Now().UTC().Format(time.RFC3339),
+		"refresh_expires_at": time.Now().UTC().Format(time.RFC3339), "token_type": "Bearer",
+		"challenge_token": operatorChallenge, "challenge_expires_at": time.Now().UTC().Format(time.RFC3339), "enrollment_required": false,
+	}); err == nil {
+		t.Fatal("operator login result schema accepted overlapping credentials and challenge fields")
+	}
+	operatorProvision := f.call("POST", "/v1/auth/operator/enrollment/begin", `{"challenge_token":"`+operatorChallenge+`"}`, nil, 200, "")
+	operatorURI, err := url.Parse(operatorProvision["provisioning_uri"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	operatorSeed := operatorURI.Query().Get("secret")
+	operatorCode, err := totp.GenerateCodeCustom(operatorSeed, time.Now().UTC(), totp.ValidateOpts{Period: 30, Skew: 1, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	operatorEnrollmentBody := `{"challenge_token":"` + operatorChallenge + `","code":"` + operatorCode + `"}`
+	operatorEnrollment := f.call("POST", "/v1/auth/operator/enrollment/confirm", operatorEnrollmentBody, nil, 200, "")
+	if len(operatorEnrollment["recovery_codes"].([]any)) != operator_mfa.RecoveryCodeCount {
+		t.Fatal("enrollment did not return recovery codes")
+	}
+	f.token = ""
+	operatorAccess := operatorEnrollment["access_token"].(string)
+	operatorMetrics := f.request("GET", "/metrics", "", map[string]string{"Authorization": "Bearer " + operatorAccess})
+	if operatorMetrics.Code != 200 || !strings.HasPrefix(operatorMetrics.Header().Get("Content-Type"), "text/plain; version=0.0.4") {
+		t.Fatalf("operator metrics response = %d %q", operatorMetrics.Code, operatorMetrics.Header().Get("Content-Type"))
+	}
+	c.assertResponse(t, "GET", "/metrics", operatorMetrics)
+	recoveryCode := operatorEnrollment["recovery_codes"].([]any)[0].(string)
+	recoveryResponse := f.request("POST", "/v1/auth/operator/recovery-codes/regenerate", `{"password":"a long test password","code":"`+recoveryCode+`"}`, map[string]string{"Authorization": "Bearer " + operatorAccess})
+	if recoveryResponse.Code != 200 {
+		t.Fatalf("recovery regen = %d %s", recoveryResponse.Code, recoveryResponse.Body.String())
+	}
+	c.assertResponse(t, "POST", "/v1/auth/operator/recovery-codes/regenerate", recoveryResponse)
+	var recoveryResult map[string]any
+	if err := json.Unmarshal(recoveryResponse.Body.Bytes(), &recoveryResult); err != nil {
+		t.Fatal(err)
+	}
+	if len(recoveryResult["recovery_codes"].([]any)) != operator_mfa.RecoveryCodeCount {
+		t.Fatal("recovery regeneration did not return ten codes")
+	}
+	recoveryCodes := recoveryResult["recovery_codes"].([]any)
+	cookieJar := map[string]string{}
+	csrfBootstrap := f.request("GET", "/v1/auth/browser/csrf", "", nil)
+	var browserState struct {
+		CSRF string `json:"csrf_token"`
+	}
+	if err := json.Unmarshal(csrfBootstrap.Body.Bytes(), &browserState); err != nil {
+		t.Fatal(err)
+	}
+	applyCookies := func(response *httptest.ResponseRecorder) {
+		for _, cookie := range response.Result().Cookies() {
+			if cookie.MaxAge < 0 {
+				delete(cookieJar, cookie.Name)
+			} else {
+				cookieJar[cookie.Name] = cookie.Value
+			}
+		}
+	}
+	cookieHeader := func() string {
+		parts := make([]string, 0, len(cookieJar))
+		for name, value := range cookieJar {
+			parts = append(parts, name+"="+value)
+		}
+		return strings.Join(parts, "; ")
+	}
+	applyCookies(csrfBootstrap)
+	browserHeaders := func(token string) map[string]string {
+		return map[string]string{"Cookie": cookieHeader(), "Origin": "http://localhost:8080", "X-Nucleus-CSRF": token}
+	}
+	browserLogin := f.request("POST", "/v1/auth/browser/operator/session", `{"email":"contract-operator@example.test","password":"a long test password"}`, browserHeaders(browserState.CSRF))
+	if browserLogin.Code != 200 {
+		t.Fatalf("browser operator challenge = %d %s", browserLogin.Code, browserLogin.Body.String())
+	}
+	var browserChallenge map[string]any
+	if err := json.Unmarshal(browserLogin.Body.Bytes(), &browserChallenge); err != nil {
+		t.Fatal(err)
+	}
+	c.check(t, contractSchema{Ref: "#/components/schemas/BrowserOperatorLoginResult"}, browserChallenge)
+	applyCookies(browserLogin)
+	browserComplete := f.request("POST", "/v1/auth/browser/operator/session/complete", `{"code":"`+recoveryCodes[0].(string)+`"}`, browserHeaders(browserState.CSRF))
+	if browserComplete.Code != 200 {
+		t.Fatalf("browser operator completion = %d %s", browserComplete.Code, browserComplete.Body.String())
+	}
+	applyCookies(browserComplete)
+	var browserCredentials struct {
+		CSRF      string `json:"csrf_token"`
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(browserComplete.Body.Bytes(), &browserCredentials); err != nil {
+		t.Fatal(err)
+	}
+	browserHeadersWithSession := browserHeaders(browserCredentials.CSRF)
+	browserHeadersWithSession["X-Nucleus-Session"] = browserCredentials.SessionID
+	browserRecoveryResponse := f.request("POST", "/v1/auth/browser/operator/recovery-codes/regenerate", `{"password":"a long test password","code":"`+recoveryCodes[1].(string)+`"}`, browserHeadersWithSession)
+	if browserRecoveryResponse.Code != 200 {
+		t.Fatalf("browser recovery regen route = %d %s", browserRecoveryResponse.Code, browserRecoveryResponse.Body.String())
+	}
+	c.assertResponse(t, "POST", "/v1/auth/browser/operator/recovery-codes/regenerate", browserRecoveryResponse)
 	enableStorageForREST(f)
+	f.exec(`UPDATE roles SET permissions_json='["bucket.create","bucket.read","collection.create","collection.read","function.manage","object.create","object.delete","object.read","policy.manage","record.delete","record.read","record.write"]' WHERE project_id='alpha' AND id='editor'`)
 	f.grant()
+	secretService, err := secrets.NewService(dbx.New(f.app.db, dbx.SQLite), keyring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.app.api.SetSecrets(secretService)
+	f.exec(`INSERT INTO roles(project_id,id,name,permissions_json,version) VALUES('alpha','secret-admin','secret admin','["secret.manage"]',1)`)
+	f.exec(`INSERT INTO memberships(project_id,principal_type,principal_id,role_id,created_at) VALUES('alpha','user','reader','secret-admin','now')`)
 	base := "/v1/projects/{project_id}"
 	cols := base + "/collections"
 	records := cols + "/{id}/records"
 	record := records + "/{record_id}"
-	var collectionID, recordID, bucketID, objectID, refreshToken string
+	var collectionID, recordID, bucketID, objectID, secretID, functionID, revisionID, refreshToken string
 	checked := map[string]bool{}
 	call := func(method, template, body string, headers map[string]string, want int) map[string]any {
 		t.Helper()
-		path := strings.NewReplacer("{project_id}", "alpha", "{id}", collectionID, "{record_id}", recordID, "{bucket_id}", bucketID, "{object_id}", objectID).Replace(template)
+		path := strings.NewReplacer("{project_id}", "alpha", "{id}", collectionID, "{record_id}", recordID, "{bucket_id}", bucketID, "{object_id}", objectID, "{secret_id}", secretID, "{function_id}", functionID).Replace(template)
+		priorToken := f.token
+		if headers != nil && headers["Authorization"] != "" {
+			f.token = ""
+		}
 		w := f.request(method, path, body, headers)
+		f.token = priorToken
 		if w.Code != want {
 			t.Fatalf("%s %s returned %d want %d", method, template, w.Code, want)
 		}
@@ -193,6 +372,12 @@ func TestOpenAPIResponsesMatchServedRoutes(t *testing.T) {
 	}
 	call("GET", "/health/live", "", nil, 200)
 	call("GET", "/health/ready", "", nil, 200)
+	metricsDenied := f.request("GET", "/metrics", "", nil)
+	if metricsDenied.Code != 401 {
+		t.Fatalf("anonymous metrics request returned %d, want 401", metricsDenied.Code)
+	}
+	c.assertResponse(t, "GET", "/metrics", metricsDenied)
+	checked["GET /metrics"] = true
 	call("GET", cols, "", nil, 401)
 	call("POST", base+"/realtime/tickets", "", nil, 401)
 	creds := call("POST", base+"/auth/login", loginBody, nil, 200)
@@ -202,6 +387,38 @@ func TestOpenAPIResponsesMatchServedRoutes(t *testing.T) {
 	call("POST", base+"/realtime/tickets", `{"unexpected":true}`, nil, 400)
 	call("POST", base+"/realtime/tickets", "", nil, 201)
 	call("GET", base+"/auth/me", "", nil, 200)
+	call("POST", base+"/auth/step-up", `{"password":"a long test password"}`, nil, 204)
+	secret := call("POST", base+"/secrets", `{"name":"api-token","value":"openapi-secret-value"}`, nil, 201)
+	secretID = secret["id"].(string)
+	if secret["value"] != nil || secret["ciphertext"] != nil {
+		t.Fatal("secret create response exposed secret contents")
+	}
+	secondSecret := call("POST", base+"/secrets", `{"name":"z-api-token","value":"another-secret-value"}`, nil, 201)
+	_ = secondSecret
+	secretList := call("GET", base+"/secrets", "", nil, 200)
+	if _, ok := secretList["next_cursor"]; !ok {
+		t.Fatal("secret list response omitted required next_cursor")
+	}
+	call("PUT", base+"/secrets/{secret_id}/versions", `{"value":"openapi-secret-rotated"}`, nil, 200)
+	f.exec("UPDATE sessions SET password_verified_at=NULL WHERE project_id='alpha' AND principal_id='reader' AND revoked_at IS NULL")
+	call("DELETE", base+"/secrets/{secret_id}", "", nil, 403)
+	call("POST", base+"/auth/step-up", `{"password":"a long test password"}`, nil, 204)
+	call("DELETE", base+"/secrets/{secret_id}", "", nil, 204)
+	call("DELETE", base+"/secrets/{secret_id}", "", nil, 404)
+	functionBody := `{"name":"contract-worker","artifact":"AGFzbQEAAAA=","manifest":{"abi_version":1,"entrypoint":"handle","capabilities":[]}}`
+	call("GET", base+"/functions", "", nil, 200)
+	f.exec("UPDATE sessions SET password_verified_at=NULL WHERE project_id='alpha' AND principal_id='reader' AND revoked_at IS NULL")
+	call("POST", base+"/functions", functionBody, nil, 403)
+	call("POST", base+"/auth/step-up", `{"password":"a long test password"}`, nil, 204)
+	function := call("POST", base+"/functions", functionBody, nil, 201)
+	functionID = function["id"].(string)
+	firstRevisionID := function["active_revision_id"].(string)
+	call("GET", base+"/functions", "", nil, 200)
+	call("GET", base+"/functions/{function_id}/revisions", "", nil, 200)
+	revision := call("POST", base+"/functions/{function_id}/revisions", `{"artifact":"AGFzbQEAAAAAAQAA","manifest":{"abi_version":1,"entrypoint":"handle","capabilities":[]}}`, nil, 201)
+	revisionID = revision["id"].(string)
+	call("POST", base+"/functions/{function_id}/activate", `{"revision_id":"`+revisionID+`"}`, nil, 200)
+	call("POST", base+"/functions/{function_id}/activate", `{"revision_id":"`+firstRevisionID+`"}`, nil, 200)
 	collectionID = call("POST", cols, `{"name":"docs","schema":{"fields":{}}}`, nil, 201)["id"].(string)
 	call("GET", cols, "", nil, 200)
 	recordID = call("POST", records, `{"data":{}}`, nil, 201)["id"].(string)
@@ -256,12 +473,14 @@ func TestOpenAPIResponsesMatchServedRoutes(t *testing.T) {
 	call("PUT", policyTemplate, replaceBody, nil, 200)
 	call("POST", base+"/auth/logout", "", nil, 204)
 	exerciseAdminContracts(t, c, checked)
+	checked["POST /v1/auth/operator/recovery-codes/regenerate"] = true
+	checked["POST /v1/auth/browser/operator/recovery-codes/regenerate"] = true
 	for path, ops := range c.Paths {
 		for method, op := range ops {
 			if method == "parameters" {
 				continue
 			}
-			public := strings.HasPrefix(path, "/health/") || strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/auth/refresh") || path == "/v1/auth/operator/refresh" || strings.HasSuffix(path, "/invitations/complete") || path == "/v1/auth/browser/csrf" || strings.HasSuffix(path, "/storage/signed/{token}")
+			public := strings.HasPrefix(path, "/health/") || strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/auth/refresh") || path == "/v1/auth/operator/refresh" || strings.HasSuffix(path, "/invitations/complete") || strings.HasPrefix(path, "/v1/auth/operator/enrollment/") || strings.HasSuffix(path, "/auth/operator/login/complete") || path == "/v1/auth/browser/csrf" || strings.HasSuffix(path, "/storage/signed/{token}")
 			if !public && len(op.Security) == 0 {
 				t.Errorf("%s %s lacks an authentication scheme", method, path)
 			}
@@ -397,4 +616,5 @@ func TestOpenAPIBrowserMutationCredentialsAndHeaders(t *testing.T) {
 			check(operation{"post", root + suffix}, false, false)
 		}
 	}
+	check(operation{"post", "/v1/auth/browser/operator/recovery-codes/regenerate"}, false, false)
 }

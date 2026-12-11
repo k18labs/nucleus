@@ -2,36 +2,56 @@
 package rest
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/k18labs/nucleus/internal/admin"
 	"io"
+	"net"
 	"net/http"
-
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/k18labs/nucleus/internal/admin"
 	"github.com/k18labs/nucleus/internal/audit"
 	"github.com/k18labs/nucleus/internal/auth"
 	"github.com/k18labs/nucleus/internal/database"
+	functionservice "github.com/k18labs/nucleus/internal/functions"
 	"github.com/k18labs/nucleus/internal/gateway"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/observability"
 	"github.com/k18labs/nucleus/internal/realtime"
+	"github.com/k18labs/nucleus/internal/secrets"
 	"github.com/k18labs/nucleus/internal/storage"
 )
 
 type Handler struct {
-	admin    *admin.Service
-	origin   string
-	auth     *auth.Service
-	data     *database.Service
-	files    *storage.Service
-	tickets  *realtime.Tickets
-	cursors  *gateway.Cursors
-	limiter  *gateway.CredentialLimiter
-	maxBytes int64
-	mux      *http.ServeMux
+	admin       *admin.Service
+	origin      string
+	auth        *auth.Service
+	operatorMFA auth.OperatorFactorVerifier
+	data        *database.Service
+	files       *storage.Service
+	secrets     *secrets.Service
+	functions   *functionservice.Service
+	tickets     *realtime.Tickets
+	cursors     *gateway.Cursors
+	limiter     *gateway.CredentialLimiter
+	maxBytes    int64
+	mux         *http.ServeMux
+	metrics     *observability.Metrics
+}
+
+func (h *Handler) SetOperatorMFA(verifier auth.OperatorFactorVerifier) { h.operatorMFA = verifier }
+
+// SetMetrics replaces the request collector with the runtime-wide collector.
+// Wire it before serving requests so all protocols share the same totals.
+func (h *Handler) SetMetrics(metrics *observability.Metrics) {
+	if metrics != nil {
+		h.metrics = metrics
+	}
 }
 
 type request struct {
@@ -52,7 +72,7 @@ const refreshPath = base + "/auth/refresh"
 
 func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.CredentialLimiter, maxBytes int64, administration *admin.Service, publicOrigin string, files ...*storage.Service) *Handler {
 
-	h := &Handler{admin: administration, origin: publicOrigin, auth: a, data: d, cursors: c, limiter: l, maxBytes: maxBytes, mux: http.NewServeMux()}
+	h := &Handler{admin: administration, origin: publicOrigin, auth: a, data: d, cursors: c, limiter: l, maxBytes: maxBytes, mux: http.NewServeMux(), metrics: observability.New()}
 	if len(files) > 0 {
 		h.files = files[0]
 	}
@@ -73,10 +93,29 @@ func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.Cr
 	h.sessionRoutes()
 	h.adminRoutes()
 	h.storageRoutes()
+	h.functionRoutes()
 	h.register("POST", base+"/realtime/tickets", projectRoute, h.realtimeTicket)
 	// net/http's default errors are plain text. Keep the v1 error contract
 	// for disabled routes and unsupported methods as well.
 	h.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { writeError(w, database.ErrNotFound) })
+	h.mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		req := request{Request: r}
+		if err := h.authorize(&req, "/metrics", operatorRoute); err != nil {
+			writeError(w, err)
+			return
+		}
+		if req.platform.Role() != identity.PlatformRoleOperator {
+			writeError(w, auth.ErrPlatformAccessDenied)
+			return
+		}
+		var output bytes.Buffer
+		if err := h.metrics.RenderHTTPContext(r.Context(), &output); err != nil {
+			writeError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		_, _ = w.Write(output.Bytes())
+	})
 	return h
 }
 
@@ -84,13 +123,89 @@ func New(a *auth.Service, d *database.Service, c *gateway.Cursors, l *gateway.Cr
 // The route remains unavailable until the realtime service is wired.
 func (h *Handler) SetRealtimeTickets(tickets *realtime.Tickets) { h.tickets = tickets }
 
+// SetSecrets installs the project-scoped secret metadata and write service.
+func (h *Handler) SetSecrets(service *secrets.Service) {
+	if h.secrets != nil || service == nil {
+		return
+	}
+	h.secrets = service
+	h.secretRoutes()
+}
+
+// SetFunctions installs project-scoped function metadata management. It does
+// not enable invocation, which remains gated on worker isolation review.
+func (h *Handler) SetFunctions(service *functionservice.Service) {
+	if h.functions != nil || service == nil {
+		return
+	}
+	h.functions = service
+	h.functionRoutes()
+}
+
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+	status := http.StatusOK
+	wrapped := &statusWriter{ResponseWriter: w, status: &status}
 	ctx, cancel := context.WithTimeout(r.Context(), gateway.HandlerTimeout)
 	defer cancel()
 	w.Header().Set("Cache-Control", "no-store")
 	id := uuid.NewString()
 	w.Header().Set("X-Request-ID", id)
-	h.mux.ServeHTTP(w, r.WithContext(audit.WithRequestID(ctx, id)))
+	h.mux.ServeHTTP(wrapped, r.WithContext(audit.WithRequestID(ctx, id)))
+	if h.metrics != nil && r.URL.Path != "/metrics" {
+		h.metrics.ObserveHTTP(r.Method, status, time.Since(started))
+	}
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status      *int
+	wroteHeader bool
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	if w.wroteHeader {
+		return
+	}
+	w.wroteHeader = true
+	*w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *statusWriter) Write(data []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(data)
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *statusWriter) Flush() {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (w *statusWriter) ReadFrom(src io.Reader) (int64, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	if readerFrom, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		return readerFrom.ReadFrom(src)
+	}
+	return io.Copy(struct{ io.Writer }{w.ResponseWriter}, src)
+}
+
+func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hijacker, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("underlying ResponseWriter does not support hijacking")
+	}
+	return hijacker.Hijack()
 }
 
 func (h *Handler) route(method, path string, protected bool, call endpoint) {
@@ -117,9 +232,15 @@ func (h *Handler) register(method, path string, mode accessMode, call endpoint) 
 			writeError(w, database.ErrNotFound)
 			return
 		}
-		if method == "POST" && ((strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/session") || strings.HasSuffix(path, "/step-up") || strings.HasSuffix(path, "/invitations/complete")) && !h.limiter.Login.Allow(r.RemoteAddr) || strings.HasSuffix(path, "/refresh") && !h.limiter.Refresh.Allow(r.RemoteAddr)) {
-			writeError(w, gateway.ErrCredentialLimit)
-			return
+		if method == "POST" {
+			passwordAttempt := strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/session") || strings.HasSuffix(path, "/invitations/complete")
+			factorAttempt := strings.HasSuffix(path, "/step-up") || strings.HasSuffix(path, "/recovery-codes/regenerate") || strings.HasSuffix(path, "/login/complete") || strings.HasSuffix(path, "/session/complete") || strings.HasSuffix(path, "/enrollment/begin") || strings.HasSuffix(path, "/enrollment/confirm")
+			refreshAttempt := strings.HasSuffix(path, "/refresh")
+			limited := passwordAttempt && !h.limiter.Login.Allow(r.RemoteAddr) || factorAttempt && !h.limiter.Factor.Allow(r.RemoteAddr) || refreshAttempt && !h.limiter.Refresh.Allow(r.RemoteAddr)
+			if limited {
+				writeError(w, gateway.ErrCredentialLimit)
+				return
+			}
 		}
 		streaming := strings.HasSuffix(path, "/uploads") || strings.Contains(path, "/storage/signed/")
 		if !streaming && r.ContentLength > h.maxBytes {
@@ -185,7 +306,20 @@ func (h *Handler) login(w http.ResponseWriter, r request) error {
 	if id := r.PathValue("project_id"); id != "" {
 		result, err = h.auth.AuthenticateUser(r.Context(), id, email, password)
 	} else {
-		result, err = h.auth.AuthenticateOperator(r.Context(), email, password)
+		login, loginErr := h.auth.AuthenticateOperatorWithMFA(r.Context(), email, password, h.operatorMFA)
+		err = loginErr
+		if err == nil && login.Challenge != nil {
+			if r.browser {
+				http.SetCookie(w, &http.Cookie{Name: mfaCookie, Value: login.Challenge.Token, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, Expires: login.Challenge.ExpiresAt.UTC()})
+				respond(w, http.StatusOK, map[string]any{"challenge_expires_at": login.Challenge.ExpiresAt, "enrollment_required": login.Challenge.Enrollment})
+			} else {
+				respond(w, http.StatusOK, map[string]any{"challenge_token": login.Challenge.Token, "challenge_expires_at": login.Challenge.ExpiresAt, "enrollment_required": login.Challenge.Enrollment})
+			}
+			return nil
+		}
+		if err == nil && login.Credentials != nil {
+			result = *login.Credentials
+		}
 	}
 	if err != nil {
 		return err

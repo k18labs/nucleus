@@ -2,8 +2,12 @@ package sqlite
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,6 +32,80 @@ import (
 )
 
 const cutoverTestPassword = "a long passphrase for legacy cutover tests"
+
+// legacyOperatorSession creates only the fixture session needed to exercise
+// historical schema upgrades. Authentication and MFA are tested separately
+// against the current schema; this v15 fixture intentionally predates the
+// operator login challenge table.
+func legacyOperatorSession(ctx context.Context, db *sql.DB, email string) (auth.Credentials, error) {
+	var operatorID string
+	if err := db.QueryRowContext(ctx, `SELECT id FROM operators WHERE normalized_email=? AND status='active'`, email).Scan(&operatorID); err != nil {
+		return auth.Credentials{}, err
+	}
+	principal, err := identity.NewPrincipal(operatorID, identity.PrincipalOperator)
+	if err != nil {
+		return auth.Credentials{}, err
+	}
+	var access, refresh, id, family [32]byte
+	if _, err := rand.Read(access[:]); err != nil {
+		return auth.Credentials{}, err
+	}
+	if _, err := rand.Read(refresh[:]); err != nil {
+		return auth.Credentials{}, err
+	}
+	if _, err := rand.Read(id[:]); err != nil {
+		return auth.Credentials{}, err
+	}
+	if _, err := rand.Read(family[:]); err != nil {
+		return auth.Credentials{}, err
+	}
+	accessToken, refreshToken := base64.RawURLEncoding.EncodeToString(access[:]), base64.RawURLEncoding.EncodeToString(refresh[:])
+	accessHash, refreshHash := sha256.Sum256([]byte(accessToken)), sha256.Sum256([]byte(refreshToken))
+	now := time.Now().UTC()
+	format := "2006-01-02T15:04:05.000000000Z"
+	expires := now.Add(time.Hour)
+	sessionID, familyID := fmt.Sprintf("legacy-%x", id[:]), fmt.Sprintf("legacy-%x", family[:])
+	_, err = db.ExecContext(ctx, `INSERT INTO sessions(id,family_id,principal_type,principal_id,project_id,access_hash,refresh_hash,access_expires_at,expires_at,created_at) VALUES(?,?,'operator',?,NULL,?,?,?,?,?)`, sessionID, familyID, operatorID, accessHash[:], refreshHash[:], expires.Format(format), expires.Format(format), now.Format(format))
+	if err != nil {
+		return auth.Credentials{}, err
+	}
+	return auth.Credentials{SessionID: sessionID, FamilyID: familyID, Principal: principal, AccessToken: accessToken, RefreshToken: refreshToken, AccessExpiresAt: expires, ExpiresAt: expires}, nil
+}
+
+func legacyUserSession(ctx context.Context, db *sql.DB, projectID, email string) (auth.Credentials, error) {
+	var userID string
+	if err := db.QueryRowContext(ctx, `SELECT id FROM users WHERE project_id=? AND email_normalized=? AND status='active' AND verified_at IS NOT NULL`, projectID, email).Scan(&userID); err != nil {
+		return auth.Credentials{}, err
+	}
+	principal, err := identity.NewPrincipal(userID, identity.PrincipalUser)
+	if err != nil {
+		return auth.Credentials{}, err
+	}
+	var access, refresh, id, family [32]byte
+	if _, err := rand.Read(access[:]); err != nil {
+		return auth.Credentials{}, err
+	}
+	if _, err := rand.Read(refresh[:]); err != nil {
+		return auth.Credentials{}, err
+	}
+	if _, err := rand.Read(id[:]); err != nil {
+		return auth.Credentials{}, err
+	}
+	if _, err := rand.Read(family[:]); err != nil {
+		return auth.Credentials{}, err
+	}
+	accessToken, refreshToken := base64.RawURLEncoding.EncodeToString(access[:]), base64.RawURLEncoding.EncodeToString(refresh[:])
+	accessHash, refreshHash := sha256.Sum256([]byte(accessToken)), sha256.Sum256([]byte(refreshToken))
+	now := time.Now().UTC()
+	format := "2006-01-02T15:04:05.000000000Z"
+	expires := now.Add(time.Hour)
+	sessionID, familyID := fmt.Sprintf("legacy-%x", id[:]), fmt.Sprintf("legacy-%x", family[:])
+	_, err = db.ExecContext(ctx, `INSERT INTO sessions(id,family_id,principal_type,principal_id,project_id,access_hash,refresh_hash,access_expires_at,expires_at,created_at) VALUES(?,?,'user',?,?,?,?,?,?,?)`, sessionID, familyID, userID, projectID, accessHash[:], refreshHash[:], expires.Format(format), expires.Format(format), now.Format(format))
+	if err != nil {
+		return auth.Credentials{}, err
+	}
+	return auth.Credentials{SessionID: sessionID, FamilyID: familyID, Principal: principal, ProjectID: projectID, AccessToken: accessToken, RefreshToken: refreshToken, AccessExpiresAt: expires, ExpiresAt: expires}, nil
+}
 
 func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(t *testing.T) {
 	ctx := context.Background()
@@ -64,7 +142,7 @@ func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(
 	if _, err := login.EnrollOperator(ctx, string(bootstrapToken), "cutover-owner@example.test", cutoverTestPassword); err != nil {
 		t.Fatal(err)
 	}
-	operatorCredentials, err := login.AuthenticateOperator(ctx, "cutover-owner@example.test", cutoverTestPassword)
+	operatorCredentials, err := legacyOperatorSession(ctx, db, "cutover-owner@example.test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +173,7 @@ func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(
 	if err := adminService.GrantRole(ctx, ownerScope, identity.PrincipalUser, invitation.UserID, "application user"); err != nil {
 		t.Fatal(err)
 	}
-	otherCredentials, err := login.AuthenticateUser(ctx, project.ID, "cutover-other@example.test", cutoverTestPassword)
+	otherCredentials, err := legacyUserSession(ctx, db, project.ID, "cutover-other@example.test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +254,7 @@ func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(
 	if err != nil {
 		t.Fatal(err)
 	}
-	ownerCredentials, err := login.AuthenticateOperator(ctx, "cutover-owner@example.test", cutoverTestPassword)
+	ownerCredentials, err := legacyOperatorSession(ctx, db, "cutover-owner@example.test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +266,7 @@ func TestPopulatedLegacyDeleteUpgradeReopenRefreshesOwnerSnapshotsOverWebSocket(
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherCredentials, err = login.AuthenticateUser(ctx, project.ID, "cutover-other@example.test", cutoverTestPassword)
+	otherCredentials, err = legacyUserSession(ctx, db, project.ID, "cutover-other@example.test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +411,7 @@ func TestPopulatedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t 
 		if _, err := login.EnrollOperator(ctx, string(bootstrapToken), "paired-owner@example.test", cutoverTestPassword); err != nil {
 			t.Fatal(err)
 		}
-		ownerCredentials, err := login.AuthenticateOperator(ctx, "paired-owner@example.test", cutoverTestPassword)
+		ownerCredentials, err := legacyOperatorSession(ctx, db, "paired-owner@example.test")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -364,7 +442,7 @@ func TestPopulatedUpgradeWebSocketTraceDoesNotRevealPrivateUpdateVersusDelete(t 
 		if err := adminService.GrantRole(ctx, ownerScope, identity.PrincipalUser, invitation.UserID, "application user"); err != nil {
 			t.Fatal(err)
 		}
-		viewerCredentials, err := login.AuthenticateUser(ctx, project.ID, "paired-viewer@example.test", cutoverTestPassword)
+		viewerCredentials, err := legacyUserSession(ctx, db, project.ID, "paired-viewer@example.test")
 		if err != nil {
 			t.Fatal(err)
 		}

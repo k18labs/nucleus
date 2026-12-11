@@ -31,6 +31,42 @@ type adminCursor[P comparable] struct {
 	Expires time.Time
 }
 
+type secretCursor struct {
+	Project       string
+	Principal     string
+	PrincipalType string
+	Limit         int
+	Name          string
+	ID            string
+	Expires       time.Time
+}
+
+func SecretAfter(c *Cursors, project, principalID, principalType string, limit int, token string) (string, string, error) {
+	if token == "" {
+		return "", "", nil
+	}
+	raw, err := c.open(token)
+	if err != nil {
+		return "", "", database.ErrInvalid
+	}
+	var cursor secretCursor
+	if json.Unmarshal(raw, &cursor) != nil || cursor.Project != project || cursor.Principal != principalID || cursor.PrincipalType != principalType || cursor.Limit != limit || cursor.Name == "" || cursor.ID == "" || !cursor.Expires.After(time.Now()) {
+		return "", "", database.ErrInvalid
+	}
+	return cursor.Name, cursor.ID, nil
+}
+
+func SecretNext(c *Cursors, project, principalID, principalType string, limit int, name, id string, more bool) (string, error) {
+	if !more {
+		return "", nil
+	}
+	raw, err := json.Marshal(secretCursor{Project: project, Principal: principalID, PrincipalType: principalType, Limit: limit, Name: name, ID: id, Expires: time.Now().Add(15 * time.Minute)})
+	if err != nil {
+		return "", err
+	}
+	return c.seal(raw)
+}
+
 // The key is serialized directly. SQLite timestamp strings and composite role
 // keys must reach the repository byte for byte on the next request.
 func AdminAfter[P comparable](c *Cursors, q AdminPageQuery, token *string) (P, error) {

@@ -36,6 +36,40 @@ def page(name, item):
 
 
 obj("PasswordProof", {"password": identifier})
+obj("OperatorPasswordProof", {"password": identifier, "code": {"type": "string", "minLength": 6, "maxLength": 128}}, ["password", "code"])
+obj("OperatorLoginChallenge", {"challenge_token": {"type": "string", "minLength": 43, "maxLength": 43, "writeOnly": True},
+                               "challenge_expires_at": timestamp, "enrollment_required": {"type": "boolean"}})
+obj("BrowserOperatorChallenge", {"challenge_expires_at": timestamp, "enrollment_required": {"type": "boolean"}})
+schemas["OperatorLoginResult"] = {"oneOf": [ref("Credentials"), ref("OperatorLoginChallenge")]}
+schemas["BrowserOperatorLoginResult"] = {"type": "object", "additionalProperties": False,
+                                          "required": ["challenge_expires_at", "enrollment_required"],
+                                          "properties": {"challenge_expires_at": timestamp,
+                                                         "enrollment_required": {"type": "boolean"}}}
+obj("OperatorLoginCompletion", {"challenge_token": {"type": "string", "minLength": 43, "maxLength": 43,
+                                                       "writeOnly": True},
+                                 "code": {"type": "string", "minLength": 6, "maxLength": 128, "writeOnly": True}})
+obj("OperatorChallenge", {"challenge_token": {"type": "string", "minLength": 43, "maxLength": 43, "writeOnly": True}})
+obj("OperatorEmptyRequest", {})
+obj("OperatorMFACode", {"code": {"type": "string", "minLength": 6, "maxLength": 128, "writeOnly": True}})
+obj("OperatorStepUpWithMFA", {"password": {**identifier, "writeOnly": True},
+                               "code": {"type": "string", "minLength": 6, "maxLength": 128, "writeOnly": True}})
+schemas["OperatorEnrollmentConfirmation"] = {"oneOf": [ref("OperatorMFACode"), ref("OperatorLoginCompletion")]}
+obj("OperatorProvisioning", {"provisioning_uri": {"type": "string", "format": "uri", "writeOnly": True}})
+obj("OperatorRecoveryCodes", {"recovery_codes": {"type": "array", "minItems": 10, "maxItems": 10,
+                                                  "items": {"type": "string", "minLength": 35, "maxLength": 35,
+                                                            "writeOnly": True}}})
+obj("BrowserEnrollmentResult", {"csrf_token": identifier, "session_id": identifier,
+                                 "access_expires_at": timestamp, "refresh_expires_at": timestamp,
+                                 "recovery_codes": {"type": "array", "minItems": 10, "maxItems": 10,
+                                                    "items": {"type": "string", "minLength": 35, "maxLength": 35,
+                                                              "writeOnly": True}}})
+obj("OperatorEnrollmentResult", {"access_token": {**identifier, "writeOnly": True},
+                                  "refresh_token": {**identifier, "writeOnly": True},
+                                  "access_expires_at": timestamp, "refresh_expires_at": timestamp,
+                                  "token_type": {"type": "string", "const": "Bearer"},
+                                  "recovery_codes": {"type": "array", "minItems": 10, "maxItems": 10,
+                                                     "items": {"type": "string", "minLength": 35, "maxLength": 35,
+                                                               "writeOnly": True}}})
 obj("SessionCSRF", {"csrf_token": identifier, "session_id": identifier, "project_id": identifier, "access_current": {"type":"boolean"}, "recent_password": {"type":"boolean"}}, ["session_id", "project_id"])
 obj("BrowserSession", {"session_id": identifier, "csrf_token": identifier,
                        "access_expires_at": timestamp, "refresh_expires_at": timestamp})
@@ -113,19 +147,32 @@ def operation(method, path, name, response=None, body=None, *, status=200, auth=
 
 
 operator = "/v1/auth/operator"
-for suffix, body, result in [("login", "Login", "Credentials"), ("refresh", "Refresh", "Credentials")]:
+for suffix, body in [("login", "Login"), ("refresh", "Refresh")]:
+    result = "OperatorLoginResult" if suffix == "login" else "Credentials"
     operation("POST", operator + "/" + suffix, "operator" + suffix.title(), result, body, auth="public")
+operation("POST", operator + "/login/complete", "completeOperatorLogin", "Credentials", "OperatorLoginCompletion", auth="public")
+operation("POST", operator + "/enrollment/begin", "beginOperatorEnrollment", "OperatorProvisioning", "OperatorChallenge", auth="public")
+operation("POST", operator + "/enrollment/confirm", "confirmOperatorEnrollment", "OperatorEnrollmentResult", "OperatorEnrollmentConfirmation", auth="public")
+operation("POST", operator + "/recovery-codes/regenerate", "regenerateOperatorRecoveryCodes", "OperatorRecoveryCodes", "OperatorStepUpWithMFA", auth="bearer")
+browser_operator = "/v1/auth/browser/operator"
+operation("POST", browser_operator + "/session", "browserOperatorLogin", "BrowserOperatorLoginResult", "Login", auth="login")
+operation("POST", browser_operator + "/enrollment/begin", "browserBeginOperatorEnrollment", "OperatorProvisioning", "OperatorEmptyRequest", auth="login")
+operation("POST", browser_operator + "/session/complete", "browserCompleteOperatorLogin", "BrowserSession", "OperatorMFACode", auth="login")
+operation("POST", browser_operator + "/enrollment/confirm", "browserConfirmOperatorEnrollment", "BrowserEnrollmentResult", "OperatorMFACode", auth="login")
+operation("POST", browser_operator + "/recovery-codes/regenerate", "regenerateBrowserOperatorRecoveryCodes", "OperatorRecoveryCodes", "OperatorStepUpWithMFA", auth="cookie")
 operation("GET", operator + "/me", "operatorGetMe", "OperatorIdentity")
 operation("POST", operator + "/logout", "operatorLogout", status=204, auth="bearer")
-operation("POST", operator + "/step-up", "operatorStepUp", body="PasswordProof", status=204, auth="bearer")
-operation("POST", PROJECT + "/auth/step-up", "userStepUp", body="PasswordProof", status=204, auth="bearer")
+operation("POST", operator + "/step-up", "operatorStepUp", body="OperatorPasswordProof", status=204, auth="bearer")
+operation("POST", PROJECT + "/auth/step-up", "userStepUp", body="OperatorPasswordProof", status=204, auth="bearer")
 operation("GET", "/v1/auth/browser/csrf", "getBrowserCSRF", "SessionCSRF", auth="public")
 for kind, login, group in [("Operator", "/v1/auth/browser/operator/session", "/v1/auth/browser/operator"),
                             ("User", PROJECT + "/auth/browser/session", PROJECT + "/auth/browser/session")]:
-    operation("POST", login, "browser" + kind + "Login", "BrowserSession", "Login", auth="login")
+    response = "BrowserOperatorLoginResult" if kind == "Operator" else "BrowserSession"
+    operation("POST", login, "browser" + kind + "Login", response, "Login", auth="login")
     operation("POST", group + "/refresh", "browser" + kind + "Refresh", "BrowserSession", auth="refresh")
     operation("POST", group + "/logout", "browser" + kind + "Logout", status=204, auth="refresh")
-    operation("POST", group + "/step-up", "browser" + kind + "StepUp", body="PasswordProof", status=204, auth="cookie")
+    body = "OperatorPasswordProof" if kind == "Operator" else "PasswordProof"
+    operation("POST", group + "/step-up", "browser" + kind + "StepUp", body=body, status=204, auth="cookie")
 
 operation("GET", "/v1/projects", "listProjects", "ProjectPage", paged=True)
 operation("POST", "/v1/projects", "createProject", "ProjectInfo", "NewProject", status=201)

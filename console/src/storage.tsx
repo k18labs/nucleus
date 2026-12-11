@@ -103,7 +103,7 @@ function PolicyEditor({
               const rules = jsonInput(val(form, "rules"));
               if (!Array.isArray(rules))
                 throw new Error("Enter a JSON array of policy rules.");
-              const write = await client.confirm(val(form, "proof"));
+              const write = await client.confirm(val(form, "proof"), val(form, "factor_code"));
               try {
                 await write(path, "PUT", {
                   expected_version: value.version,
@@ -177,7 +177,7 @@ function DeleteObject({
         label="Confirm object deletion"
         action="Delete object"
         submit={async (form) => {
-          const write = await client.confirm(val(form, "proof"));
+          const write = await client.confirm(val(form, "proof"), val(form, "factor_code"));
           await write(path, "DELETE");
           close();
           done();

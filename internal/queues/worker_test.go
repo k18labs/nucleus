@@ -88,6 +88,9 @@ func TestWorkerBoundsConcurrentHandlersAndStops(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			f.t.Fatal("first handler did not start")
 		}
+		if stats := worker.Stats(); stats.Active != 1 || stats.Limit != 1 || !stats.Running {
+			f.t.Fatalf("worker saturation stats while handler blocked = %+v", stats)
+		}
 		select {
 		case <-started:
 			f.t.Fatal("worker exceeded its handler concurrency")
@@ -128,19 +131,35 @@ func TestWorkerBoundsConcurrentHandlersAndStops(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			f.t.Fatal("worker did not stop")
 		}
+		if stats := worker.Stats(); stats.Active != 0 || stats.Running {
+			f.t.Fatalf("worker stats after stop = %+v", stats)
+		}
 	})
 }
 
 func TestWorkerRecoversExpiredLease(t *testing.T) {
 	contract(t, func(f *fixture) {
+		f.now = time.Now().UTC()
+		f.clock.Store(f.now.UnixMicro())
 		job := f.addJob(f.s, f.q)
 		lease, ok, err := f.r.Claim(f.t.Context(), f.w, []string{"work"}, f.now, 3*time.Second)
 		if err != nil || !ok || lease.Job.ID != job.ID {
 			f.t.Fatalf("Claim() = %#v, %v, %v", lease, ok, err)
 		}
-		advanced := f.now.Add(4 * time.Second)
+		advanced := time.Now().Add(4 * time.Second).UTC()
 		f.expire(lease, advanced)
+		observed := make(chan ExecutionInfo, 1)
 		registry := &Registry{}
+		if err := registry.Register("work", func(ctx context.Context, _ identity.ProjectScope, _ json.RawMessage) (json.RawMessage, error) {
+			info, ok := ExecutionInfoFromContext(ctx)
+			if !ok {
+				return nil, errors.New("queue execution identity missing")
+			}
+			observed <- info
+			return json.RawMessage(`{"recovered":true}`), nil
+		}); err != nil {
+			f.t.Fatal(err)
+		}
 		service, err := NewService(f.r, registry, Limits{1024, 1024}, func() time.Time { return advanced }, func(d time.Duration) time.Duration { return 0 })
 		if err != nil {
 			f.t.Fatal(err)
@@ -154,18 +173,100 @@ func TestWorkerRecoversExpiredLease(t *testing.T) {
 		done := make(chan struct{})
 		go func() { _ = worker.Run(runCtx); close(done) }()
 		deadline := time.Now().Add(3 * time.Second)
+		var execution ExecutionInfo
+		select {
+		case execution = <-observed:
+		case <-time.After(3 * time.Second):
+			cancel()
+			<-done
+			f.t.Fatal("recovered handler did not receive execution identity")
+		}
+		if execution.JobID != job.ID || execution.Attempt != 2 {
+			cancel()
+			<-done
+			f.t.Fatalf("recovered execution identity = %+v, want job %s attempt 2", execution, job.ID)
+		}
 		for time.Now().Before(deadline) {
 			got, err := f.r.GetJob(f.t.Context(), f.s, f.q.ID, job.ID)
-			if err == nil && got.State == Pending && got.Attempts == 1 {
+			if err == nil && got.State == Succeeded {
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
 		got, err := f.r.GetJob(f.t.Context(), f.s, f.q.ID, job.ID)
-		if err != nil || got.State != Pending || got.Attempts != 1 {
+		if err != nil || got.State != Succeeded {
 			cancel()
 			<-done
 			f.t.Fatalf("recovered job = %+v, %v", got, err)
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			f.t.Fatal("worker did not stop")
+		}
+	})
+}
+
+func TestWorkerProvidesStableJobIdentityAcrossRetries(t *testing.T) {
+	contract(t, func(f *fixture) {
+		f.now = time.Now().UTC()
+		f.clock.Store(f.now.UnixMicro())
+		observed := make(chan ExecutionInfo, 2)
+		var calls atomic.Int32
+		var registry Registry
+		if err := registry.Register("work", func(ctx context.Context, _ identity.ProjectScope, _ json.RawMessage) (json.RawMessage, error) {
+			info, ok := ExecutionInfoFromContext(ctx)
+			if !ok {
+				return nil, errors.New("queue execution identity missing")
+			}
+			observed <- info
+			if calls.Add(1) == 1 {
+				return nil, privateHandlerError{retryable: true}
+			}
+			return json.RawMessage(`{"ok":true}`), nil
+		}); err != nil {
+			f.t.Fatal(err)
+		}
+		service, err := NewService(f.r, &registry, Limits{1024, 1024}, time.Now, func(time.Duration) time.Duration { return 0 })
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		job, err := service.Enqueue(audit.WithRequestID(f.t.Context(), uuid.NewString()), f.s, EnqueueRequest{QueueID: f.q.ID, Handler: "work", Payload: json.RawMessage(`{}`)})
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		cfg := WorkerConfig{Workers: 1, ProjectConcurrencyLimit: 2, LeaseDuration: 3 * time.Second, PollInterval: 10 * time.Millisecond, RecoveryBatchSize: 10, ShutdownGrace: time.Second, MaxPayloadBytes: 1024, MaxResultBytes: 1024}
+		worker, err := NewWorker(f.r, service, &registry, cfg, time.Now)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		runCtx, cancel := context.WithCancel(f.t.Context())
+		done := make(chan struct{})
+		go func() { _ = worker.Run(runCtx); close(done) }()
+		defer cancel()
+		var attempts [2]ExecutionInfo
+		for i := range attempts {
+			select {
+			case attempts[i] = <-observed:
+			case <-time.After(3 * time.Second):
+				f.t.Fatal("handler retry did not receive execution identity")
+			}
+		}
+		if attempts[0] != (ExecutionInfo{JobID: job.ID, Attempt: 1}) || attempts[1] != (ExecutionInfo{JobID: job.ID, Attempt: 2}) {
+			f.t.Fatalf("retry execution identities = %+v, want stable job ID %s with attempts 1 and 2", attempts, job.ID)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			got, err := f.r.GetJob(f.t.Context(), f.s, f.q.ID, job.ID)
+			if err == nil && got.State == Succeeded {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		got, err := f.r.GetJob(f.t.Context(), f.s, f.q.ID, job.ID)
+		if err != nil || got.State != Succeeded {
+			f.t.Fatalf("retried job = %+v, %v", got, err)
 		}
 		cancel()
 		select {

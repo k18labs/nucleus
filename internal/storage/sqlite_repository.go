@@ -37,7 +37,45 @@ type sqliteRepository struct {
 }
 
 func NewSQLiteRepository(db *dbx.DB, limits Limits) Repository {
+	if db == nil || db.Dialect() != dbx.SQLite {
+		return nil
+	}
 	return &sqliteRepository{db: db, limits: limits, now: time.Now, uploadID: uuid.NewRandom}
+}
+
+// NewPostgresRepository constructs the shared SQL storage repository for a
+// PostgreSQL database. The implementation uses dbx rebinding and typed UUID
+// parameters through the same repository contract as SQLite.
+func NewPostgresRepository(db *dbx.DB, limits Limits) Repository {
+	if db == nil || db.Dialect() != dbx.Postgres {
+		return nil
+	}
+	return &sqliteRepository{db: db, limits: limits, now: time.Now, uploadID: uuid.NewRandom}
+}
+
+// StorageStats returns a snapshot of committed and active reserved bytes.
+// Configured project quota is multiplied by active project count so the
+// comparison matches the per-project limit enforced by the upload path.
+func (r *sqliteRepository) StorageStats(ctx context.Context, now time.Time) (QuotaStats, error) {
+	if r == nil || r.db == nil || ctx == nil || now.IsZero() {
+		return QuotaStats{}, ErrInvalid
+	}
+	var stats QuotaStats
+	err := r.db.QueryRowContext(ctx, `SELECT
+	COALESCE((SELECT SUM(size) FROM objects WHERE status='ready'),0),
+	COALESCE((SELECT SUM(expected_size) FROM uploads WHERE state='reserved' AND expires_at>?),0),
+	COALESCE((SELECT COUNT(*) FROM projects),0)`, storageTimeParam(r.db.Dialect(), now)).Scan(&stats.CommittedBytes, &stats.ReservedBytes, &stats.QuotaBytes)
+	if err != nil {
+		return QuotaStats{}, lookupError("read aggregate storage usage", err)
+	}
+	if r.limits.ProjectQuotaBytes > 0 {
+		if stats.QuotaBytes > 0 && r.limits.ProjectQuotaBytes > (int64(^uint64(0)>>1))/stats.QuotaBytes {
+			stats.QuotaBytes = int64(^uint64(0) >> 1)
+		} else {
+			stats.QuotaBytes *= r.limits.ProjectQuotaBytes
+		}
+	}
+	return stats, nil
 }
 
 func (r *sqliteRepository) CreateBucket(ctx context.Context, scope identity.ProjectScope, name string, now time.Time, metadata audit.Metadata) (Bucket, error) {
@@ -165,10 +203,60 @@ func (r *sqliteRepository) DeleteObject(ctx context.Context, scope identity.Proj
 	if err != nil {
 		return Object{}, lookupError("delete object", err)
 	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO storage_delete_recovery(project_id,blob_id,created_at) VALUES(?,?,?) ON CONFLICT(project_id,blob_id) DO NOTHING`, storageIDParam(tx.Dialect(), scope.ProjectID()), object.BlobID, storageTimeParam(tx.Dialect(), r.now())); err != nil {
+		return Object{}, fmt.Errorf("record deleted blob for recovery: %w", err)
+	}
 	if err = r.commitAudited(ctx, tx, scope, metadata, object.ID); err != nil {
 		return Object{}, err
 	}
 	return object, nil
+}
+
+func (r *sqliteRepository) ListDeleteRecovery(ctx context.Context, scope identity.ProjectScope, afterBlobID string, limit int) ([]string, error) {
+	if err := r.checkScope(scope); err != nil {
+		return nil, err
+	}
+	if limit < 1 || limit > MaxListLimit {
+		return nil, fmt.Errorf("%w: invalid storage deletion recovery limit", ErrInvalid)
+	}
+	cursor := `blob_id > ?`
+	if afterBlobID == "" {
+		cursor = `blob_id >= ?`
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT blob_id FROM storage_delete_recovery WHERE project_id=? AND `+cursor+` ORDER BY blob_id LIMIT ?`, storageIDParam(r.db.Dialect(), scope.ProjectID()), afterBlobID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list pending blob removals: %w", err)
+	}
+	defer rows.Close()
+	ids := make([]string, 0, limit)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan pending blob removal: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read pending blob removals: %w", err)
+	}
+	return ids, nil
+}
+
+func (r *sqliteRepository) CompleteDeleteRecovery(ctx context.Context, scope identity.ProjectScope, blobID string) error {
+	if err := r.checkScope(scope); err != nil {
+		return err
+	}
+	if !canonicalStorageID(blobID) {
+		return ErrInvalid
+	}
+	result, err := r.db.ExecContext(ctx, `DELETE FROM storage_delete_recovery WHERE project_id=? AND blob_id=?`, storageIDParam(r.db.Dialect(), scope.ProjectID()), blobID)
+	if err != nil {
+		return fmt.Errorf("complete blob removal recovery: %w", err)
+	}
+	if _, err := result.RowsAffected(); err != nil {
+		return fmt.Errorf("confirm completed blob removal recovery: %w", err)
+	}
+	return nil
 }
 
 func (r *sqliteRepository) ReserveUpload(ctx context.Context, scope identity.ProjectScope, bucketID string, expectedSize int64, metadata audit.Metadata) (Upload, error) {

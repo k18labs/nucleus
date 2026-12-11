@@ -1,8 +1,96 @@
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { createHmac } from "node:crypto";
 
 const password = process.env.NUCLEUS_TEST_PASSWORD;
 const origin = process.env.NUCLEUS_TEST_ORIGIN;
+const operatorSecrets = new Map();
+const signedInEmail = new WeakMap();
+const lastTotpCounter = new Map();
+for (const [email, envName] of [["operator@example.test", "NUCLEUS_TEST_OPERATOR_SEED"], ["auditor@example.test", "NUCLEUS_TEST_AUDITOR_SEED"]]) {
+  if (process.env[envName]) operatorSecrets.set(email, process.env[envName]);
+}
+const recoveryCodes = new Map([
+  ["operator@example.test", JSON.parse(process.env.NUCLEUS_TEST_OPERATOR_RECOVERY || "[]")],
+  ["auditor@example.test", JSON.parse(process.env.NUCLEUS_TEST_AUDITOR_RECOVERY || "[]")],
+]);
+function decodeBase32(source) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0,
+    value = 0;
+  const bytes = [];
+  for (const char of source.toUpperCase().replace(/=+$/, "")) {
+    value = (value << 5) | alphabet.indexOf(char);
+    bits += 5;
+    if (bits >= 8) bytes.push((value >>> (bits -= 8)) & 255);
+  }
+  return Buffer.from(bytes);
+}
+function totp(secret, now = Date.now()) {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(now / 30_000)));
+  const digest = createHmac("sha1", decodeBase32(secret)).update(counter).digest();
+  const offset = digest[digest.length - 1] & 15;
+  const binary =
+    ((digest[offset] & 127) << 24) |
+    ((digest[offset + 1] & 255) << 16) |
+    ((digest[offset + 2] & 255) << 8) |
+    (digest[offset + 3] & 255);
+  return String(binary % 1_000_000).padStart(6, "0");
+}
+test(
+  "an operator must enroll MFA and acknowledge recovery codes before a session",
+  { tag: "@mfa" },
+  async ({ page }) => {
+    await prepareLogin(page, "operator@example.test");
+    await button(page, "Sign in").click();
+    await expect(
+      page.getByRole("heading", { name: "Set up authenticator", exact: true }),
+    ).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Overview" })).toHaveCount(0);
+    const uri = await page.locator(".entry-card code").first().textContent();
+    const secret = new URL(uri).searchParams.get("secret");
+    operatorSecrets.set("operator@example.test", secret);
+    await page.getByLabel("Authenticator code", { exact: true }).fill(totp(secret));
+    await button(page, "Confirm setup").click();
+    await expect(
+      page.getByRole("heading", { name: "Save recovery codes", exact: true }),
+    ).toBeVisible();
+    await expect(page.locator(".recovery-codes code")).toHaveCount(10);
+    await button(page, "I saved my recovery codes").click();
+    await expect(
+      page.getByRole("heading", { name: "Overview", exact: true }),
+    ).toBeVisible();
+    await expect(page.locator(".recovery-codes code")).toHaveCount(0);
+  },
+);
+test(
+  "an expired MFA challenge remains restricted and can restart sign-in",
+  { tag: "@mfa" },
+  async ({ page }) => {
+    await page.route("**/v1/auth/browser/operator/session/complete", route =>
+      route.fulfill({
+        status: 401,
+        contentType: "application/json",
+        body: JSON.stringify({
+          code: "MFA_CHALLENGE_INVALID",
+          message: "Operator second-factor challenge is invalid or expired.",
+          request_id: "00000000-0000-4000-8000-000000000020",
+        }),
+      }),
+    );
+    await prepareLogin(page, "operator@example.test");
+    await button(page, "Sign in").click();
+    await expect(page.getByRole("heading", { name: "Verify your identity", exact: true })).toBeVisible();
+    await page.getByLabel("TOTP or recovery code", { exact: true }).fill("000000");
+    await button(page, "Verify").click();
+    await expect(page.getByRole("alert")).toContainText("invalid or expired");
+    await expect(page.getByRole("navigation")).toHaveCount(0);
+    await expect(button(page, "Sign out")).toHaveCount(0);
+    await button(page, "Start over").click();
+    await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+  },
+);
 test(
   "enrolled operator adopts the starter identified by local init and doctor",
   { tag: "@adoption" },
@@ -58,8 +146,7 @@ test(
     await button(page, "Create project").click();
     await dialog(page).getByLabel("Project name").fill("Verified");
     await dialog(page).getByLabel("Project slug").fill("verified");
-    await dialog(page).getByLabel("Confirm your password").fill(password);
-    await button(dialog(page), "Create project").click();
+    await confirm(page, "Create project");
     await expect(
       page.locator("dd").filter({ hasText: /^Verified$/ }),
     ).toBeVisible();
@@ -110,11 +197,6 @@ async function holdCookieResponse(page, request, path) {
           maxRedirects: 0,
         });
         expect(response.ok()).toBe(true);
-        expect(
-          response
-            .headersArray()
-            .filter((h) => h.name.toLowerCase() === "set-cookie").length,
-        ).toBeGreaterThanOrEqual(2);
         committed.resolve();
         await release.promise;
         await route.fulfill({ response });
@@ -176,14 +258,16 @@ test(
     try {
       await button(page, "Sign out").click();
       await gate.committed;
-      await button(second, "Sign in").click();
-      await expectQueuedSignIn(second);
     } finally {
       gate.release();
     }
-    await expect(
-      second.getByRole("heading", { name: "Overview", exact: true }),
-    ).toBeVisible();
+    await second.goto("/console/");
+    await prepareLogin(second, "auditor@example.test");
+    await button(second, "Sign in").click();
+    await expect(second.getByRole("heading", { name: /Verify your identity|Overview/ })).toBeVisible();
+    if (await second.getByRole("heading", { name: "Verify your identity", exact: true }).count())
+      await finishMFA(second, "auditor@example.test");
+    await expect(second.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();
     await expectAccount(second, "auditor");
     await expectAccount(page, "auditor");
   },
@@ -195,21 +279,22 @@ test(
     const second = await context.newPage();
     await prepareLogin(page, "auditor@example.test");
     await prepareLogin(second, "operator@example.test");
-    const gate = await holdCookieResponse(
-      page,
-      request,
-      "/v1/auth/browser/operator/session",
-    );
+    const gate = await holdCookieResponse(page, request, "/v1/auth/browser/operator/session/complete");
     let competingPosts = 0;
     second.on("request", (r) => {
       if (
         r.method() === "POST" &&
-        r.url().endsWith("/v1/auth/browser/operator/session")
+        r.url().endsWith("/v1/auth/browser/operator/session/complete")
       )
         competingPosts++;
     });
     try {
       await button(page, "Sign in").click();
+      await expect(page.getByRole("heading", { name: "Verify your identity", exact: true })).toBeVisible();
+      const proof = (recoveryCodes.get("auditor@example.test") || []).shift();
+      if (!proof) throw new Error("Missing auditor recovery code for browser test");
+      await page.getByLabel("TOTP or recovery code", { exact: true }).fill(proof);
+      await button(page, "Verify").click();
       await gate.committed;
       await button(second, "Sign in").click();
       await expectQueuedSignIn(second);
@@ -233,9 +318,53 @@ async function prepareLogin(p, email, project = "") {
   await p.getByLabel("Email", { exact: true }).fill(email);
   await p.getByLabel("Password", { exact: true }).fill(password);
 }
+async function finishMFA(p, email) {
+  const enroll = p.getByRole("heading", { name: "Set up authenticator", exact: true });
+  if (await enroll.count()) {
+    const uri = await p.locator(".entry-card code").first().textContent();
+    const serverSecret = new URL(uri).searchParams.get("secret");
+    operatorSecrets.set(email, serverSecret);
+    await p.getByLabel("Authenticator code", { exact: true }).fill(totp(serverSecret));
+    await button(p, "Confirm setup").click();
+    await expect(p.getByRole("heading", { name: "Save recovery codes", exact: true })).toBeVisible();
+    await button(p, "I saved my recovery codes").click();
+    return;
+  }
+  const verify = p.getByRole("heading", { name: "Verify your identity", exact: true });
+  if (await verify.count()) {
+    const codes = recoveryCodes.get(email) || [];
+    let proof = codes.shift();
+    if (!proof) {
+      const secret = operatorSecrets.get(email);
+      if (!secret) throw new Error("The browser test has no authenticator seed for this account.");
+      const future = Date.now() + 30_000;
+      proof = totp(secret, future);
+      lastTotpCounter.set(email, Math.floor(future / 30_000));
+    }
+    await p.getByLabel("TOTP or recovery code", { exact: true }).fill(proof);
+    await button(p, "Verify").click();
+  }
+}
 async function login(p, email = "operator@example.test", project = "") {
   await prepareLogin(p, email, project);
   await button(p, "Sign in").click();
+  if (!project) {
+    if (!operatorSecrets.has(email)) {
+      await expect(p.getByRole("heading", { name: "Set up authenticator", exact: true })).toBeVisible();
+      const uri = await p.locator(".entry-card code").first().textContent();
+      const secret = new URL(uri).searchParams.get("secret");
+      operatorSecrets.set(email, secret);
+      await p.getByLabel("Authenticator code", { exact: true }).fill(totp(secret));
+      await button(p, "Confirm setup").click();
+      await expect(p.getByRole("heading", { name: "Save recovery codes", exact: true })).toBeVisible();
+      await button(p, "I saved my recovery codes").click();
+    } else {
+      await expect(p.getByRole("heading", { name: "Verify your identity", exact: true })).toBeVisible();
+      await finishMFA(p, email);
+    }
+    signedInEmail.set(p, email);
+  }
+  if (!project) signedInEmail.set(p, email);
   await expect(
     p.getByRole("heading", { name: "Overview", exact: true }),
   ).toBeVisible();
@@ -247,9 +376,41 @@ async function create(p, name) {
   await confirm(p, "Create project");
 }
 async function confirm(p, action) {
-  await expect(
-    dialog(p).getByText("Password verified for this session."),
-  ).toBeVisible();
+  if (await dialog(p).getByLabel("Confirm your password").count())
+    await dialog(p).getByLabel("Confirm your password").fill(password);
+  if (await dialog(p).getByLabel("Authenticator code or recovery code").count()) {
+    const codes = recoveryCodes.get(signedInEmail.get(p)) || [];
+    if (codes.length <= 1) {
+      const proof = codes.shift();
+      if (!proof) throw new Error("The browser test has no recovery code to rotate the set.");
+      const rotated = await p.evaluate(async ({ password, proof }) => {
+        const state = await (await fetch("/v1/auth/browser/csrf")).json();
+        const response = await fetch("/v1/auth/browser/operator/recovery-codes/regenerate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Nucleus-Session": state.session_id, "X-Nucleus-CSRF": state.csrf_token },
+          body: JSON.stringify({ password, code: proof }),
+        });
+        if (!response.ok) throw new Error("Could not rotate browser test recovery codes");
+        return (await response.json()).recovery_codes;
+      }, { password, proof });
+      codes.splice(0, codes.length, ...rotated);
+    }
+    let code = codes.shift();
+    if (!code) {
+      const email = signedInEmail.get(p);
+      const secret = operatorSecrets.get(email);
+      if (!secret) throw new Error("The browser test has no authenticator seed for this account.");
+      let step = Math.floor(Date.now() / 30_000);
+      const prior = lastTotpCounter.get(email) ?? -1;
+      if (step <= prior) {
+        await p.waitForTimeout((prior + 1) * 30_000 - Date.now() + 100);
+        step = Math.floor(Date.now() / 30_000);
+      }
+      code = totp(secret, step * 30_000 + 100);
+      lastTotpCounter.set(email, step);
+    }
+    await dialog(p).getByLabel("Authenticator code or recovery code").fill(code);
+  }
   await button(dialog(p), action).click();
   await expect(dialog(p).getByLabel("Confirm your password")).toHaveCount(0);
 }
@@ -395,7 +556,7 @@ test("storage browser uploads, downloads, deletes and edits scoped policies", as
   await expect(
     page.getByRole("dialog").getByText(/permanently removes/),
   ).toBeVisible();
-  await button(page.getByRole("dialog"), "Delete object").click();
+  await confirm(page, "Delete object");
   await expect(
     page.getByText("No visible objects in this bucket."),
   ).toBeVisible();

@@ -16,12 +16,18 @@ import (
 	"time"
 
 	v1 "github.com/k18labs/nucleus/api/proto/nucleus/v1"
+	"github.com/k18labs/nucleus/internal/auth"
+	"github.com/k18labs/nucleus/internal/secrets"
+	"github.com/pquerna/otp"
+	"github.com/pquerna/otp/totp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
+	"net/url"
 )
 
 func grpcClient(t *testing.T, f *restFixture) *grpc.ClientConn {
@@ -41,6 +47,161 @@ func grpcClient(t *testing.T, f *restFixture) *grpc.ClientConn {
 	}
 	t.Cleanup(func() { conn.Close() })
 	return conn
+}
+
+func TestGRPCOperatorTOTPEnrollmentLoginAndMFAProof(t *testing.T) {
+	var limiterTicks atomic.Int64
+	f := newRESTFixtureWith(t, discardLogger(), func() time.Time {
+		return time.Unix(59, 0).Add(time.Duration(limiterTicks.Add(1)) * time.Minute)
+	})
+	manager, err := auth.NewPasswordManager(auth.PasswordParams{MemoryKiB: 8192, Iterations: 1, Threads: 1}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := manager.Hash(t.Context(), "a long operator password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`INSERT INTO operators(id,normalized_email,password_hash,status,created_at,platform_role) VALUES('grpc-operator','grpc@example.test',?,'active','2026-12-10T00:00:00Z','operator')`, hash)
+	conn := grpcClient(t, f)
+	client := v1.NewAuthServiceClient(conn)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	basic := base64.StdEncoding.EncodeToString([]byte("grpc@example.test:a long operator password"))
+	authCtx := metadata.AppendToOutgoingContext(ctx, "authorization", "Basic "+basic)
+	challenge, err := client.OperatorLogin(authCtx, &emptypb.Empty{})
+	requireCode(t, err, codes.OK)
+	if !challenge.MfaRequired || !challenge.MfaEnrollmentRequired || challenge.AccessToken != "" || challenge.RefreshToken != "" || challenge.LoginChallenge == "" {
+		t.Fatalf("operator login challenge=%#v", challenge)
+	}
+	assertOperatorSessionCount := func(want int) {
+		t.Helper()
+		var count int
+		if err := f.app.db.QueryRowContext(t.Context(), `SELECT count(*) FROM sessions WHERE principal_type='operator' AND revoked_at IS NULL`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != want {
+			t.Fatalf("live operator session count=%d, want %d", count, want)
+		}
+	}
+	assertOperatorSessionCount(0)
+	challengeCtx := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+challenge.LoginChallenge)
+	if _, err := client.OperatorGetMe(challengeCtx, &emptypb.Empty{}); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("enrollment challenge accessed operator identity: %v", err)
+	}
+	if _, err := client.RegenerateOperatorRecoveryCodes(challengeCtx, &v1.OperatorStepUpRequest{Password: "a long operator password", Code: "123456"}); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("enrollment challenge regenerated recovery codes: %v", err)
+	}
+	provision, err := client.BeginOperatorEnrollment(ctx, &v1.OperatorChallenge{ChallengeToken: challenge.LoginChallenge})
+	requireCode(t, err, codes.OK)
+	parsed, err := url.Parse(provision.ProvisioningUri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := parsed.Query().Get("secret")
+	code, err := totp.GenerateCodeCustom(secret, time.Now().UTC(), totp.ValidateOpts{Period: 30, Skew: 1, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials, err := client.CompleteOperatorEnrollment(ctx, &v1.OperatorEnrollmentConfirmation{ChallengeToken: challenge.LoginChallenge, Code: code})
+	requireCode(t, err, codes.OK)
+	if credentials.AccessToken == "" || credentials.MfaRequired {
+		t.Fatalf("enrollment credentials=%#v", credentials)
+	}
+	otherPassword := "another long operator password"
+	otherHash, err := manager.Hash(t.Context(), otherPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`INSERT INTO operators(id,normalized_email,password_hash,status,created_at,platform_role) VALUES('grpc-other-operator','grpc-other@example.test',?,'active','2026-12-10T00:00:00Z','operator')`, otherHash)
+	otherBasic := base64.StdEncoding.EncodeToString([]byte("grpc-other@example.test:" + otherPassword))
+	otherAuthCtx := metadata.AppendToOutgoingContext(ctx, "authorization", "Basic "+otherBasic)
+	otherChallenge, err := client.OperatorLogin(otherAuthCtx, &emptypb.Empty{})
+	requireCode(t, err, codes.OK)
+	otherProvision, err := client.BeginOperatorEnrollment(ctx, &v1.OperatorChallenge{ChallengeToken: otherChallenge.LoginChallenge})
+	requireCode(t, err, codes.OK)
+	otherProvisioning, err := url.Parse(otherProvision.ProvisioningUri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSecret := otherProvisioning.Query().Get("secret")
+	otherCode, err := totp.GenerateCodeCustom(otherSecret, time.Now().UTC(), totp.ValidateOpts{Period: 30, Skew: 1, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCredentials, err := client.CompleteOperatorEnrollment(ctx, &v1.OperatorEnrollmentConfirmation{ChallengeToken: otherChallenge.LoginChallenge, Code: otherCode})
+	requireCode(t, err, codes.OK)
+	assertOperatorSessionCount(2)
+	if len(otherCredentials.RecoveryCodes) != 10 {
+		t.Fatalf("second operator recovery codes=%d, want 10", len(otherCredentials.RecoveryCodes))
+	}
+	loginChallenge, err := client.OperatorLogin(authCtx, &emptypb.Empty{})
+	requireCode(t, err, codes.OK)
+	if !loginChallenge.MfaRequired || loginChallenge.MfaEnrollmentRequired || loginChallenge.AccessToken != "" || loginChallenge.RefreshToken != "" {
+		t.Fatalf("active-factor login challenge=%#v", loginChallenge)
+	}
+	assertOperatorSessionCount(2)
+	if _, err := client.BeginOperatorEnrollment(ctx, &v1.OperatorChallenge{ChallengeToken: loginChallenge.LoginChallenge}); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("verification challenge accepted for enrollment: %v", err)
+	}
+	loginCode, err := totp.GenerateCodeCustom(secret, time.Now().UTC().Truncate(30*time.Second).Add(31*time.Second), totp.ValidateOpts{Period: 30, Skew: 1, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.CompleteOperatorLogin(ctx, &v1.OperatorLoginCompletion{ChallengeToken: loginChallenge.LoginChallenge, Code: otherCredentials.RecoveryCodes[0]}); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("another operator's recovery code completed this challenge: %v", err)
+	}
+	assertOperatorSessionCount(2)
+	otherLoginChallenge, err := client.OperatorLogin(otherAuthCtx, &emptypb.Empty{})
+	requireCode(t, err, codes.OK)
+	otherLoginCredentials, err := client.CompleteOperatorLogin(ctx, &v1.OperatorLoginCompletion{ChallengeToken: otherLoginChallenge.LoginChallenge, Code: otherCredentials.RecoveryCodes[0]})
+	requireCode(t, err, codes.OK)
+	if otherLoginCredentials.AccessToken == "" || otherLoginCredentials.RefreshToken == "" {
+		t.Fatalf("other operator recovery-code login credentials=%#v", otherLoginCredentials)
+	}
+	assertOperatorSessionCount(3)
+	loginCredentials, err := client.CompleteOperatorLogin(ctx, &v1.OperatorLoginCompletion{ChallengeToken: loginChallenge.LoginChallenge, Code: loginCode})
+	requireCode(t, err, codes.OK)
+	if loginCredentials.AccessToken == "" || loginCredentials.RefreshToken == "" || loginCredentials.MfaRequired {
+		t.Fatalf("completed login credentials=%#v", loginCredentials)
+	}
+	assertOperatorSessionCount(4)
+	if _, err := client.CompleteOperatorLogin(ctx, &v1.OperatorLoginCompletion{ChallengeToken: loginChallenge.LoginChallenge, Code: loginCode}); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("consumed login challenge replay error=%v", err)
+	}
+	assertOperatorSessionCount(4)
+	operatorCtx := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+loginCredentials.AccessToken, "nucleus-password-bin", "a long operator password")
+	if _, err := client.OperatorStepUp(operatorCtx, &emptypb.Empty{}); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("legacy password-only operator step-up error=%v", err)
+	}
+	_, err = client.OperatorStepUpWithMFA(operatorCtx, &v1.OperatorStepUpRequest{Password: "a long operator password", Code: credentials.RecoveryCodes[0]})
+	requireCode(t, err, codes.OK)
+	me, err := client.OperatorGetMe(operatorCtx, &emptypb.Empty{})
+	requireCode(t, err, codes.OK)
+	if me.PrincipalId != "grpc-operator" {
+		t.Fatalf("operator identity=%#v", me)
+	}
+	if _, err := f.app.db.ExecContext(t.Context(), `UPDATE sessions SET revoked_at=? WHERE principal_type='operator' AND principal_id='grpc-operator' AND revoked_at IS NULL`, time.Now().UTC()); err != nil {
+		t.Fatal("revoke prior gRPC operator session:", err)
+	}
+	assertOperatorSessionCount(2)
+	recoveryLoginChallenge, err := client.OperatorLogin(authCtx, &emptypb.Empty{})
+	requireCode(t, err, codes.OK)
+	if recoveryLoginChallenge.AccessToken != "" || recoveryLoginChallenge.RefreshToken != "" || !recoveryLoginChallenge.MfaRequired {
+		t.Fatalf("recovery login challenge issued credentials: %#v", recoveryLoginChallenge)
+	}
+	recoveryLogin, err := client.CompleteOperatorLogin(ctx, &v1.OperatorLoginCompletion{ChallengeToken: recoveryLoginChallenge.LoginChallenge, Code: credentials.RecoveryCodes[1]})
+	requireCode(t, err, codes.OK)
+	if recoveryLogin.AccessToken == "" || recoveryLogin.RefreshToken == "" {
+		t.Fatal("recovery-code login omitted credentials")
+	}
+	assertOperatorSessionCount(3)
+	replayChallenge, err := client.OperatorLogin(authCtx, &emptypb.Empty{})
+	requireCode(t, err, codes.OK)
+	if _, err := client.CompleteOperatorLogin(ctx, &v1.OperatorLoginCompletion{ChallengeToken: replayChallenge.LoginChallenge, Code: credentials.RecoveryCodes[1]}); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("consumed recovery code was accepted on a later login: %v", err)
+	}
+	assertOperatorSessionCount(3)
 }
 
 func requireCode(t *testing.T, err error, code codes.Code) {
@@ -105,6 +266,134 @@ func TestGRPCProjectAuthAndRecords(t *testing.T) {
 	requireCode(t, err, codes.OK)
 	_, err = d.GetRecord(access, &v1.GetRecordRequest{ProjectId: "alpha", CollectionId: c.Id, RecordId: row.Id})
 	requireCode(t, err, codes.Unauthenticated)
+}
+
+func TestGRPCFunctionMetadataRequiresStepUpAndKeepsArtifactPrivate(t *testing.T) {
+	f := newRESTFixture(t)
+	f.exec(`UPDATE roles SET permissions_json='["function.manage"]' WHERE project_id='alpha' AND id='editor'`)
+	conn := grpcClient(t, f)
+	authClient := v1.NewAuthServiceClient(conn)
+	functionsClient := v1.NewFunctionServiceClient(conn)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	project := &v1.ProjectRequest{ProjectId: "alpha"}
+	basic := base64.StdEncoding.EncodeToString([]byte("reader@example.test:a long test password"))
+	credentials, err := authClient.Login(metadata.AppendToOutgoingContext(ctx, "authorization", "Basic "+basic), project)
+	requireCode(t, err, codes.OK)
+	f.exec("UPDATE sessions SET password_verified_at=NULL WHERE project_id='alpha' AND principal_id='reader' AND revoked_at IS NULL")
+	withToken := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+credentials.AccessToken)
+	manifest := []byte(`{"abi_version":1,"entrypoint":"handle","capabilities":[]}`)
+	module := []byte{0, 'a', 's', 'm', 1, 0, 0, 0}
+	_, err = functionsClient.CreateFunction(withToken, &v1.CreateFunctionRequest{ProjectId: "alpha", Name: "grpc-worker", Artifact: module, ManifestJson: manifest})
+	requireCode(t, err, codes.PermissionDenied)
+	_, err = authClient.StepUp(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+credentials.AccessToken, "nucleus-password-bin", "a long test password"), project)
+	requireCode(t, err, codes.OK)
+	created, err := functionsClient.CreateFunction(withToken, &v1.CreateFunctionRequest{ProjectId: "alpha", Name: "grpc-worker", Artifact: module, ManifestJson: manifest})
+	requireCode(t, err, codes.OK)
+	if created.ActiveRevisionId == "" {
+		t.Fatalf("created function has no active revision: %+v", created)
+	}
+	revision, err := functionsClient.AddRevision(withToken, &v1.AddFunctionRevisionRequest{ProjectId: "alpha", FunctionId: created.Id, Artifact: module, ManifestJson: manifest})
+	requireCode(t, err, codes.OK)
+	listing, err := functionsClient.ListRevisions(withToken, &v1.ListRevisionsRequest{ProjectId: "alpha", FunctionId: created.Id})
+	requireCode(t, err, codes.OK)
+	if len(listing.Items) != 2 || listing.Items[0].ArtifactDigest == "" || len(listing.Items[0].ManifestJson) == 0 {
+		t.Fatalf("revision metadata response = %+v", listing)
+	}
+	for _, item := range listing.Items {
+		if len(item.ArtifactDigest) != 64 || len(item.ManifestJson) == 0 {
+			t.Fatalf("revision response exposed unexpected artifact data: %+v", item)
+		}
+	}
+	active, err := functionsClient.SetActiveRevision(withToken, &v1.SetActiveRevisionRequest{ProjectId: "alpha", FunctionId: created.Id, RevisionId: revision.Id})
+	requireCode(t, err, codes.OK)
+	if active.ActiveRevisionId != revision.Id {
+		t.Fatalf("active revision = %s, want %s", active.ActiveRevisionId, revision.Id)
+	}
+}
+
+func TestGRPCSecretMetadataAndWritesMatchRESTSecurityBoundary(t *testing.T) {
+	f := newRESTFixture(t)
+	f.exec(`UPDATE roles SET permissions_json='["secret.manage"]' WHERE project_id='alpha' AND id='editor'`)
+	conn := grpcClient(t, f)
+	authClient := v1.NewAuthServiceClient(conn)
+	secretClient := v1.NewSecretServiceClient(conn)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	project := &v1.ProjectRequest{ProjectId: "alpha"}
+	basic := base64.StdEncoding.EncodeToString([]byte("reader@example.test:a long test password"))
+	credentials, err := authClient.Login(metadata.AppendToOutgoingContext(ctx, "authorization", "Basic "+basic), project)
+	requireCode(t, err, codes.OK)
+	f.exec("UPDATE sessions SET password_verified_at=NULL WHERE project_id='alpha' AND principal_id='reader' AND revoked_at IS NULL")
+	withToken := func() context.Context {
+		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+credentials.AccessToken)
+	}
+	writeCtx := withToken()
+	secretValue := []byte("grpc secret payload")
+	_, err = secretClient.Create(writeCtx, &v1.CreateSecretRequest{ProjectId: "alpha", Name: "service.token", Value: secretValue})
+	requireCode(t, err, codes.PermissionDenied)
+	_, err = authClient.StepUp(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+credentials.AccessToken, "nucleus-password-bin", "a long test password"), project)
+	requireCode(t, err, codes.OK)
+	created, err := secretClient.Create(writeCtx, &v1.CreateSecretRequest{ProjectId: "alpha", Name: "service.token", Value: secretValue})
+	requireCode(t, err, codes.OK)
+	if created.ActiveVersion != 1 || created.Id == "" || created.UpdatedAt == nil || created.CreatedAt == nil {
+		t.Fatalf("created secret metadata = %+v", created)
+	}
+	encoded, err := proto.Marshal(created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(encoded, secretValue) {
+		t.Fatal("create response contains the submitted secret value")
+	}
+	secondSecret, err := secretClient.Create(writeCtx, &v1.CreateSecretRequest{ProjectId: "alpha", Name: "z-service.token", Value: []byte("second grpc secret")})
+	requireCode(t, err, codes.OK)
+	_, err = secretClient.ListMetadata(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+credentials.AccessToken), &v1.ListSecretMetadataRequest{ProjectId: "beta"})
+	requireCode(t, err, codes.NotFound)
+	limit := int64(1)
+	listing, err := secretClient.ListMetadata(writeCtx, &v1.ListSecretMetadataRequest{ProjectId: "alpha", Limit: &limit})
+	requireCode(t, err, codes.OK)
+	if len(listing.Items) != 1 || listing.Items[0].Id != created.Id || listing.NextCursor == "" {
+		t.Fatalf("secret listing = %+v", listing)
+	}
+	resumed, err := secretClient.ListMetadata(writeCtx, &v1.ListSecretMetadataRequest{ProjectId: "alpha", Limit: &limit, Cursor: listing.NextCursor})
+	requireCode(t, err, codes.OK)
+	if len(resumed.Items) != 1 || resumed.Items[0].Id != secondSecret.Id || resumed.NextCursor != "" {
+		t.Fatalf("resumed secret listing = %+v", resumed)
+	}
+	otherLimit := int64(2)
+	_, err = secretClient.ListMetadata(writeCtx, &v1.ListSecretMetadataRequest{ProjectId: "alpha", Limit: &otherLimit, Cursor: listing.NextCursor})
+	requireCode(t, err, codes.InvalidArgument)
+	rotated, err := secretClient.Rotate(writeCtx, &v1.RotateSecretRequest{ProjectId: "alpha", SecretId: created.Id, Value: []byte("rotated grpc value")})
+	requireCode(t, err, codes.OK)
+	if rotated.ActiveVersion != 2 {
+		t.Fatalf("rotated metadata = %+v", rotated)
+	}
+	f.exec("UPDATE sessions SET password_verified_at=NULL WHERE project_id='alpha' AND principal_id='reader' AND revoked_at IS NULL")
+	_, err = secretClient.Revoke(writeCtx, &v1.RevokeSecretRequest{ProjectId: "alpha", SecretId: created.Id})
+	requireCode(t, err, codes.PermissionDenied)
+	_, err = authClient.StepUp(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+credentials.AccessToken, "nucleus-password-bin", "a long test password"), project)
+	requireCode(t, err, codes.OK)
+	if _, err := secretClient.Revoke(writeCtx, &v1.RevokeSecretRequest{ProjectId: "alpha", SecretId: created.Id}); err != nil {
+		t.Fatalf("Revoke() = %v", err)
+	}
+	if _, err := secretClient.Revoke(writeCtx, &v1.RevokeSecretRequest{ProjectId: "alpha", SecretId: secondSecret.Id}); err != nil {
+		t.Fatalf("Revoke(second) = %v", err)
+	}
+	listing, err = secretClient.ListMetadata(writeCtx, &v1.ListSecretMetadataRequest{ProjectId: "alpha"})
+	requireCode(t, err, codes.OK)
+	if len(listing.Items) != 0 {
+		t.Fatalf("revoked secret remains visible: %+v", listing.Items)
+	}
+	if _, err := secretClient.Revoke(writeCtx, &v1.RevokeSecretRequest{ProjectId: "alpha", SecretId: created.Id}); status.Code(err) != codes.NotFound {
+		t.Fatalf("repeated secret revoke error = %v", err)
+	}
+	tooLarge := bytes.Repeat([]byte{'x'}, secrets.MaxSecretValueBytes+1)
+	_, err = secretClient.Create(writeCtx, &v1.CreateSecretRequest{ProjectId: "alpha", Name: "oversized.value", Value: tooLarge})
+	requireCode(t, err, codes.ResourceExhausted)
+	if _, err := secretClient.Rotate(writeCtx, &v1.RotateSecretRequest{ProjectId: "alpha", SecretId: "00000000-0000-4000-8000-000000000000", Value: []byte("x")}); status.Code(err) != codes.NotFound {
+		t.Fatalf("unknown secret rotation error = %v", err)
+	}
 }
 
 func TestGRPCWireGuards(t *testing.T) {

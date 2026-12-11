@@ -51,6 +51,8 @@ type Worker struct {
 	registry     *Registry
 	cfg          WorkerConfig
 	clock        func() time.Time
+	active       atomic.Int64
+	running      atomic.Bool
 }
 
 func NewWorker(repo Repository, service *Service, registry *Registry, cfg WorkerConfig, clock func() time.Time) (*Worker, error) {
@@ -96,6 +98,7 @@ func (w *Worker) Start(ctx context.Context) (wait func(), err error) {
 	if ctx == nil {
 		return nil, ErrInvalid
 	}
+	w.running.Store(true)
 	var loops sync.WaitGroup
 	for i := 0; i < w.cfg.Workers; i++ {
 		loops.Add(1)
@@ -105,6 +108,7 @@ func (w *Worker) Start(ctx context.Context) (wait func(), err error) {
 	go func() { defer loops.Done(); w.recoveryLoop(ctx) }()
 	return func() {
 		<-ctx.Done()
+		w.running.Store(false)
 		if w.cfg.ShutdownGrace == 0 {
 			return
 		}
@@ -141,11 +145,14 @@ func (w *Worker) claimLoop(ctx context.Context) {
 }
 
 func (w *Worker) execute(parent context.Context, workerScope WorkerScope, lease Lease) {
+	w.active.Add(1)
+	defer w.active.Add(-1)
 	scope, err := identity.NewServiceScope("queue-worker", lease.Job.ProjectID)
 	if err != nil {
 		return
 	}
-	handlerCtx, stopHandler := context.WithCancel(parent)
+	handlerParent := withExecutionInfo(parent, ExecutionInfo{JobID: lease.Job.ID, Attempt: lease.Job.Attempts})
+	handlerCtx, stopHandler := context.WithCancel(handlerParent)
 	defer stopHandler()
 	if !time.Now().Before(lease.localDeadline) {
 		return
@@ -227,6 +234,21 @@ func (w *Worker) execute(parent context.Context, workerScope WorkerScope, lease 
 	if err := w.repo.Fail(parent, workerScope, lease, retryable, retryAt, now); err != nil {
 		w.ackCancellationAfterConflict(parent, workerScope, lease, err)
 	}
+}
+
+// WorkerStats reports bounded worker capacity usage for operator telemetry.
+// Active counts handlers executing in this worker instance only.
+type WorkerStats struct {
+	Active  int64
+	Limit   int64
+	Running bool
+}
+
+func (w *Worker) Stats() WorkerStats {
+	if w == nil {
+		return WorkerStats{}
+	}
+	return WorkerStats{Active: w.active.Load(), Limit: int64(w.cfg.Workers), Running: w.running.Load()}
 }
 
 // A cancellation can commit after the heartbeat's last renewal and before the

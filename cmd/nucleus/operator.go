@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -20,6 +22,8 @@ import (
 	"github.com/k18labs/nucleus/internal/config"
 	"github.com/k18labs/nucleus/internal/core"
 	"github.com/k18labs/nucleus/internal/identity"
+	"github.com/k18labs/nucleus/internal/operator_mfa"
+	"github.com/k18labs/nucleus/internal/secrets"
 	"golang.org/x/term"
 )
 
@@ -89,9 +93,14 @@ func terminalPasswordReader(stdin io.Reader) func() (string, error) {
 }
 
 func runOperator(parent context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, readPassword func() (string, error)) (err error) {
+	if len(args) >= 1 && args[0] == "mfa" {
+		return runOperatorMFAReset(parent, args[1:], stdin, stdout, stderr)
+	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		fmt.Fprintln(stdout, "Usage: nucleus operator enroll --config PATH [--email EMAIL]")
 		fmt.Fprintln(stdout, "       nucleus operator add --config PATH --role operator|auditor [--email EMAIL]")
+		fmt.Fprintln(stdout, "         prompts for acting operator password and TOTP or recovery code")
+		fmt.Fprintln(stdout, "       nucleus operator mfa reset --config PATH --operator ID")
 		return nil
 	}
 	command := args[0]
@@ -130,13 +139,21 @@ func runOperator(parent context.Context, args []string, stdin io.Reader, stdout,
 	defer func() { err = databaseCommandError("operator "+command, cfg.Database.Driver, err) }()
 
 	prompt := operatorPrompt{input: bufio.NewReader(stdin), output: stderr, readPassword: readPassword}
-	var actorEmail, actorPassword string
+	var actorEmail, actorPassword, actorLoginProof, actorStepUpProof string
 	if command == "add" {
 		actorEmail, err = prompt.email("Acting operator email")
 		if err != nil {
 			return err
 		}
 		actorPassword, err = prompt.password("Acting operator password")
+		if err != nil {
+			return err
+		}
+		actorLoginProof, err = prompt.password("Acting operator login TOTP or recovery code")
+		if err != nil {
+			return err
+		}
+		actorStepUpProof, err = prompt.password("Acting operator step-up TOTP or recovery code")
 		if err != nil {
 			return err
 		}
@@ -208,7 +225,19 @@ func runOperator(parent context.Context, args []string, stdin io.Reader, stdout,
 		return nil
 	}
 
-	credentials, err := service.AuthenticateOperator(ctx, actorEmail, actorPassword)
+	keyring, err := secrets.LoadKeyring(cfg.Security.KeyFile)
+	if err != nil {
+		return fmt.Errorf("load operator MFA keyring: %w", err)
+	}
+	mfa := operator_mfa.NewService(keyring, nil)
+	login, err := service.AuthenticateOperatorWithMFA(ctx, actorEmail, actorPassword, mfa)
+	if err != nil {
+		return err
+	}
+	if login.Challenge == nil || login.Challenge.Enrollment {
+		return auth.ErrMFARequired
+	}
+	credentials, err := service.CompleteOperatorLogin(ctx, mfa, login.Challenge.Token, actorLoginProof)
 	if err != nil {
 		return err
 	}
@@ -221,11 +250,95 @@ func runOperator(parent context.Context, args []string, stdin io.Reader, stdout,
 	if err != nil {
 		return err
 	}
+	if err := service.StepUpOperator(ctx, authenticated, actorPassword, actorStepUpProof, mfa); err != nil {
+		return err
+	}
 	if _, err := service.AddOperator(ctx, authenticated, role, normalizedEmail, newPassword); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "operator add: ok. The new %s can sign in using its email and password.\n", role)
 	return nil
+}
+
+func runOperatorMFAReset(parent context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (err error) {
+	if len(args) == 0 || args[0] != "reset" {
+		return fmt.Errorf("operator mfa requires the reset command")
+	}
+	flags := flag.NewFlagSet("operator mfa reset", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	configPath := flags.String("config", defaultConfigFile, "path to nucleus TOML configuration")
+	operatorID := flags.String("operator", "", "operator ID whose MFA state will be reset")
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || !operatorResetIDValid(*operatorID) {
+		return fmt.Errorf("operator mfa reset requires --operator ID")
+	}
+	file, ok := stdin.(*os.File)
+	if !ok || !term.IsTerminal(int(file.Fd())) {
+		return fmt.Errorf("operator MFA reset requires an interactive terminal")
+	}
+	path, err := resolveConfigPath(*configPath)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadFile(path)
+	if err != nil {
+		return err
+	}
+	defer func() { err = databaseCommandError("operator mfa reset", cfg.Database.Driver, err) }()
+	ctx, cancel := context.WithTimeout(parent, operationTimeout)
+	defer cancel()
+	db, err := core.OpenDatabase(ctx, cfg.Database, false)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	if err := db.WithInstallationLock(ctx, func() error {
+		if err := db.CheckMigrations(ctx); err != nil {
+			return fmt.Errorf("check database migrations: %w", err)
+		}
+		target, err := operator_mfa.LookupResetTarget(ctx, db.Repositories(), *operatorID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return errors.New("operator MFA reset target was not found")
+			}
+			return err
+		}
+		phrase := operatorMFAResetConfirmation(*operatorID, target.Email)
+		if target.Role != string(identity.PlatformRoleOperator) {
+			return errors.New("operator MFA reset target is not a platform operator")
+		}
+		fmt.Fprintf(stderr, "Target operator: %q (ID %q, role %q, status %q). This revokes all sessions and requires TOTP enrollment again. Type %q to continue: ", target.Email, *operatorID, target.Role, target.Status, phrase)
+		line, err := bufio.NewReader(stdin).ReadString('\n')
+		if err != nil {
+			return fmt.Errorf("read reset confirmation: %w", err)
+		}
+		if strings.TrimRight(line, "\r\n") != phrase {
+			return fmt.Errorf("operator MFA reset confirmation did not match")
+		}
+		return operator_mfa.ResetOperatorConfirmed(ctx, db.Repositories(), *operatorID, target.Email, time.Now().UTC())
+	}); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "operator mfa reset: ok. The operator must enroll TOTP again at next sign-in.")
+	return nil
+}
+
+func operatorMFAResetConfirmation(operatorID, email string) string {
+	return "RESET MFA " + operatorID + " " + email
+}
+
+func operatorResetIDValid(id string) bool {
+	if len(id) == 0 || len(id) > 36 {
+		return false
+	}
+	for _, char := range id {
+		if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '_' || char == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 type operatorPrompt struct {

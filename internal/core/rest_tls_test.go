@@ -17,6 +17,7 @@ import (
 
 	v1 "github.com/k18labs/nucleus/api/proto/nucleus/v1"
 	"github.com/k18labs/nucleus/internal/config"
+	"github.com/k18labs/nucleus/internal/secrets"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -55,6 +56,10 @@ func TestExternalTransportsRequireWorkingTLS(t *testing.T) {
 	}
 	cfg.Storage.Path = filepath.Join(dir, "objects")
 	cfg.Database.Path = filepath.Join(dir, "tls.db")
+	cfg.Security.KeyFile = filepath.Join(dir, "keys", "master.key")
+	if _, err := secrets.EnsureKeyring(cfg.Security.KeyFile, nil); err != nil {
+		t.Fatal(err)
+	}
 	app, err := Start(context.Background(), cfg, discardLogger())
 	if err != nil {
 		t.Fatal(err)

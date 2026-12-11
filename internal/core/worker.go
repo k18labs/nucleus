@@ -22,6 +22,13 @@ type queueRuntime struct {
 	scheduler *queues.Scheduler
 }
 
+func (r *queueRuntime) WorkerStats() queues.WorkerStats {
+	if r == nil || r.worker == nil {
+		return queues.WorkerStats{}
+	}
+	return r.worker.Stats()
+}
+
 func newQueueRuntime(db *dbx.DB, cfg config.QueuesConfig, registry *queues.Registry) (*queueRuntime, error) {
 	bounds := queues.WorkerConfig(cfg)
 	if err := bounds.Validate(); err != nil {
@@ -62,9 +69,17 @@ func (r *queueRuntime) run(ctx context.Context) error {
 }
 
 type embeddedQueues struct {
-	cancel context.CancelFunc
-	done   chan struct{}
-	err    error // published when done closes
+	cancel  context.CancelFunc
+	done    chan struct{}
+	err     error // published when done closes
+	runtime *queueRuntime
+}
+
+func (q *embeddedQueues) WorkerStats() queues.WorkerStats {
+	if q == nil || q.runtime == nil {
+		return queues.WorkerStats{}
+	}
+	return q.runtime.WorkerStats()
 }
 
 func (q *embeddedQueues) stop() error {
@@ -77,7 +92,7 @@ func (q *embeddedQueues) stop() error {
 // resources. After successful initialization, App.Close owns cancellation.
 func (r *queueRuntime) startEmbedded(startup context.Context) (*embeddedQueues, error) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(startup))
-	q := &embeddedQueues{cancel: cancel, done: make(chan struct{})}
+	q := &embeddedQueues{cancel: cancel, done: make(chan struct{}), runtime: r}
 	ready := make(chan struct{})
 	go func() {
 		var wait func()
