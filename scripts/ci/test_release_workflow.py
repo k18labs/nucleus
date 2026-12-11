@@ -165,8 +165,15 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
         generated_check = next(step["run"] for step in jobs["contracts-and-clients"]["steps"]
                                if step.get("name") == "Check tracked generated files and bundled licenses")
-        self.assertIn("git status --short", generated_check)
-        self.assertIn("git diff --name-only", generated_check)
+        self.assertIn("git ls-files --others --exclude-standard", generated_check)
+        self.assertIn("git diff --stat", generated_check)
+        self.assertIn("Changed tracked paths:", generated_check)
+        self.assertIn("Untracked paths:", generated_check)
+        generation = next(step["run"] for step in jobs["contracts-and-clients"]["steps"]
+                          if step.get("name") == "Regenerate contracts and embedded console")
+        self.assertIn("bash scripts/ci/generate.sh", generation)
+        self.assertIn("git status --short", generation)
+        self.assertIn("git ls-files --others --exclude-standard", generation)
 
         worker_steps = jobs["function-worker-linux-native"]["steps"]
         baseline = next(step for step in worker_steps

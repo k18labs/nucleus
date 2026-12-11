@@ -307,15 +307,29 @@ jobs:
           else
             echo "Base commit has no protobuf schema; first-push compatibility check is covered above."
           fi
-      - run: bash scripts/ci/generate.sh
+      - name: Regenerate contracts and embedded console
+        run: |
+          set -euo pipefail
+          export PYTHONDONTWRITEBYTECODE=1
+          bash scripts/ci/generate.sh
+          echo "Tracked status after generation:"
+          git status --short
+          echo "Untracked paths after generation:"
+          git ls-files --others --exclude-standard
       - name: Check tracked generated files and bundled licenses
         run: |
-          if ! git diff --exit-code; then
-            git status --short
-            git diff --name-only
+          set -euo pipefail
+          changed="$(git diff --name-only)"
+          untracked="$(git ls-files --others --exclude-standard)"
+          if [[ -n "$changed" || -n "$untracked" ]]; then
+            echo "Tracked generated-file diff:"
+            git diff --stat
+            echo "Changed tracked paths:"
+            printf '%s\n' "$changed"
+            echo "Untracked paths:"
+            printf '%s\n' "$untracked"
             exit 1
           fi
-          test -z "$(git ls-files --others --exclude-standard)"
       - run: npm run check:licenses
       - run: npm run test:sdk
       - run: npm run test:sdk-consumer
