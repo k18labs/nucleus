@@ -124,6 +124,46 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertTrue(any("gh release create" in step.get("run", "")
                             for step in publish_steps))
 
+    def test_ci_workflow_scopes_environment_dependent_gates(self):
+        ci_path = Path(__file__).parents[2] / ".github" / "workflows" / "ci.yml"
+        ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
+        jobs = ci["jobs"]
+        contracts_steps = jobs["contracts-and-clients"]["steps"]
+        dependency_index = next(index for index, step in enumerate(contracts_steps)
+                                if step.get("name") == "Install pinned Python workflow-test dependency")
+        test_index = next(index for index, step in enumerate(contracts_steps)
+                          if "test_release_version.py" in step.get("run", ""))
+        self.assertLess(dependency_index, test_index)
+        self.assertIn("--require-hashes", contracts_steps[dependency_index]["run"])
+        self.assertTrue((Path(__file__).parents[2] / "scripts" / "ci" / "requirements-contracts.txt").is_file())
+
+        postgres = jobs["postgres-conformance"]["steps"][-1]["run"]
+        self.assertIn("TestPersistenceContract", postgres)
+        self.assertIn("TestQueueFencingRetriesAndDeadLetters", postgres)
+        self.assertIn("-run 'TestPersistenceContract|", postgres)
+        self.assertNotIn("-run 'TestPostgres", postgres)
+
+        conformance_gate = (Path(__file__).parents[2] / "scripts" / "ci" / "postgres-conformance.jq").read_text(encoding="utf-8")
+        self.assertIn("TestWorkerCgroupConfiguresAndRemovesLimit", conformance_gate)
+        self.assertIn("TestFreshInstallGRPC", conformance_gate)
+        self.assertIn("test(\"^TestRustFS\")", conformance_gate)
+
+        windows = jobs["go-windows"]["steps"]
+        formatter = next(step for step in windows if step.get("name") == "Check Go formatting")
+        self.assertIn("git diff --name-only", formatter["run"])
+        self.assertTrue(windows.index(windows[0]) < windows.index(formatter))
+
+        worker_steps = jobs["function-worker-linux-native"]["steps"]
+        baseline = next(step for step in worker_steps
+                        if step.get("name") == "Verify native architecture and run unprivileged worker checks")
+        self.assertIn("-skip", baseline["run"])
+        self.assertIn("./internal/functionworker", baseline["run"])
+        self.assertNotIn("TestWorkerHandshakeRequiresSandboxAttestation", baseline["run"])
+        delegated = next(step for step in worker_steps
+                         if step.get("name") == "Run delegated worker cgroup integration suite when configured")
+        self.assertIn("vars.NUCLEUS_TEST_CGROUP_ROOT", delegated["if"])
+        self.assertIn("TestWorkerCgroupKernelPlacement", delegated["run"])
+
     def test_release_payload_checksum_manifest_detects_mutation(self):
         payload = b"release payload fixture"
         digest = hashlib.sha256(payload).hexdigest()
