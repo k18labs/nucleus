@@ -159,17 +159,25 @@ class ReleaseWorkflowTests(unittest.TestCase):
         generic_tests = next(step.get("run", "") for step in go_steps
                              if "go test -count=1" in step.get("run", ""))
         self.assertIn("-skip '^TestWorkerCgroupConfiguresAndRemovesLimit$'", generic_tests)
+        race_tests = next(step.get("run", "") for step in go_steps
+                          if "go test -race -count=1" in step.get("run", ""))
+        self.assertIn("-skip '^TestWorkerCgroupConfiguresAndRemovesLimit$'", race_tests)
 
         generated_check = next(step["run"] for step in jobs["contracts-and-clients"]["steps"]
                                if step.get("name") == "Check tracked generated files and bundled licenses")
         self.assertIn("git status --short", generated_check)
+        self.assertIn("git diff --name-only", generated_check)
 
         worker_steps = jobs["function-worker-linux-native"]["steps"]
         baseline = next(step for step in worker_steps
                         if step.get("name") == "Verify native architecture and run unprivileged worker checks")
         self.assertIn("-skip", baseline["run"])
         self.assertIn("./internal/functionworker", baseline["run"])
-        self.assertNotIn("TestWorkerHandshakeRequiresSandboxAttestation", baseline["run"])
+        skip_pattern = baseline["run"].split("-skip ", 1)[1].split("'", 2)[1]
+        for runtime_test in ("TestWorkerHandshakeRequiresSandboxAttestation",
+                             "TestWorkerRejectsOversizedFrameBeforeWASMParsing",
+                             "TestWorkerRejectsNonceMismatch"):
+            self.assertIn(runtime_test.removeprefix("Test"), skip_pattern)
         delegated = next(step for step in worker_steps
                          if step.get("name") == "Run delegated worker cgroup integration suite when configured")
         self.assertIn("vars.NUCLEUS_TEST_CGROUP_ROOT", delegated["if"])

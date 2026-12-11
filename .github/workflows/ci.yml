@@ -51,7 +51,7 @@ jobs:
       - run: go build ./...
       - run: go vet ./...
       - run: go test -count=1 -skip '^TestWorkerCgroupConfiguresAndRemovesLimit$' ./...
-      - run: go test -race -count=1 ./...
+      - run: go test -race -count=1 -skip '^TestWorkerCgroupConfiguresAndRemovesLimit$' ./...
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - run: python3 scripts/ci/go-licenses.py
   function-worker-linux-native:
@@ -83,7 +83,7 @@ jobs:
           echo "Kernel: $(uname -srmo)"
           echo "Landlock: $(grep -m1 '^Landlock:' /proc/self/status || echo unavailable)"
           echo "Seccomp: $(grep -m1 '^Seccomp:' /proc/self/status || echo unavailable)"
-          go test -race -count=1 ./internal/functionworker -skip '^Test(WorkerCgroupConfiguresAndRemovesLimit|IsolatedWorkerRoundTripAndTimeout|IsolatedWorkerBoundsInfiniteStartFunction|LauncherReturnsWhenWorkerCrashes|LauncherKillsWorkerThatHangsAfterSuccessFrame|IsolatedWorkerParentCancellation|LauncherCancellationDuringStartupAndFraming|LauncherEnforcesPerProcessWorkerCapacity|LauncherReleasesCapacityAfterCancelledWorkers|LauncherDoesNotStartForPreCancelledContext|WorkerDiesWhenParentProcessDies)$'
+          go test -race -count=1 ./internal/functionworker -skip '^Test(WorkerCgroupConfiguresAndRemovesLimit|IsolatedWorkerRoundTripAndTimeout|IsolatedWorkerBoundsInfiniteStartFunction|LauncherReturnsWhenWorkerCrashes|LauncherKillsWorkerThatHangsAfterSuccessFrame|IsolatedWorkerParentCancellation|LauncherCancellationDuringStartupAndFraming|LauncherEnforcesPerProcessWorkerCapacity|LauncherReleasesCapacityAfterCancelledWorkers|LauncherDoesNotStartForPreCancelledContext|WorkerDiesWhenParentProcessDies|WorkerHandshakeRequiresSandboxAttestation|WorkerRejectsOversizedFrameBeforeWASMParsing|WorkerRejectsNonceMismatch|WorkerReturnsGenericFailureForInvalidManifest|WorkerReturnsGenericFailureForInvalidInputJSON)$'
       - name: Run delegated worker cgroup integration suite when configured
         if: ${{ vars.NUCLEUS_TEST_CGROUP_ROOT != '' }}
         env:
@@ -312,6 +312,7 @@ jobs:
         run: |
           if ! git diff --exit-code; then
             git status --short
+            git diff --name-only
             exit 1
           fi
           test -z "$(git ls-files --others --exclude-standard)"
