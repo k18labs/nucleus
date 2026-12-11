@@ -252,6 +252,7 @@ jobs:
           go test -race -count=1 ./internal/storage/s3 -run '^TestRustFS'
           go test -count=1 ./internal/core -run '^TestS3ServeStartsWithRustFS$'
           go test -count=1 ./internal/core -run '^TestS3PostgresServeRestartsWithRustFS$'
+          go test -race -count=1 ./internal/core -run '^TestS3PostgresServeRestartsWithRustFS$'
       - name: Stop RustFS fixture
         if: always()
         env:
