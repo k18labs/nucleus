@@ -128,6 +128,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         ci_path = Path(__file__).parents[2] / ".github" / "workflows" / "ci.yml"
         ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
         jobs = ci["jobs"]
+        self.assertEqual(jobs["contracts-and-clients"]["env"]["PYTHONDONTWRITEBYTECODE"], "1")
         contracts_steps = jobs["contracts-and-clients"]["steps"]
         dependency_index = next(index for index, step in enumerate(contracts_steps)
                                 if step.get("name") == "Install pinned Python workflow-test dependency")

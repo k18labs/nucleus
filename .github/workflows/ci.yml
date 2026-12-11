@@ -262,6 +262,8 @@ jobs:
   contracts-and-clients:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -310,7 +312,6 @@ jobs:
       - name: Regenerate contracts and embedded console
         run: |
           set -euo pipefail
-          export PYTHONDONTWRITEBYTECODE=1
           bash scripts/ci/generate.sh
           echo "Tracked status after generation:"
           git status --short
