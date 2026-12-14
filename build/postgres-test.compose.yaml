@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:16.16-alpine
+    environment:
+      POSTGRES_DB: nucleus_test
+      POSTGRES_USER: nucleus_test
+      POSTGRES_PASSWORD: nucleus_test
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      # TCP avoids reporting ready while initdb's socket-only server is running.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "nucleus_test", "-d", "nucleus_test"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+volumes:
+  data:

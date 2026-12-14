@@ -1,0 +1,54 @@
+{
+  "name": "@k18labs/nucleus",
+  "version": "0.4.0-dev.0",
+  "description": "Project authentication and database client for nucleus",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/k18labs/nucleus.git",
+    "directory": "sdk/typescript"
+  },
+  "type": "module",
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md",
+    "THIRD-PARTY-NOTICES.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "node": "./dist/node.js"
+    },
+    "./openapi": {
+      "types": "./dist/generated/openapi.d.ts",
+      "default": "./dist/generated/openapi.js"
+    },
+    "./protobuf": {
+      "types": "./dist/generated/nucleus/v1/database.d.ts",
+      "default": "./dist/generated/nucleus/v1/database.js"
+    }
+  },
+  "scripts": {
+    "generate": "node scripts/generate.mjs",
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "lossless-json": "4.3.4"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "ts-proto": "2.24.3",
+    "typescript": "5.9.3"
+  }
+}

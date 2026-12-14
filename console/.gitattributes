@@ -1,0 +1,4 @@
+src/** text eol=lf
+index.html text eol=lf
+dist/** text eol=lf
+licenses.txt text eol=lf

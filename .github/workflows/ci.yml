@@ -1,0 +1,330 @@
+name: Standalone checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  container:
+    name: Linux container ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - name: Build image and verify non-root user
+        run: |
+          set -euo pipefail
+          docker buildx build --platform "linux/${{ matrix.arch }}" --build-arg NUCLEUS_VERSION=ci --tag "nucleus:ci-${{ matrix.arch }}" --load .
+          test "$(docker image inspect --format '{{.Config.User}}' "nucleus:ci-${{ matrix.arch }}")" = "65532:65532"
+      - name: Smoke test amd64 on read-only root and initialize data volume
+        if: matrix.arch == 'amd64'
+        env:
+          NUCLEUS_CONTAINER_VOLUME: nucleus-ci-${{ github.run_id }}-${{ github.run_attempt }}-amd64
+        run: |
+          set -euo pipefail
+          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m nucleus:ci-amd64 version
+          docker volume create "$NUCLEUS_CONTAINER_VOLUME" >/dev/null
+          trap 'docker volume rm "$NUCLEUS_CONTAINER_VOLUME" >/dev/null 2>&1 || true' EXIT
+          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m --mount "source=$NUCLEUS_CONTAINER_VOLUME,target=/var/lib/nucleus" nucleus:ci-amd64 init --config /var/lib/nucleus/nucleus.toml
+          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m --mount "source=$NUCLEUS_CONTAINER_VOLUME,target=/var/lib/nucleus" nucleus:ci-amd64 doctor --config /var/lib/nucleus/nucleus.toml
+          docker volume rm "$NUCLEUS_CONTAINER_VOLUME" >/dev/null
+          trap - EXIT
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.5'
+      - name: Check Go formatting
+        run: |
+          mapfile -d '' go_files < <(find . -type f -name '*.go' -not -path './vendor/*' -not -path './.git/*' -print0)
+          test -z "$(gofmt -l "${go_files[@]}")"
+      - run: go mod verify
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test -count=1 -skip '^TestWorkerCgroupConfiguresAndRemovesLimit$' ./...
+      - run: go test -race -count=1 -skip '^TestWorkerCgroupConfiguresAndRemovesLimit$' ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - run: python3 scripts/ci/go-licenses.py
+  function-worker-linux-native:
+    name: Function worker isolation on Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.5'
+      - name: Verify native architecture and run unprivileged worker checks
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(go env GOARCH)" = "$EXPECTED_ARCH"
+          test "$(uname -m)" = "$([ "$EXPECTED_ARCH" = arm64 ] && echo aarch64 || echo x86_64)"
+          echo "Kernel: $(uname -srmo)"
+          echo "Landlock: $(grep -m1 '^Landlock:' /proc/self/status || echo unavailable)"
+          echo "Seccomp: $(grep -m1 '^Seccomp:' /proc/self/status || echo unavailable)"
+          go test -race -count=1 ./internal/functionworker -skip '^Test(WorkerCgroupConfiguresAndRemovesLimit|IsolatedWorkerRoundTripAndTimeout|IsolatedWorkerBoundsInfiniteStartFunction|LauncherReturnsWhenWorkerCrashes|LauncherKillsWorkerThatHangsAfterSuccessFrame|IsolatedWorkerParentCancellation|LauncherCancellationDuringStartupAndFraming|LauncherEnforcesPerProcessWorkerCapacity|LauncherReleasesCapacityAfterCancelledWorkers|LauncherDoesNotStartForPreCancelledContext|WorkerDiesWhenParentProcessDies|WorkerHandshakeRequiresSandboxAttestation|WorkerRejectsOversizedFrameBeforeWASMParsing|WorkerRejectsNonceMismatch|WorkerReturnsGenericFailureForInvalidManifest|WorkerReturnsGenericFailureForInvalidInputJSON)$'
+      - name: Run delegated worker cgroup integration suite when configured
+        if: ${{ vars.NUCLEUS_TEST_CGROUP_ROOT != '' }}
+        env:
+          NUCLEUS_TEST_CGROUP_ROOT: ${{ vars.NUCLEUS_TEST_CGROUP_ROOT }}
+          NUCLEUS_WORKER_CGROUP_ROOT: ${{ vars.NUCLEUS_TEST_CGROUP_ROOT }}
+        run: |
+          set -euo pipefail
+          test -d "$NUCLEUS_TEST_CGROUP_ROOT"
+          go test -race -count=1 ./internal/functionworker -run 'TestWorkerCgroupKernelPlacement|TestIsolatedWorkerWithDelegatedCgroup|TestIsolatedWorkerMemoryLimitUnderDelegatedCgroup|TestIsolatedWorkerRoundTripAndTimeout|TestIsolatedWorkerBoundsInfiniteStartFunction|TestLauncherReturnsWhenWorkerCrashes|TestLauncherKillsWorkerThatHangsAfterSuccessFrame|TestIsolatedWorkerParentCancellation|TestLauncherCancellationDuringStartupAndFraming|TestLauncherEnforcesPerProcessWorkerCapacity|TestLauncherReleasesCapacityAfterCancelledWorkers|TestLauncherDoesNotStartForPreCancelledContext|TestWorkerDiesWhenParentProcessDies' -v
+  go-windows:
+    name: Go tests on Windows
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Disable Windows line-ending conversion
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.5'
+      - name: Check Go formatting
+        env:
+          BASE_COMMIT: ${{ github.event.pull_request.base.sha }}
+        shell: pwsh
+        run: |
+          $paths = git diff --name-only --diff-filter=ACMR "$env:BASE_COMMIT...HEAD" -- '*.go'
+          $files = $paths | ForEach-Object { Join-Path (Get-Location) $_ } | Where-Object { Test-Path -LiteralPath $_ }
+          $unformatted = $files | ForEach-Object { gofmt -l $_ } | Where-Object { $_ }
+          if ($unformatted) { $unformatted; exit 1 }
+      - run: go mod verify
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+  function-worker-platform-stubs:
+    name: Function worker unsupported-platform stubs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: windows
+            goarch: amd64
+          - goos: darwin
+            goarch: amd64
+          - goos: linux
+            goarch: ppc64le
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.5'
+      - name: Compile function worker package and command stubs
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+        run: |
+          go test -c -o "$RUNNER_TEMP/functionworker.test" ./internal/functionworker
+          go build -o "$RUNNER_TEMP/nucleus-worker" ./cmd/nucleus-worker
+  postgres-conformance:
+    name: PostgreSQL ${{ matrix.version }} conformance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '15.20'
+            version_num: '150020'
+            image: postgres:15.20-alpine@sha256:4d19eae3dfa404d597863062ea78fcf2874839e43ea13b5e04716d57aa081c2c
+          - version: '16.16'
+            version_num: '160016'
+            image: postgres:16.16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
+          - version: '17.12'
+            version_num: '170012'
+            image: postgres:17.12-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
+          - version: '18.7'
+            version_num: '180007'
+            image: postgres:18.7-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
+          - version: '19.0'
+            version_num: '190000'
+            image: postgres:19.0-alpine@sha256:5486f5ec5895b1865a92723024e364ed90d09f3def5380251a0523df50608baa
+    services:
+      postgres:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_DB: nucleus_test
+          POSTGRES_USER: nucleus_test
+          POSTGRES_PASSWORD: nucleus_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U nucleus_test -d nucleus_test"
+          --health-interval 2s --health-timeout 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.5'
+      - name: Run and verify the PostgreSQL gate
+        shell: bash
+        env:
+          POSTGRES_TEST_DSN: postgres://nucleus_test:nucleus_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/nucleus_test?sslmode=disable
+          POSTGRES_TEST_REQUIRED: '1'
+          POSTGRES_TEST_VERSION_NUM: ${{ matrix.version_num }}
+        run: |
+          set -euo pipefail
+          run_tests() {
+            local log
+            log=$(mktemp "${RUNNER_TEMP}/postgres-tests-XXXXXX.jsonl")
+            go test -mod=readonly -json -count=1 -run 'TestPersistenceContract|TestConfiguredDatabaseMigrateAndDoctor|TestCheckMigrationsUsesOnlyCurrentSchemaCatalog|TestPostgresSkipsLockedJob|TestWorkerCrashReopen|TestPostgresLeaseSurvivesWorkerClockSkew|TestQueueEnqueueAndScope|TestQueueFencingRetriesAndDeadLetters|TestScheduleTickRestartAndConcurrentOccurrence|TestPostgresSchedulerJoiningAndSessionLoss|TestDurableQueuesMigration' -skip '^TestWorker(Cgroup|ParentDeathProbe)|^TestIsolatedWorker|^TestLauncher|^TestWorker(Handshake|Rejects|Returns|Dies)' "$@" ./... | tee "$log"
+            jq -e -s -f scripts/ci/postgres-conformance.jq "$log"
+          }
+          run_tests
+          run_tests -race
+  s3-rustfs-conformance:
+    name: S3 adapter and service conformance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17.12-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
+        env:
+          POSTGRES_DB: nucleus_test
+          POSTGRES_USER: nucleus_test
+          POSTGRES_PASSWORD: nucleus_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U nucleus_test -d nucleus_test"
+          --health-interval 2s --health-timeout 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.5'
+      - name: Start isolated RustFS fixture
+        env:
+          S3_TEST_ACCESS_KEY: nucleus-ci-access
+          S3_TEST_SECRET_KEY: nucleus-ci-secret-0123456789
+          COMPOSE_PROJECT_NAME: nucleus-s3-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          docker compose -p "$COMPOSE_PROJECT_NAME" -f build/s3-test.compose.yaml up -d --wait
+          docker compose -p "$COMPOSE_PROJECT_NAME" -f build/s3-test.compose.yaml port rustfs 9000 | sed 's/.*://' > "$RUNNER_TEMP/nucleus-s3-port"
+          test -s "$RUNNER_TEMP/nucleus-s3-port"
+      - name: Run required RustFS integration tests
+        env:
+          S3_TEST_ACCESS_KEY: nucleus-ci-access
+          S3_TEST_SECRET_KEY: nucleus-ci-secret-0123456789
+          POSTGRES_TEST_DSN: postgres://nucleus_test:nucleus_test@127.0.0.1:5432/nucleus_test?sslmode=disable
+          POSTGRES_TEST_REQUIRED: '1'
+        run: |
+          set -euo pipefail
+          export S3_TEST_ENDPOINT="http://127.0.0.1:$(cat "$RUNNER_TEMP/nucleus-s3-port")"
+          go test -race -count=1 ./internal/storage/s3 -run '^TestRustFS'
+          go test -count=1 ./internal/core -run '^TestS3ServeStartsWithRustFS$'
+          go test -count=1 ./internal/core -run '^TestS3PostgresServeRestartsWithRustFS$'
+          go test -race -count=1 ./internal/core -run '^TestS3PostgresServeRestartsWithRustFS$'
+      - name: Stop RustFS fixture
+        if: always()
+        env:
+          S3_TEST_ACCESS_KEY: nucleus-ci-access
+          S3_TEST_SECRET_KEY: nucleus-ci-secret-0123456789
+          COMPOSE_PROJECT_NAME: nucleus-s3-${{ github.run_id }}-${{ github.run_attempt }}
+        run: docker compose -p "$COMPOSE_PROJECT_NAME" -f build/s3-test.compose.yaml down --volumes --remove-orphans
+  contracts-and-clients:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.5'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26.12.1'
+          cache: npm
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.13'
+      - name: Install pinned Python workflow-test dependency
+        run: python3 -m pip install --disable-pip-version-check --require-hashes -r scripts/ci/requirements-contracts.txt
+      - run: npm ci --ignore-scripts
+      - run: npm audit --audit-level=high
+      - run: python3 -m unittest scripts/ci/test_release_version.py scripts/ci/test_release_workflow.py -v
+      - name: Install pinned generators and compatibility tools
+        run: |
+          bash scripts/ci/contract-tools.sh "$RUNNER_TEMP/contracts"
+          echo "$RUNNER_TEMP/contracts/bin" >> "$GITHUB_PATH"
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - run: python3 scripts/ci/test_compatibility.py -v
+      - run: python3 -m unittest scripts/perf/test_release_load.py -v
+      - name: Check API and migration compatibility
+        env:
+          BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 scripts/ci/compatibility.py "$BASE_COMMIT" "$DEFAULT_BRANCH"
+      - name: Regenerate contracts and embedded console
+        run: |
+          set -euo pipefail
+          bash scripts/ci/generate.sh
+          echo "Tracked status after generation:"
+          git status --short
+          echo "Untracked paths after generation:"
+          git ls-files --others --exclude-standard
+      - name: Check tracked generated files and bundled licenses
+        run: |
+          set -euo pipefail
+          changed="$(git diff --name-only)"
+          untracked="$(git ls-files --others --exclude-standard)"
+          if [[ -n "$changed" || -n "$untracked" ]]; then
+            echo "Tracked generated-file diff:"
+            git diff --stat
+            echo "Changed tracked paths:"
+            printf '%s\n' "$changed"
+            echo "Untracked paths:"
+            printf '%s\n' "$untracked"
+            exit 1
+          fi
+      - run: npm run check:licenses
+      - run: npm run test:sdk
+      - run: npm run test:sdk-consumer
+      - run: npm exec -- playwright install --with-deps chromium
+      - run: npm run test:console
+      - run: npm run test:sdk-live
+      - run: npm run test:fresh

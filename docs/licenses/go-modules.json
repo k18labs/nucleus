@@ -1,0 +1,289 @@
+{
+  "github.com/BurntSushi/toml": {
+    "notices": {
+      "COPYING": "d21cb1c60785d6d3a84a7059323ccafc45c645b1bbda281c76a62d66ad2d7dc3"
+    },
+    "version": "v1.6.0"
+  },
+  "github.com/aws/aws-sdk-go-v2": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "NOTICE.txt": "a6e830174d62dafad3a718384772ea1f4c0e27989f050932dc442a5e3ddad080"
+    },
+    "version": "v1.49.1"
+  },
+  "github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.7.30"
+  },
+  "github.com/aws/aws-sdk-go-v2/config": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.33.29"
+  },
+  "github.com/aws/aws-sdk-go-v2/credentials": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.21.10"
+  },
+  "github.com/aws/aws-sdk-go-v2/feature/ec2/imds": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.20.13"
+  },
+  "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v0.6.5"
+  },
+  "github.com/aws/aws-sdk-go-v2/internal/configsources": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.5.16"
+  },
+  "github.com/aws/aws-sdk-go-v2/internal/endpoints/v2": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v2.8.16"
+  },
+  "github.com/aws/aws-sdk-go-v2/internal/v4a": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.5.16"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.13.28"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/internal/checksum": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.11.17"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/internal/presigned-url": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.14.16"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/internal/s3shared": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.20.16"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/s3": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.118.0"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/signin": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.15.0"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/sso": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.40.0"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/ssooidc": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.45.0"
+  },
+  "github.com/aws/aws-sdk-go-v2/service/sts": {
+    "notices": {
+      "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v1.56.0"
+  },
+  "github.com/aws/smithy-go": {
+    "notices": {
+      "LICENSE": "09e8a9bcec8067104652c168685ab0931e7868f9c8284b66f5ae6edae5f1130b",
+      "NOTICE": "d4290ed64c2edd0fce1d84e3f9dfb2881240fe534def76b8cd29ed6af683e287"
+    },
+    "version": "v1.29.0"
+  },
+  "github.com/boombuler/barcode": {
+    "notices": {
+      "LICENSE": "36d2e94c565d51a5146d729e6be6a3d26168d473d97c94011b13700e82c622e4"
+    },
+    "version": "v1.0.1-0.20190219062509-6c824513bacc"
+  },
+  "github.com/coder/websocket": {
+    "notices": {
+      "LICENSE.txt": "cc0975a5f6305145bdd7b41ce9479632fdac3870e6ac4281f28017f18c767c4e"
+    },
+    "version": "v1.8.16"
+  },
+  "github.com/dustin/go-humanize": {
+    "notices": {
+      "LICENSE": "a973b4498c13eb74baa2a8e5c351426a6826f2fcdd909916dbe53ee2e755fd71"
+    },
+    "version": "v1.1.0"
+  },
+  "github.com/gofrs/flock": {
+    "notices": {
+      "LICENSE": "f4c7b0fbdba9660126feab6388ceed10ff744b2c772a63132f64f9ab2ee5fa29"
+    },
+    "version": "v0.13.2"
+  },
+  "github.com/google/uuid": {
+    "notices": {
+      "LICENSE": "0a8d61ed3cbfd5312326e8126c31ce9c627a283adc99131b56896d29ada04b2d"
+    },
+    "version": "v1.6.0"
+  },
+  "github.com/jackc/pgpassfile": {
+    "notices": {
+      "LICENSE": "adb1663fda031df8f4344aa68f299fd87d80353e31339406742ded21dae65702"
+    },
+    "version": "v1.0.0"
+  },
+  "github.com/jackc/pgservicefile": {
+    "notices": {
+      "LICENSE": "fc505773403fe869ed64cc2235cdd13988a427bb7e3a7e7004a3f4b27420f8fc"
+    },
+    "version": "v0.0.0-20240606120523-5a60cdf6a761"
+  },
+  "github.com/jackc/pgx/v5": {
+    "notices": {
+      "LICENSE": "467f95e074fe23079a5623ed652619682692041b8551da27e3c2ddb9659a1507"
+    },
+    "version": "v5.13.0"
+  },
+  "github.com/jackc/puddle/v2": {
+    "notices": {
+      "LICENSE": "2d50e98a4900b4d6457a38d39c1432fdc156fc2f7b365f2e33ec9344acbb0057"
+    },
+    "version": "v2.2.3"
+  },
+  "github.com/mattn/go-isatty": {
+    "notices": {
+      "LICENSE": "08eab1118c80885fa1fa6a6dd7303f65a379fcb3733e063d20d1bbc2c76e6fa1"
+    },
+    "version": "v0.0.24"
+  },
+  "github.com/ncruces/go-strftime": {
+    "notices": {
+      "LICENSE": "38ae43959daf953a393a585b2988672cb65a5a541aca0d0be5e72595a0a16883"
+    },
+    "version": "v1.1.0"
+  },
+  "github.com/pquerna/otp": {
+    "notices": {
+      "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "NOTICE": "6aa75b508da9d9d1686352aa5f36bb5f926958c826cfccdf64ad721de4d125c1"
+    },
+    "version": "v1.5.0"
+  },
+  "github.com/remyoudompheng/bigfft": {
+    "notices": {
+      "LICENSE": "dd26a7abddd02e2d0aba97805b31f248ef7835d9e10da289b22e3b8ab78b324d"
+    },
+    "version": "v0.0.0-20230129092748-24d4a6f8daec"
+  },
+  "golang.org/x/crypto": {
+    "notices": {
+      "LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+    },
+    "version": "v0.60.0"
+  },
+  "golang.org/x/net": {
+    "notices": {
+      "LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+    },
+    "version": "v0.64.0"
+  },
+  "golang.org/x/sync": {
+    "notices": {
+      "LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+    },
+    "version": "v0.25.0"
+  },
+  "golang.org/x/sys": {
+    "notices": {
+      "LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+    },
+    "version": "v0.50.0"
+  },
+  "golang.org/x/term": {
+    "notices": {
+      "LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+    },
+    "version": "v0.48.0"
+  },
+  "golang.org/x/text": {
+    "notices": {
+      "LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+    },
+    "version": "v0.44.0"
+  },
+  "google.golang.org/genproto/googleapis/rpc": {
+    "notices": {
+      "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "version": "v0.0.0-20260817212433-ac3dfec99bb1"
+  },
+  "google.golang.org/grpc": {
+    "notices": {
+      "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "NOTICE.txt": "693ff28ec216d5112ac1bbfe64ef539005867d1c7bd427b57d579683293b947f"
+    },
+    "version": "v1.85.0"
+  },
+  "google.golang.org/protobuf": {
+    "notices": {
+      "LICENSE": "4835612df0098ca95f8e7d9e3bffcb02358d435dbb38057c844c99d7f725eb20"
+    },
+    "version": "v1.36.12"
+  },
+  "modernc.org/libc": {
+    "notices": {
+      "LICENSE": "95ff867eb55a56935fa7492406cfa953fb7c13ca73f4c0a86ae05756b4605600",
+      "LICENSE-3RD-PARTY.md": "f597097efe3d97021f89170746bd3a0fb9a8b6fb26b82043ed68a4e0283bee6c"
+    },
+    "version": "v1.80.1"
+  },
+  "modernc.org/mathutil": {
+    "notices": {
+      "LICENSE": "bfa9bf72a72ca009fd62a8f84fca3dca67e51d93af96352723646599898b6cf5"
+    },
+    "version": "v1.7.1"
+  },
+  "modernc.org/memory": {
+    "notices": {
+      "LICENSE": "59895e669f48f168b6b858358f6005779cdf40a265f7828813061b56af67b496",
+      "LICENSE-GO": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067",
+      "LICENSE-LOGO": "5ae5bee3072a841376451b48d8cfcec7188e10543926d5870828d36c8a750dc5",
+      "LICENSE-MMAP-GO": "c2eba69f20d05414538c3a5df7694dde392e065ff70882e1625e90f5d6659fff"
+    },
+    "version": "v1.12.1"
+  },
+  "modernc.org/sqlite": {
+    "notices": {
+      "LICENSE": "c6fe05491a60ae13bcd223088d2705e36dede24e5587226231d2459ada5c4822",
+      "LICENSE-3RD-PARTY.md": "f4a00ade8f4057ab0ea49097d9c459df8559fcf10ca78da0c950343fb7428d37",
+      "LICENSE-SQLITE": "8438c9c89b849131ead81d5435cb97fcf052df5b0b286dda8a2d4c29e6cb3fd0",
+      "LICENSE-SQLITE_VEC": "6ce72bbe12d975bd5286e5ab0a064c069693300c47bccbc57bec18485f1621ea"
+    },
+    "version": "v1.64.0"
+  }
+}
